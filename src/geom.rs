@@ -1,0 +1,92 @@
+//! Device-independent vector geometry.
+//!
+//! All coordinates live in normalized space: x and y in [-1, 1], +y up.
+//! Nothing upstream of the DAC knows about bit depth or scan rate.
+
+use std::ops::{Add, Mul, Sub};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Vec2 {
+    pub const ZERO: Vec2 = Vec2 { x: 0.0, y: 0.0 };
+
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    pub fn len(self) -> f32 {
+        self.x.hypot(self.y)
+    }
+
+    pub fn dist(self, other: Vec2) -> f32 {
+        (other - self).len()
+    }
+
+    pub fn lerp(self, other: Vec2, t: f32) -> Vec2 {
+        self + (other - self) * t
+    }
+
+    pub fn rotate(self, radians: f32) -> Vec2 {
+        let (s, c) = radians.sin_cos();
+        Vec2::new(self.x * c - self.y * s, self.x * s + self.y * c)
+    }
+}
+
+impl Add for Vec2 {
+    type Output = Vec2;
+    fn add(self, o: Vec2) -> Vec2 {
+        Vec2::new(self.x + o.x, self.y + o.y)
+    }
+}
+
+impl Sub for Vec2 {
+    type Output = Vec2;
+    fn sub(self, o: Vec2) -> Vec2 {
+        Vec2::new(self.x - o.x, self.y - o.y)
+    }
+}
+
+impl Mul<f32> for Vec2 {
+    type Output = Vec2;
+    fn mul(self, k: f32) -> Vec2 {
+        Vec2::new(self.x * k, self.y * k)
+    }
+}
+
+/// One continuous lit stroke.
+#[derive(Clone, Debug)]
+pub struct Polyline {
+    pub points: Vec<Vec2>,
+    pub closed: bool,
+    /// 0.0 = off, 1.0 = full power.
+    pub intensity: f32,
+}
+
+impl Polyline {
+    pub fn open(points: Vec<Vec2>) -> Self {
+        Self { points, closed: false, intensity: 1.0 }
+    }
+
+    pub fn closed(points: Vec<Vec2>) -> Self {
+        Self { points, closed: true, intensity: 1.0 }
+    }
+
+    /// Where the beam ends up after drawing this stroke.
+    pub fn end(&self) -> Option<Vec2> {
+        if self.closed {
+            self.points.first().copied()
+        } else {
+            self.points.last().copied()
+        }
+    }
+}
+
+/// What every input source produces: a set of strokes, no timing information.
+#[derive(Clone, Debug, Default)]
+pub struct Drawing {
+    pub paths: Vec<Polyline>,
+}

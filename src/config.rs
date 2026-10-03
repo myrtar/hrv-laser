@@ -1,0 +1,96 @@
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+
+use crate::laser::LaserConfig;
+use crate::optimizer::OptimizerConfig;
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub output: OutputConfig,
+    pub laser: LaserConfig,
+    pub optimizer: OptimizerConfig,
+    pub audio: AudioConfig,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    Sim,
+    Audio,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct OutputConfig {
+    pub backend: Backend,
+    /// Galvo scan rate, points per second.
+    pub pps: u32,
+    /// DAC resolution per channel, 1..=16. Backends with a fixed resolution (audio) ignore it.
+    pub bits: u8,
+    /// Points per DAC write.
+    pub chunk: usize,
+    /// How often animated sources are re-rendered.
+    pub fps: f32,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self { backend: Backend::Sim, pps: 20_000, bits: 8, chunk: 64, fps: 30.0 }
+    }
+}
+
+/// Used when `output.backend = "audio"`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct AudioConfig {
+    /// ALSA device name, e.g. "default", "hw:CARD=IQaudIODAC" (see `aplay -L`).
+    pub device: String,
+    pub rate: u32,
+    /// 2 = X/Y only. 3+ = channel 2 carries laser drive.
+    pub channels: u32,
+    /// Card buffer length; also the latency from frame swap to beam.
+    pub buffer_ms: f32,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self { device: "default".into(), rate: 48_000, channels: 2, buffer_ms: 20.0 }
+    }
+}
+
+impl Config {
+    /// Loads `path` if it exists, otherwise defaults.
+    pub fn load(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let o = &self.output;
+        if !(1..=16).contains(&o.bits) {
+            bail!("output.bits must be 1..=16, got {}", o.bits);
+        }
+        if o.pps == 0 || o.fps <= 0.0 {
+            bail!("output.pps and output.fps must be positive");
+        }
+        if self.audio.channels < 2 {
+            bail!("audio.channels must be at least 2 (X, Y)");
+        }
+        if let crate::laser::LaserConfig::Analog { min, max } = self.laser {
+            if !(0.0..=1.0).contains(&min) || !(0.0..=1.0).contains(&max) || min > max {
+                bail!("laser.min/max must satisfy 0 <= min <= max <= 1");
+            }
+        }
+        let opt = &self.optimizer;
+        if opt.max_lit_step <= 0.0 || opt.max_blank_step <= 0.0 {
+            bail!("optimizer step sizes must be positive");
+        }
+        Ok(())
+    }
+}

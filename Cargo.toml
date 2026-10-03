@@ -1,0 +1,18 @@
+[package]
+name = "hrv-laser"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+alsa = { version = "0.12.1", optional = true }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+[profile.release]
+debug = 1
+
+[features]
+default = ["alsa"]
+alsa = ["dep:alsa"]

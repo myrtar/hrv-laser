@@ -1,0 +1,32 @@
+# All coordinates upstream of the DAC are normalized: [-1, 1] on both axes.
+
+[output]
+backend = "sim"      # sim | audio
+pps = 20000          # galvo scan rate, points per second
+bits = 8             # DAC resolution per channel (1-16); audio is always 16
+chunk = 64           # points per DAC write
+fps = 30             # re-render rate for animated sources
+
+[laser]
+modulation = "ttl"   # on/off laser
+threshold = 0.5      # content intensity at or above this = on
+# Dimmable laser instead:
+# modulation = "analog"
+# min = 0.1          # lowest drive that still lases
+# max = 1.0
+
+[audio]              # used when output.backend = "audio"
+device = "default"   # Pi: "hw:CARD=IQaudIODAC" (check `aplay -L`)
+rate = 48000
+channels = 2         # 2 = X/Y only; 3+ puts laser drive on channel 3
+buffer_ms = 20       # latency from frame swap to beam
+
+[optimizer]
+max_lit_step = 0.02     # normalized units between lit points (full width = 2.0)
+max_blank_step = 0.08   # ... between blanked travel points
+blank_dwell = 3         # blanked points held at each end of a travel move
+start_dwell = 2         # lit points held at stroke start
+end_dwell = 2           # lit points held at stroke end
+corner_dwell = 3        # extra lit points at sharp corners
+corner_angle_deg = 35   # direction change that counts as a corner
+empty_frame_points = 64
