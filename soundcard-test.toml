@@ -21,5 +21,6 @@ buffer_ms = 20
 
 [calibration]
 # Start small and work up with the `scale` command; `cal` prints values to paste here.
+swap_xy = true
 scale_x = 0.5
 scale_y = 1.0
