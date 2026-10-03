@@ -16,6 +16,9 @@ pub enum TestPattern {
     Dots,
     /// Rotating square, to exercise frame swapping.
     Spin,
+    /// Back-and-forth sweep on one axis only, for checking each axis's wiring.
+    XLine,
+    YLine,
     /// Beam parked off-centre at (0.5, -0.5), laser off. With a multimeter on the
     /// outputs, X and Y should read steady opposite-polarity DC; if they decay to 0 V
     /// the outputs are AC-coupled.
@@ -23,7 +26,7 @@ pub enum TestPattern {
 }
 
 impl TestPattern {
-    pub const NAMES: &'static [&'static str] = &["square", "circle", "star", "dots", "spin", "hold"];
+    pub const NAMES: &'static [&'static str] = &["square", "circle", "star", "dots", "spin", "xline", "yline", "hold"];
 
     pub fn parse(name: &str) -> Result<Self> {
         Ok(match name {
@@ -32,6 +35,8 @@ impl TestPattern {
             "star" => Self::Star,
             "dots" => Self::Dots,
             "spin" => Self::Spin,
+            "xline" => Self::XLine,
+            "yline" => Self::YLine,
             "hold" => Self::Hold,
             _ => bail!("unknown pattern {name:?} (expected one of {})", Self::NAMES.join(", ")),
         })
@@ -79,6 +84,8 @@ impl Source for TestPattern {
                 circle(Vec2::new(0.5, 0.0), 0.25, 32),
             ],
             Self::Spin => vec![square(0.6, t.as_secs_f32() * TAU / 4.0)],
+            Self::XLine => vec![Polyline::closed(vec![Vec2::new(-0.8, 0.0), Vec2::new(0.8, 0.0)])],
+            Self::YLine => vec![Polyline::closed(vec![Vec2::new(0.0, -0.8), Vec2::new(0.0, 0.8)])],
             Self::Hold => vec![Polyline { points: vec![Vec2::new(0.5, -0.5)], closed: false, intensity: 0.0 }],
         };
         Drawing { paths }

@@ -3,6 +3,7 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
+use crate::calibration::Calibration;
 use crate::laser::LaserConfig;
 use crate::optimizer::OptimizerConfig;
 
@@ -11,6 +12,7 @@ use crate::optimizer::OptimizerConfig;
 pub struct Config {
     pub output: OutputConfig,
     pub laser: LaserConfig,
+    pub calibration: Calibration,
     pub optimizer: OptimizerConfig,
     pub audio: AudioConfig,
 }

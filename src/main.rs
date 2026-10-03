@@ -1,3 +1,4 @@
+mod calibration;
 mod config;
 mod control;
 mod dac;
@@ -93,12 +94,13 @@ fn run(cfg: Config, pattern: Option<String>) -> Result<()> {
         tx.send(Command::Pattern(p))?;
     }
     control::spawn_stdin(tx)?;
-    Engine::new(streamer, cfg.optimizer, o.fps, o.pps).run(rx)
+    Engine::new(streamer, cfg.optimizer, cfg.calibration, o.fps, o.pps).run(rx)
 }
 
 fn preview(cfg: Config, pattern: &str, out: &PathBuf, t: f32) -> Result<()> {
     let mut src = TestPattern::parse(pattern)?;
-    let frame = optimizer::optimize(&src.drawing(Duration::from_secs_f32(t)), &cfg.optimizer);
+    let mut frame = optimizer::optimize(&src.drawing(Duration::from_secs_f32(t)), &cfg.optimizer);
+    cfg.calibration.apply_frame(&mut frame);
     std::fs::write(out, preview::frame_to_svg(&frame))?;
 
     let lit = frame.iter().filter(|p| p.is_lit()).count();

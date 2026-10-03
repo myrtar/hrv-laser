@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
-use crate::control::Command;
+use crate::calibration::Calibration;
+use crate::control::{Axis, Command};
 use crate::optimizer::{self, OptimizerConfig};
 use crate::output::Streamer;
 use crate::source::{Source, TestPattern};
@@ -15,6 +16,7 @@ use crate::source::{Source, TestPattern};
 pub struct Engine {
     streamer: Streamer,
     opt: OptimizerConfig,
+    cal: Calibration,
     tick: Duration,
     pps: u32,
     source: Option<Box<dyn Source>>,
@@ -23,10 +25,11 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(streamer: Streamer, opt: OptimizerConfig, fps: f32, pps: u32) -> Self {
+    pub fn new(streamer: Streamer, opt: OptimizerConfig, cal: Calibration, fps: f32, pps: u32) -> Self {
         Self {
             streamer,
             opt,
+            cal,
             tick: Duration::from_secs_f32(1.0 / fps),
             pps,
             source: None,
@@ -72,13 +75,36 @@ impl Engine {
                 Err(e) => eprintln!("{e}"),
             },
             Command::Blank => self.set_source(None),
+            Command::Scale(x, y) => {
+                self.cal.scale_x = x;
+                self.cal.scale_y = y;
+                self.dirty = true;
+            }
+            Command::Offset(x, y) => {
+                self.cal.offset_x = x;
+                self.cal.offset_y = y;
+                self.dirty = true;
+            }
+            Command::Flip(Axis::X) => {
+                self.cal.flip_x = !self.cal.flip_x;
+                self.dirty = true;
+            }
+            Command::Flip(Axis::Y) => {
+                self.cal.flip_y = !self.cal.flip_y;
+                self.dirty = true;
+            }
+            Command::Swap => {
+                self.cal.swap_xy = !self.cal.swap_xy;
+                self.dirty = true;
+            }
+            Command::Calibration => eprintln!("{}", self.cal),
             Command::Status => self.print_status(),
             Command::Quit => {}
         }
     }
 
     fn render(&mut self) {
-        let frame = match &mut self.source {
+        let mut frame = match &mut self.source {
             Some(s) if self.dirty || !s.is_static() => {
                 optimizer::optimize(&s.drawing(self.activated.elapsed()), &self.opt)
             }
@@ -86,6 +112,7 @@ impl Engine {
             _ => return,
         };
         self.dirty = false;
+        self.cal.apply_frame(&mut frame);
         self.streamer.submit(frame);
     }
 

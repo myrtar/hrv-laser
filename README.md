@@ -9,7 +9,12 @@ cargo test
 cargo build --no-default-features                 # without ALSA (no libasound needed)
 ```
 
-Configuration lives in `laser.toml`.
+Configuration lives in `laser.toml`; `soundcard-test.toml` is set up for driving the
+galvo from a PC sound card (wiring notes inside).
+
+Test patterns: `square circle star dots spin xline yline hold`.
+Live commands: `pattern <name>`, `blank`, `scale <s> [<sy>]`, `offset <x> <y>`,
+`flip x|y`, `swap`, `cal` (prints `[calibration]` TOML), `status`, `quit`.
 
 ## Pipeline
 
@@ -30,6 +35,7 @@ about bit depth or hardware. Bit depth is a single number applied in `dac::quant
 | `frame` | `LaserPoint`, `Frame` — one entry per DAC sample |
 | `output` | Real-time thread: never stops scanning, blanked transition between frames, parks beam on exit |
 | `laser` | Intensity → drive: `ttl` (on/off) or `analog` (dimmable, with lasing threshold) |
+| `calibration` | Content space → scan field: swap, flip, scale, offset (live-adjustable) |
 | `dac` | `Dac` trait, quantization, `Pacer` (software scan clock), backends: `sim`, `audio` (ALSA) |
 | `control` | `Command` + input adapters; all inputs funnel into one channel |
 | `engine` | Applies commands, renders active source, submits frames |
@@ -57,8 +63,8 @@ resampled from `pps` to the card rate. Things to know:
 
 ## Roadmap
 
-1. **Blanking for the DAC+** (see above) and the Pi-side ALSA device setup.
-2. **Calibration transform** between optimizer and DAC: scale/offset/flip/rotate, keystone, safety clip zone.
+1. **Helios DAC backend** (USB, ILDA levels, has a blanking channel) once the galvo checks out on a sound card.
+2. **Calibration extras**: rotation, keystone, safety clip zone.
 3. **SVG source**: `usvg` parse → flatten curves to polylines → fit to [-1, 1]; nearest-neighbour path ordering in the optimizer.
 4. **Text marquee source**: single-stroke (Hershey) font, scrolling window, `finished()` after one pass.
 5. **Playlist**: alternates sources, advancing on `finished()` or a timeout.
