@@ -8,30 +8,30 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 
 use crate::calibration::Calibration;
+use crate::config::Config;
 use crate::control::{Axis, Command};
-use crate::optimizer::{self, OptimizerConfig};
+use crate::optimizer;
 use crate::output::Streamer;
-use crate::source::{Source, TestPattern};
+use crate::source::Source;
 
 pub struct Engine {
     streamer: Streamer,
-    opt: OptimizerConfig,
+    cfg: Config,
+    /// Live calibration; starts from `cfg.calibration`, changed by commands.
     cal: Calibration,
     tick: Duration,
-    pps: u32,
     source: Option<Box<dyn Source>>,
     activated: Instant,
     dirty: bool,
 }
 
 impl Engine {
-    pub fn new(streamer: Streamer, opt: OptimizerConfig, cal: Calibration, fps: f32, pps: u32) -> Self {
+    pub fn new(streamer: Streamer, cfg: Config) -> Self {
         Self {
             streamer,
-            opt,
-            cal,
-            tick: Duration::from_secs_f32(1.0 / fps),
-            pps,
+            cal: cfg.calibration.clone(),
+            tick: Duration::from_secs_f32(1.0 / cfg.output.fps),
+            cfg,
             source: None,
             activated: Instant::now(),
             dirty: true,
@@ -70,9 +70,9 @@ impl Engine {
 
     fn apply(&mut self, cmd: Command) {
         match cmd {
-            Command::Pattern(name) => match TestPattern::parse(&name) {
-                Ok(p) => self.set_source(Some(Box::new(p))),
-                Err(e) => eprintln!("{e}"),
+            Command::Show(spec) => match spec.build(&self.cfg) {
+                Ok(src) => self.set_source(Some(src)),
+                Err(e) => eprintln!("{e:#}"),
             },
             Command::Blank => self.set_source(None),
             Command::Scale(x, y) => {
@@ -106,9 +106,9 @@ impl Engine {
     fn render(&mut self) {
         let mut frame = match &mut self.source {
             Some(s) if self.dirty || !s.is_static() => {
-                optimizer::optimize(&s.drawing(self.activated.elapsed()), &self.opt)
+                optimizer::optimize(&s.drawing(self.activated.elapsed()), &self.cfg.optimizer)
             }
-            None if self.dirty => optimizer::blank_frame(&self.opt),
+            None if self.dirty => optimizer::blank_frame(&self.cfg.optimizer),
             _ => return,
         };
         self.dirty = false;
@@ -121,7 +121,7 @@ impl Engine {
         let name = self.source.as_ref().map_or("blank".to_string(), |s| s.name());
         eprintln!(
             "source={name} pps={} points_out={} frame_swaps={}",
-            self.pps,
+            self.cfg.output.pps,
             stats.points.load(Ordering::Relaxed),
             stats.frame_swaps.load(Ordering::Relaxed),
         );

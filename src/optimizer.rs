@@ -26,6 +26,8 @@ pub struct OptimizerConfig {
     pub corner_angle_deg: f32,
     /// Length of the frame emitted when there is nothing to draw.
     pub empty_frame_points: usize,
+    /// Reorder strokes (and reverse or rotate them) to shorten travel between them.
+    pub reorder: bool,
 }
 
 impl Default for OptimizerConfig {
@@ -39,6 +41,7 @@ impl Default for OptimizerConfig {
             corner_dwell: 3,
             corner_angle_deg: 35.0,
             empty_frame_points: 64,
+            reorder: true,
         }
     }
 }
@@ -48,7 +51,10 @@ pub fn blank_frame(cfg: &OptimizerConfig) -> Frame {
 }
 
 pub fn optimize(drawing: &Drawing, cfg: &OptimizerConfig) -> Frame {
-    let paths: Vec<&Polyline> = drawing.paths.iter().filter(|p| !p.points.is_empty()).collect();
+    let mut paths: Vec<Polyline> = drawing.paths.iter().filter(|p| !p.points.is_empty()).cloned().collect();
+    if cfg.reorder {
+        paths = reorder(paths);
+    }
     let Some(last) = paths.last() else {
         return blank_frame(cfg);
     };
@@ -56,12 +62,116 @@ pub fn optimize(drawing: &Drawing, cfg: &OptimizerConfig) -> Frame {
     // The frame loops, so it begins by travelling from where the previous cycle ended.
     let mut cursor = last.end().unwrap();
     let mut out = Frame::new();
-    for path in paths {
+    for path in &paths {
         out.extend(travel(cursor, path.points[0], cfg));
         draw(&mut out, path, cfg);
         cursor = path.end().unwrap();
     }
     out
+}
+
+/// Shortens travel between strokes: greedy nearest-neighbour, then 2-opt.
+fn reorder(paths: Vec<Polyline>) -> Vec<Polyline> {
+    let mut paths = nearest_neighbour(paths);
+    two_opt(&mut paths);
+    paths
+}
+
+/// Greedy ordering starting from the first path. Open paths may be reversed;
+/// closed paths may start at any vertex.
+fn nearest_neighbour(mut remaining: Vec<Polyline>) -> Vec<Polyline> {
+    enum Entry {
+        Forward,
+        Reverse,
+        Rotate(usize),
+    }
+    let mut out = Vec::with_capacity(remaining.len());
+    let Some(first) = remaining.first() else { return out };
+    let mut cursor = first.points[0];
+    while !remaining.is_empty() {
+        let d2 = |p: Vec2| (p.x - cursor.x).powi(2) + (p.y - cursor.y).powi(2);
+        let mut best = (0, f32::MAX, Entry::Forward);
+        for (i, path) in remaining.iter().enumerate() {
+            if path.closed {
+                for (k, &v) in path.points.iter().enumerate() {
+                    if d2(v) < best.1 {
+                        best = (i, d2(v), Entry::Rotate(k));
+                    }
+                }
+            } else {
+                if d2(path.points[0]) < best.1 {
+                    best = (i, d2(path.points[0]), Entry::Forward);
+                }
+                if d2(*path.points.last().unwrap()) < best.1 {
+                    best = (i, d2(*path.points.last().unwrap()), Entry::Reverse);
+                }
+            }
+        }
+        let mut path = remaining.swap_remove(best.0);
+        match best.2 {
+            Entry::Forward => {}
+            Entry::Reverse => path.points.reverse(),
+            Entry::Rotate(k) => path.points.rotate_left(k),
+        }
+        cursor = path.end().unwrap();
+        out.push(path);
+    }
+    out
+}
+
+/// Repeatedly reverses runs of strokes (and each stroke's direction) wherever that
+/// shortens the cyclic tour. Fixes the long jumps greedy ordering leaves at the end.
+fn two_opt(paths: &mut [Polyline]) {
+    let n = paths.len();
+    if n < 3 {
+        return;
+    }
+    let entry = |p: &Polyline| p.points[0];
+    let exit = |p: &Polyline| p.end().unwrap();
+    for _ in 0..50 {
+        let mut improved = false;
+        for i in 0..n {
+            for j in i + 1..n {
+                if i == 0 && j == n - 1 {
+                    continue;
+                }
+                let before = exit(&paths[(i + n - 1) % n]);
+                let after = entry(&paths[(j + 1) % n]);
+                let old = before.dist(entry(&paths[i])) + exit(&paths[j]).dist(after);
+                let new = before.dist(exit(&paths[j])) + entry(&paths[i]).dist(after);
+                if new < old - 1e-6 {
+                    paths[i..=j].reverse();
+                    for p in &mut paths[i..=j] {
+                        reverse_direction(p);
+                    }
+                    improved = true;
+                }
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+}
+
+/// Traces the same stroke backwards. A closed stroke keeps its starting vertex.
+fn reverse_direction(p: &mut Polyline) {
+    p.points.reverse();
+    if p.closed {
+        p.points.rotate_right(1);
+    }
+}
+
+/// Total blanked travel distance through a frame, including the wrap back to the start.
+#[cfg(test)]
+fn travel_length(paths: &[Polyline]) -> f32 {
+    let mut cursor = paths.last().unwrap().end().unwrap();
+    let mut total = 0.0;
+    for p in paths {
+        total += cursor.dist(p.points[0]);
+        cursor = p.end().unwrap();
+    }
+    total
 }
 
 /// Blanked move from `from` to `to`, eased so the mirrors accelerate and decelerate.
@@ -162,6 +272,53 @@ mod tests {
         let cfg = OptimizerConfig::default();
         let f = optimize(&Drawing { paths: vec![square()] }, &cfg);
         assert!(f.iter().all(|p| p.is_lit()));
+    }
+
+    #[test]
+    fn reorder_reverses_and_interleaves_to_cut_travel() {
+        let row = |y: f32, rev: bool| {
+            let (a, b) = (Vec2::new(-0.8, y), Vec2::new(0.8, y));
+            Polyline::open(if rev { vec![b, a] } else { vec![a, b] })
+        };
+        // Scrambled order, all drawn left-to-right: lots of travel.
+        let paths = vec![row(0.6, false), row(-0.6, false), row(0.2, false), row(-0.2, false)];
+        let before = travel_length(&paths);
+        let after = reorder(paths);
+        assert_eq!(after.len(), 4);
+        assert!(travel_length(&after) < before / 2.0, "{} -> {}", before, travel_length(&after));
+    }
+
+    #[test]
+    fn two_opt_never_lengthens_and_keeps_every_stroke() {
+        use crate::source::Source;
+        let drawing = crate::source::Text::new("HRV LASER", false, &Default::default())
+            .drawing(std::time::Duration::ZERO);
+        let greedy = nearest_neighbour(drawing.paths.clone());
+        let mut improved = greedy.clone();
+        two_opt(&mut improved);
+        assert_eq!(improved.len(), drawing.paths.len());
+        assert!(travel_length(&improved) <= travel_length(&greedy) + 1e-4);
+        let lit = |ps: &[Polyline]| -> f32 {
+            ps.iter().map(|p| p.points.windows(2).map(|w| w[0].dist(w[1])).sum::<f32>()).sum()
+        };
+        assert!((lit(&improved) - lit(&drawing.paths)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn reverse_direction_keeps_closed_start() {
+        let mut sq = square();
+        let start = sq.points[0];
+        reverse_direction(&mut sq);
+        assert_eq!(sq.points[0], start);
+        assert_eq!(sq.points[1], Vec2::new(-0.5, 0.5));
+    }
+
+    #[test]
+    fn reorder_rotates_closed_paths_to_nearest_vertex() {
+        let a = Polyline::open(vec![Vec2::new(-0.9, 0.0), Vec2::new(0.4, 0.5)]);
+        let sq = square();
+        let out = reorder(vec![a, sq]);
+        assert_eq!(out[1].points[0], Vec2::new(0.5, 0.5));
     }
 
     #[test]

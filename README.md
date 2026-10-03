@@ -3,8 +3,10 @@
 Galvanometer laser controller. Rust; prototyped on x86 Linux, deployed to Raspberry Pi.
 
 ```
-cargo run --release -- run --pattern star     # live (sim backend), commands on stdin
-cargo run --release -- preview dots --out p.svg   # inspect one optimized frame
+cargo run --release -- run pattern star                         # live, commands on stdin
+cargo run --release -- run svg examples/one-line-face.svg
+cargo run --release -- run marquee HELLO WORLD
+cargo run --release -- preview --out p.svg text HRV LASER        # inspect one optimized frame
 cargo test
 cargo build --no-default-features                 # without ALSA (no libasound needed)
 ```
@@ -12,8 +14,10 @@ cargo build --no-default-features                 # without ALSA (no libasound n
 Configuration lives in `laser.toml`; `soundcard-test.toml` is set up for driving the
 galvo from a PC sound card (wiring notes inside).
 
+Content (same words on the command line and live): `pattern <name>`, `svg <file>`,
+`text <words>` (static, centred, shrunk to fit), `marquee <words>` (scrolls right to left).
 Test patterns: `square circle star dots spin xline yline hold`.
-Live commands: `pattern <name>`, `blank`, `scale <s> [<sy>]`, `offset <x> <y>`,
+Live commands also: `blank`, `scale <s> [<sy>]`, `offset <x> <y>`,
 `flip x|y`, `swap`, `cal` (prints `[calibration]` TOML), `status`, `quit`.
 
 ## Pipeline
@@ -30,8 +34,9 @@ about bit depth or hardware. Bit depth is a single number applied in `dac::quant
 | Module | Role |
 |---|---|
 | `geom` | `Vec2`, `Polyline`, `Drawing` — device-independent strokes |
-| `source` | `Source` trait + implementations. Produces `Drawing`s; no timing/hardware |
-| `optimizer` | Resample to max step, blanked eased travel, start/end/corner dwell |
+| `source` | `Source` trait + `SourceSpec`; test patterns, `svg` (usvg, curves flattened, fit to field), `text` (static + marquee, clipped to window) |
+| `font` | Hershey single-stroke font (data + NOTICE in `assets/hershey`) |
+| `optimizer` | Stroke ordering (nearest-neighbour + 2-opt), resample to max step, blanked eased travel, dwell |
 | `frame` | `LaserPoint`, `Frame` — one entry per DAC sample |
 | `output` | Real-time thread: never stops scanning, blanked transition between frames, parks beam on exit |
 | `laser` | Intensity → drive: `ttl` (on/off) or `analog` (dimmable, with lasing threshold) |
@@ -65,11 +70,16 @@ resampled from `pps` to the card rate. Things to know:
 
 1. **Helios DAC backend** (USB, ILDA levels, has a blanking channel) once the galvo checks out on a sound card.
 2. **Calibration extras**: rotation, keystone, safety clip zone.
-3. **SVG source**: `usvg` parse → flatten curves to polylines → fit to [-1, 1]; nearest-neighbour path ordering in the optimizer.
-4. **Text marquee source**: single-stroke (Hershey) font, scrolling window, `finished()` after one pass.
-5. **Playlist**: alternates sources, advancing on `finished()` or a timeout.
-6. **Web input**: `axum` HTTP endpoint producing the same `Command`s; JSON form of `Command`.
-7. **Pi deployment**: cross-compile `aarch64-unknown-linux-gnu`, systemd unit, RT priority / CPU isolation for the output thread.
+3. **Playlist**: alternates sources, advancing on `finished()` or a timeout.
+4. **Web input**: `axum` HTTP endpoint producing the same `Command`s; JSON form of `Command`.
+5. **Pi deployment**: cross-compile `aarch64-unknown-linux-gnu`, systemd unit, RT priority / CPU isolation for the output thread.
+
+## Scan budget
+
+Refresh rate = pps / points per frame; below ~30 Hz the image visibly flickers.
+`preview` prints it. Long static text is the usual offender (a 43-character line is
+~1200 points ≈ 17 Hz at 20K pps); marquees only draw what's inside the window.
+Raising `optimizer.max_lit_step` or lowering dwell counts trades sharpness for rate.
 
 ## Safety
 

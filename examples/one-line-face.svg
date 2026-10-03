@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+  <!-- A single continuous stroke: profile of a face, in the one-line drawing style. -->
+  <path fill="none" stroke="black" stroke-width="2" d="
+    M 120 20
+    C 80 15, 55 45, 60 80
+    C 62 92, 52 98, 45 108
+    C 42 113, 48 116, 55 116
+    C 52 122, 54 126, 58 128
+    C 54 132, 56 138, 62 140
+    C 60 150, 64 160, 80 158
+    C 95 156, 100 165, 98 185
+    M 98 185
+    C 120 170, 150 150, 155 110
+    C 160 70, 150 30, 120 20" />
+  <!-- eye: separate stroke to exercise blanked travel -->
+  <path fill="none" stroke="black" d="M 70 78 Q 78 72 86 78" />
+</svg>

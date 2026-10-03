@@ -3,6 +3,7 @@ mod config;
 mod control;
 mod dac;
 mod engine;
+mod font;
 mod frame;
 mod geom;
 mod laser;
@@ -23,7 +24,7 @@ use control::Command;
 use dac::{Dac, SimDac};
 use engine::Engine;
 use output::Streamer;
-use source::{Source, TestPattern};
+use source::SourceSpec;
 
 #[derive(Parser)]
 #[command(about = "Laser galvanometer controller")]
@@ -42,20 +43,22 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Drive the output, reading commands from stdin.
+    /// Drive the output, reading commands from stdin. Optionally start with content,
+    /// e.g. `run pattern circle`, `run svg drawing.svg`, `run marquee HELLO`.
     Run {
-        /// Pattern to start with.
-        #[arg(long)]
-        pattern: Option<String>,
+        #[arg(trailing_var_arg = true)]
+        content: Vec<String>,
     },
-    /// Render one optimized frame of a pattern to an SVG file and print its stats.
+    /// Render one optimized frame to an SVG file and print its stats,
+    /// e.g. `preview svg drawing.svg`, `preview --t 2 marquee HELLO`.
     Preview {
-        pattern: String,
         #[arg(long, default_value = "preview.svg")]
         out: PathBuf,
         /// Time into the animation, seconds.
         #[arg(long, default_value_t = 0.0)]
         t: f32,
+        #[arg(required = true, trailing_var_arg = true)]
+        content: Vec<String>,
     },
 }
 
@@ -71,12 +74,23 @@ fn main() -> Result<()> {
     cfg.validate()?;
 
     match cli.cmd {
-        Cmd::Run { pattern } => run(cfg, pattern),
-        Cmd::Preview { pattern, out, t } => preview(cfg, &pattern, &out, t),
+        Cmd::Run { content } => {
+            let initial = (!content.is_empty()).then(|| content_spec(&content)).transpose()?;
+            run(cfg, initial)
+        }
+        Cmd::Preview { content, out, t } => preview(cfg, &content_spec(&content)?, &out, t),
     }
 }
 
-fn run(cfg: Config, pattern: Option<String>) -> Result<()> {
+/// Parses CLI words with the same grammar as interactive commands.
+fn content_spec(words: &[String]) -> Result<SourceSpec> {
+    match Command::parse(&words.join(" "))? {
+        Command::Show(spec) => Ok(spec),
+        _ => anyhow::bail!("expected content: pattern <name> | svg <file> | text <words> | marquee <words>"),
+    }
+}
+
+fn run(cfg: Config, initial: Option<SourceSpec>) -> Result<()> {
     let o = &cfg.output;
     let dac: Box<dyn Dac> = match o.backend {
         Backend::Sim => Box::new(SimDac::new(o.pps, o.bits)),
@@ -90,15 +104,15 @@ fn run(cfg: Config, pattern: Option<String>) -> Result<()> {
 
     let streamer = Streamer::spawn(dac, cfg.optimizer.clone(), cfg.laser.clone(), o.chunk)?;
     let (tx, rx) = mpsc::channel();
-    if let Some(p) = pattern {
-        tx.send(Command::Pattern(p))?;
+    if let Some(spec) = initial {
+        tx.send(Command::Show(spec))?;
     }
     control::spawn_stdin(tx)?;
-    Engine::new(streamer, cfg.optimizer, cfg.calibration, o.fps, o.pps).run(rx)
+    Engine::new(streamer, cfg).run(rx)
 }
 
-fn preview(cfg: Config, pattern: &str, out: &PathBuf, t: f32) -> Result<()> {
-    let mut src = TestPattern::parse(pattern)?;
+fn preview(cfg: Config, spec: &SourceSpec, out: &PathBuf, t: f32) -> Result<()> {
+    let mut src = spec.build(&cfg)?;
     let mut frame = optimizer::optimize(&src.drawing(Duration::from_secs_f32(t)), &cfg.optimizer);
     cfg.calibration.apply_frame(&mut frame);
     std::fs::write(out, preview::frame_to_svg(&frame))?;

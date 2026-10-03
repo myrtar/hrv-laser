@@ -1,5 +1,5 @@
 # Breadboard test: galvo driven straight from a PC sound card's line/headphone out.
-#   cargo run --release -- --config soundcard-test.toml run --pattern circle
+#   cargo run --release -- --config soundcard-test.toml run pattern circle
 #
 # Wiring (3.5 mm TRS plug):  tip = left = X,  ring = right = Y,  sleeve = ground.
 #   tip    -> X+     ring   -> Y+
@@ -22,4 +22,4 @@ buffer_ms = 20
 [calibration]
 # Start small and work up with the `scale` command; `cal` prints values to paste here.
 scale_x = 0.5
-scale_y = 0.5
+scale_y = 1.0

@@ -6,6 +6,7 @@ use serde::Deserialize;
 use crate::calibration::Calibration;
 use crate::laser::LaserConfig;
 use crate::optimizer::OptimizerConfig;
+use crate::source::{SvgConfig, TextConfig};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -15,6 +16,8 @@ pub struct Config {
     pub calibration: Calibration,
     pub optimizer: OptimizerConfig,
     pub audio: AudioConfig,
+    pub svg: SvgConfig,
+    pub text: TextConfig,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]

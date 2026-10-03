@@ -30,3 +30,13 @@ end_dwell = 2           # lit points held at stroke end
 corner_dwell = 3        # extra lit points at sharp corners
 corner_angle_deg = 35   # direction change that counts as a corner
 empty_frame_points = 64
+reorder = true          # reorder/reverse strokes to shorten travel
+
+[svg]
+fill = 0.9              # larger dimension spans this fraction of the field
+tolerance = 0.002       # curve flattening error, fraction of drawing size
+
+[text]
+height = 0.4            # capital height, normalized (full field = 2.0)
+speed = 0.6             # marquee scroll, normalized units per second
+window = 1.0            # visible half-width; text outside is clipped
