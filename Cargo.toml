@@ -7,6 +7,8 @@ edition = "2021"
 alsa = { version = "0.12.1", optional = true }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+gpiocdev = { version = "0.8", optional = true }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 usvg = { version = "0.48", default-features = false }
@@ -15,5 +17,6 @@ usvg = { version = "0.48", default-features = false }
 debug = 1
 
 [features]
-default = ["alsa"]
+default = ["alsa", "gpio"]
 alsa = ["dep:alsa"]
+gpio = ["dep:gpiocdev"]

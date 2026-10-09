@@ -5,6 +5,8 @@
 //! Points arrive at `pps` and are resampled to the card's rate; position is linearly
 //! interpolated, laser drive is held so blanking edges stay sharp.
 
+use std::time::Duration;
+
 use alsa::pcm::{Access, Format, HwParams, PCM};
 use alsa::{Direction, ValueOr};
 use anyhow::{Context, Result};
@@ -14,6 +16,7 @@ use crate::config::AudioConfig;
 
 pub struct AudioDac {
     pcm: PCM,
+    rate: u32,
     channels: usize,
     resampler: Resampler,
     buf: Vec<i16>,
@@ -50,6 +53,7 @@ impl AudioDac {
 
         Ok(Self {
             pcm,
+            rate,
             channels: cfg.channels as usize,
             resampler: Resampler::new(pps, rate),
             buf: Vec::new(),
@@ -116,6 +120,12 @@ impl Dac for AudioDac {
             }
         }
         Ok(())
+    }
+
+    fn latency(&self) -> Duration {
+        // Before playback starts the queue is empty; errors (e.g. mid-recovery) count as 0.
+        let frames = self.pcm.delay().unwrap_or(0).max(0);
+        Duration::from_secs_f64(frames as f64 / self.rate as f64)
     }
 
     fn shutdown(&mut self) -> Result<()> {

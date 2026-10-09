@@ -6,11 +6,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 
 use crate::dac::{quantize, Dac};
 use crate::frame::{Frame, LaserPoint};
+use crate::gate::LaserGate;
 use crate::geom::Vec2;
 use crate::laser::LaserConfig;
 use crate::optimizer::{self, OptimizerConfig};
@@ -30,13 +32,21 @@ pub struct Streamer {
 
 impl Streamer {
     /// `chunk` is how many points go to the DAC per write; smaller = lower latency, more syscalls.
-    pub fn spawn(dac: Box<dyn Dac>, opt: OptimizerConfig, laser: LaserConfig, chunk: usize) -> Result<Self> {
+    /// `gate`, if given, switches the laser pin in step with the points.
+    pub fn spawn(
+        dac: Box<dyn Dac>,
+        gate: Option<LaserGate>,
+        opt: OptimizerConfig,
+        laser: LaserConfig,
+        pps: u32,
+        chunk: usize,
+    ) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(StreamStats::default());
         let handle = std::thread::Builder::new().name("laser-output".into()).spawn({
             let (stop, stats) = (stop.clone(), stats.clone());
-            move || run(dac, rx, stop, stats, opt, laser, chunk.max(1))
+            move || run(dac, gate, rx, stop, stats, opt, laser, pps, chunk.max(1))
         })?;
         Ok(Self { frames: tx, stop, stats, handle: Some(handle) })
     }
@@ -61,16 +71,26 @@ impl Streamer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     mut dac: Box<dyn Dac>,
+    mut gate: Option<LaserGate>,
     rx: Receiver<Arc<Frame>>,
     stop: Arc<AtomicBool>,
     stats: Arc<StreamStats>,
     opt: OptimizerConfig,
     laser: LaserConfig,
+    pps: u32,
     chunk: usize,
 ) -> Result<()> {
     let bits = dac.bits();
+    let period = Duration::from_secs_f64(1.0 / pps as f64);
+    let mut write = |dac: &mut Box<dyn Dac>, points: &[_]| {
+        if let Some(g) = &mut gate {
+            g.schedule(points, Instant::now() + dac.latency(), period);
+        }
+        dac.write(points)
+    };
     let to_dac = |p: &LaserPoint| quantize(&LaserPoint { intensity: laser.drive(p.intensity), ..*p }, bits);
     let mut current: Arc<Frame> = Arc::new(optimizer::blank_frame(&opt));
     let mut idx = 0;
@@ -101,7 +121,7 @@ fn run(
             last_pos = p.pos;
             buf.push(to_dac(&p));
         }
-        dac.write(&buf)?;
+        write(&mut dac, &buf)?;
         stats.points.fetch_add(buf.len() as u64, Ordering::Relaxed);
     }
 
@@ -110,6 +130,9 @@ fn run(
         .map(to_dac)
         .collect();
     park.push(to_dac(&LaserPoint::blank(Vec2::ZERO)));
-    dac.write(&park)?;
+    write(&mut dac, &park)?;
+    drop(write);
+    // Laser off (gate thread joined) before the DAC goes quiet.
+    drop(gate);
     dac.shutdown()
 }

@@ -5,6 +5,7 @@ mod dac;
 mod engine;
 mod font;
 mod frame;
+mod gate;
 mod geom;
 mod laser;
 mod optimizer;
@@ -37,6 +38,9 @@ struct Cli {
     /// Override output.bits
     #[arg(long)]
     bits: Option<u8>,
+    /// Override output.backend (sim | audio)
+    #[arg(long)]
+    backend: Option<Backend>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -71,6 +75,9 @@ fn main() -> Result<()> {
     if let Some(bits) = cli.bits {
         cfg.output.bits = bits;
     }
+    if let Some(backend) = cli.backend {
+        cfg.output.backend = backend;
+    }
     cfg.validate()?;
 
     match cli.cmd {
@@ -99,11 +106,33 @@ fn run(cfg: Config, initial: Option<SourceSpec>) -> Result<()> {
         #[cfg(not(feature = "alsa"))]
         Backend::Audio => anyhow::bail!("built without audio support (enable the `alsa` feature)"),
     };
+    let gate = match &cfg.laser_pin {
+        None => None,
+        #[cfg(feature = "gpio")]
+        Some(pin) => Some(gate::LaserGate::open_gpio(pin)?),
+        #[cfg(not(feature = "gpio"))]
+        Some(_) => anyhow::bail!("built without GPIO support (enable the `gpio` feature)"),
+    };
     eprintln!("output: {} dac, {}-bit, {} pps, laser {:?}", dac.name(), dac.bits(), o.pps, cfg.laser);
+    if let Some(pin) = &cfg.laser_pin {
+        eprintln!("laser pin: GPIO{}, shift {} µs, watchdog {} ms", pin.gpio, pin.shift_us, pin.watchdog_ms);
+    }
     eprintln!("{}", Command::HELP);
 
-    let streamer = Streamer::spawn(dac, cfg.optimizer.clone(), cfg.laser.clone(), o.chunk)?;
+    let streamer = Streamer::spawn(dac, gate, cfg.optimizer.clone(), cfg.laser.clone(), o.pps, o.chunk)?;
     let (tx, rx) = mpsc::channel();
+    // Ctrl-C, kill, or a dropped SSH session: shut down cleanly so the laser goes off.
+    // A second signal exits immediately.
+    let sig_tx = tx.clone();
+    let signalled = std::sync::atomic::AtomicBool::new(false);
+    ctrlc::set_handler(move || {
+        if signalled.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            eprintln!("forced exit; laser pin state not guaranteed");
+            std::process::exit(130);
+        }
+        eprintln!("signal received, shutting down");
+        let _ = sig_tx.send(Command::Quit);
+    })?;
     if let Some(spec) = initial {
         tx.send(Command::Show(spec))?;
     }

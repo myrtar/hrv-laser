@@ -12,7 +12,8 @@ cargo build --no-default-features                 # without ALSA (no libasound n
 ```
 
 Configuration lives in `laser.toml`; `soundcard-test.toml` is set up for driving the
-galvo from a PC sound card (wiring notes inside).
+galvo from a PC sound card (wiring notes inside), `pi.toml` for the Raspberry Pi.
+`--backend sim|audio` overrides the config's output backend.
 
 Content (same words on the command line and live): `pattern <name>`, `svg <file>`,
 `text <words>` (static, centred, shrunk to fit), `marquee <words>` (scrolls right to left).
@@ -40,12 +41,43 @@ about bit depth or hardware. Bit depth is a single number applied in `dac::quant
 | `frame` | `LaserPoint`, `Frame` — one entry per DAC sample |
 | `output` | Real-time thread: never stops scanning, blanked transition between frames, parks beam on exit |
 | `laser` | Intensity → drive: `ttl` (on/off) or `analog` (dimmable, with lasing threshold) |
+| `gate` | Laser on/off on a GPIO pin, timed against DAC latency; off on exit, watchdog off on stall |
 | `calibration` | Content space → scan field: swap, flip, scale, offset (live-adjustable) |
 | `dac` | `Dac` trait, quantization, `Pacer` (software scan clock), backends: `sim`, `audio` (ALSA) |
 | `control` | `Command` + input adapters; all inputs funnel into one channel |
 | `engine` | Applies commands, renders active source, submits frames |
 | `config` | `laser.toml` |
 | `preview` | Frame → SVG for tuning without hardware |
+
+## Raspberry Pi
+
+One-time setup on the Pi (Raspberry Pi OS):
+
+```
+sudo apt install -y build-essential pkg-config libasound2-dev
+curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y
+```
+
+Then from the dev machine, copy and build (first build takes several minutes):
+
+```
+scripts/pi-deploy.sh user@pi-host
+```
+
+On the Pi (`cd hrv-laser`):
+
+```
+./target/release/hrv-laser --config pi.toml --backend sim run pattern dots   # laser pin only
+./target/release/hrv-laser --config pi.toml run pattern circle               # galvo + laser
+```
+
+- Galvo X/Y come from the 3.5 mm jack (`plughw:CARD=Headphones`), laser on/off from
+  GPIO 12 (`[laser_pin]`). The user needs to be in the `gpio` and `audio` groups (default user is).
+- The laser pin goes low on `quit`, Ctrl-C, `kill`, and SSH disconnect, and the watchdog
+  turns it off if output stalls. A hard kill (`kill -9`, power loss of the Pi but not the
+  laser supply) can leave it on: `pinctrl 12 dl` turns it off by hand.
+- `shift_us` lines laser switching up with the mirrors: if strokes have tails, increase
+  it; if their starts are missing, decrease it.
 
 ## Hardware: IQaudio DAC+ (PCM5122)
 
@@ -72,7 +104,7 @@ resampled from `pps` to the card rate. Things to know:
 2. **Calibration extras**: rotation, keystone, safety clip zone.
 3. **Playlist**: alternates sources, advancing on `finished()` or a timeout.
 4. **Web input**: `axum` HTTP endpoint producing the same `Command`s; JSON form of `Command`.
-5. **Pi deployment**: cross-compile `aarch64-unknown-linux-gnu`, systemd unit, RT priority / CPU isolation for the output thread.
+5. **Pi deployment extras**: systemd unit, RT priority / CPU isolation for the output thread.
 
 ## Scan budget
 

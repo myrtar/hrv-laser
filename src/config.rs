@@ -4,6 +4,7 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
 use crate::calibration::Calibration;
+use crate::gate::LaserPinConfig;
 use crate::laser::LaserConfig;
 use crate::optimizer::OptimizerConfig;
 use crate::source::{SvgConfig, TextConfig};
@@ -13,6 +14,8 @@ use crate::source::{SvgConfig, TextConfig};
 pub struct Config {
     pub output: OutputConfig,
     pub laser: LaserConfig,
+    /// Laser on/off driven from a GPIO pin. Absent = no pin.
+    pub laser_pin: Option<LaserPinConfig>,
     pub calibration: Calibration,
     pub optimizer: OptimizerConfig,
     pub audio: AudioConfig,
@@ -20,7 +23,7 @@ pub struct Config {
     pub text: TextConfig,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
     Sim,

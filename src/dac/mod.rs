@@ -8,8 +8,10 @@ mod sim;
 
 #[cfg(feature = "alsa")]
 pub use audio::AudioDac;
-pub use pacer::Pacer;
+pub use pacer::{sleep_until, Pacer};
 pub use sim::SimDac;
+
+use std::time::Duration;
 
 use anyhow::Result;
 
@@ -32,6 +34,12 @@ pub trait Dac: Send {
     /// Emit `points` at the device's scan rate. Blocks until the device can take more,
     /// which is what paces the output thread.
     fn write(&mut self, points: &[DacPoint]) -> Result<()>;
+
+    /// How long until a point passed to the next `write` reaches the galvo
+    /// (points already queued in the device ahead of it).
+    fn latency(&self) -> Duration {
+        Duration::ZERO
+    }
 
     fn shutdown(&mut self) -> Result<()> {
         Ok(())

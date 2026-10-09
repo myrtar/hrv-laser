@@ -1,0 +1,30 @@
+# Raspberry Pi 4: galvo X/Y from the 3.5 mm headphone jack, laser on/off on GPIO 12.
+#   ./target/release/hrv-laser --config pi.toml run pattern circle
+#   ./target/release/hrv-laser --config pi.toml --backend sim run pattern dots   # laser pin only, no audio
+#
+# Galvo wiring from the jack is the same as soundcard-test.toml (tip = X, ring = Y, sleeve = GND).
+
+[output]
+backend = "audio"
+pps = 20000
+
+[audio]
+device = "plughw:CARD=Headphones,DEV=0"   # Pi 4 analog jack; `aplay -L` lists the others
+rate = 48000
+channels = 2
+buffer_ms = 20
+
+[laser]
+modulation = "ttl"
+
+[laser_pin]
+gpio = 12            # BCM number, as used by `pinctrl`
+active_low = false   # high = laser on
+shift_us = 0         # + delays the laser relative to the mirrors; tune for clean stroke ends
+watchdog_ms = 20     # laser forced off if output stalls this long
+
+[calibration]
+# From the PC sound card bench test; the Pi jack's level differs, so re-dial with `scale`.
+swap_xy = true
+scale_x = 0.5
+scale_y = 1.0
