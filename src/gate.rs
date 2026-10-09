@@ -7,7 +7,9 @@
 //! Safety: the pin goes low when the gate is dropped (normal exit, error, panic unwind),
 //! and a watchdog turns it off if the output thread stops sending (stall or crash).
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -55,7 +57,8 @@ struct Batch {
 pub struct LaserGate {
     tx: Option<Sender<Batch>>,
     handle: Option<JoinHandle<()>>,
-    shift_us: i64,
+    /// Live-adjustable (the `shift` command), so it is shared with the engine.
+    shift_us: Arc<AtomicI64>,
     last: bool,
 }
 
@@ -71,14 +74,19 @@ impl LaserGate {
         let handle = std::thread::Builder::new()
             .name("laser-gate".into())
             .spawn(move || run(pin, rx, watchdog))?;
-        Ok(Self { tx: Some(tx), handle: Some(handle), shift_us: cfg.shift_us, last: false })
+        Ok(Self { tx: Some(tx), handle: Some(handle), shift_us: Arc::new(AtomicI64::new(cfg.shift_us)), last: false })
+    }
+
+    pub fn shift_handle(&self) -> Arc<AtomicI64> {
+        self.shift_us.clone()
     }
 
     /// Schedules switching for `points`, whose first point reaches the mirrors at `start`
     /// and which follow each other every `period`.
     pub fn schedule(&mut self, points: &[DacPoint], start: Instant, period: Duration) {
-        let shift = Duration::from_micros(self.shift_us.unsigned_abs());
-        let start = if self.shift_us >= 0 { start + shift } else { start.checked_sub(shift).unwrap_or(start) };
+        let shift_us = self.shift_us.load(Ordering::Relaxed);
+        let shift = Duration::from_micros(shift_us.unsigned_abs());
+        let start = if shift_us >= 0 { start + shift } else { start.checked_sub(shift).unwrap_or(start) };
         let initial = points.first().map_or(self.last, |p| p.i > 0);
         let mut state = initial;
         let mut events = Vec::new();
@@ -235,6 +243,19 @@ mod tests {
             assert!(at >= start + period * expected, "event {k} early");
             assert!(at < start + period * expected + Duration::from_millis(2), "event {k} late");
         }
+    }
+
+    #[test]
+    fn shift_moves_switching_and_is_live_adjustable() {
+        let (mut g, log) = gate(1000);
+        let period = Duration::from_millis(1);
+        g.shift_handle().store(-3000, Ordering::Relaxed);
+        let start = Instant::now() + Duration::from_millis(10);
+        // Off for 4 points, then on: unshifted at start+4ms, shifted 3 ms earlier.
+        g.schedule(&pts(&[false, false, false, false, true]), start, period);
+        drop(g);
+        let on_at = log.lock().unwrap()[1].0;
+        assert!(on_at >= start + Duration::from_millis(1) && on_at < start + Duration::from_millis(2));
     }
 
     #[test]

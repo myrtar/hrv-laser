@@ -98,6 +98,13 @@ impl Engine {
                 self.dirty = true;
             }
             Command::Calibration => eprintln!("{}", self.cal),
+            Command::Shift(us) => {
+                if self.streamer.set_laser_shift(us) {
+                    eprintln!("laser shift {us} µs (put shift_us = {us} under [laser_pin] to keep it)");
+                } else {
+                    eprintln!("no laser pin configured ([laser_pin] in the config)");
+                }
+            }
             Command::Status => self.print_status(),
             Command::Quit => {}
         }
@@ -120,10 +127,12 @@ impl Engine {
         let stats = self.streamer.stats();
         let name = self.source.as_ref().map_or("blank".to_string(), |s| s.name());
         eprintln!(
-            "source={name} pps={} points_out={} frame_swaps={}",
+            "source={name} pps={} points_out={} frame_swaps={} dac_latency={:.1}ms laser_shift={}",
             self.cfg.output.pps,
             stats.points.load(Ordering::Relaxed),
             stats.frame_swaps.load(Ordering::Relaxed),
+            stats.latency_us.load(Ordering::Relaxed) as f64 / 1000.0,
+            self.streamer.laser_shift().map_or("none".into(), |s| format!("{s}µs")),
         );
     }
 }

@@ -19,7 +19,7 @@ Content (same words on the command line and live): `pattern <name>`, `svg <file>
 `text <words>` (static, centred, shrunk to fit), `marquee <words>` (scrolls right to left).
 Test patterns: `square circle star dots spin xline yline hold`.
 Live commands also: `blank`, `scale <s> [<sy>]`, `offset <x> <y>`,
-`flip x|y`, `swap`, `cal` (prints `[calibration]` TOML), `status`, `quit`.
+`flip x|y`, `swap`, `shift <us>` (laser timing), `cal` (prints `[calibration]` TOML), `status`, `quit`.
 
 ## Pipeline
 
@@ -76,8 +76,14 @@ On the Pi (`cd hrv-laser`):
 - The laser pin goes low on `quit`, Ctrl-C, `kill`, and SSH disconnect, and the watchdog
   turns it off if output stalls. A hard kill (`kill -9`, power loss of the Pi but not the
   laser supply) can leave it on: `pinctrl 12 dl` turns it off by hand.
-- `shift_us` lines laser switching up with the mirrors: if strokes have tails, increase
-  it; if their starts are missing, decrease it.
+- **Laser timing** (`shift_us`, or live with `shift <us>`; `status` shows the current value
+  and the DAC latency it's measured against). Find which way it's off:
+  - **Laser late** — starts of strokes missing, lit lines trailing *out of* a stroke into
+    the jump that follows → make it more negative (`shift -500`, `shift -1000`, …).
+  - **Laser early** — ends of strokes cut short, lit lines leading *into* a stroke from
+    the jump before it → make it more positive.
+  `pattern dots` (two circles, two jumps per frame) shows it clearly. When it's clean,
+  put the value in `pi.toml`; redeploys keep configs already on the Pi.
 
 ## Hardware: IQaudio DAC+ (PCM5122)
 

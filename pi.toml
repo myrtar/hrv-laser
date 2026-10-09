@@ -20,7 +20,7 @@ modulation = "ttl"
 [laser_pin]
 gpio = 12            # BCM number, as used by `pinctrl`
 active_low = false   # high = laser on
-shift_us = 0         # + delays the laser relative to the mirrors; tune for clean stroke ends
+shift_us = 0         # laser timing vs mirrors, µs; tune live with `shift <us>` (see README)
 watchdog_ms = 20     # laser forced off if output stalls this long
 
 [calibration]

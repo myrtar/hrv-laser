@@ -2,7 +2,7 @@
 //! stopping; new frames are swapped in at frame boundaries via a blanked transition.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -21,12 +21,15 @@ use crate::optimizer::{self, OptimizerConfig};
 pub struct StreamStats {
     pub points: AtomicU64,
     pub frame_swaps: AtomicU64,
+    /// Most recent DAC queue latency, µs.
+    pub latency_us: AtomicU64,
 }
 
 pub struct Streamer {
     frames: Sender<Arc<Frame>>,
     stop: Arc<AtomicBool>,
     stats: Arc<StreamStats>,
+    laser_shift: Option<Arc<AtomicI64>>,
     handle: Option<JoinHandle<Result<()>>>,
 }
 
@@ -44,11 +47,12 @@ impl Streamer {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(StreamStats::default());
+        let laser_shift = gate.as_ref().map(LaserGate::shift_handle);
         let handle = std::thread::Builder::new().name("laser-output".into()).spawn({
             let (stop, stats) = (stop.clone(), stats.clone());
             move || run(dac, gate, rx, stop, stats, opt, laser, pps, chunk.max(1))
         })?;
-        Ok(Self { frames: tx, stop, stats, handle: Some(handle) })
+        Ok(Self { frames: tx, stop, stats, laser_shift, handle: Some(handle) })
     }
 
     pub fn submit(&self, frame: Frame) {
@@ -59,6 +63,16 @@ impl Streamer {
 
     pub fn stats(&self) -> &StreamStats {
         &self.stats
+    }
+
+    /// Current laser pin shift in µs, if there is a laser pin.
+    pub fn laser_shift(&self) -> Option<i64> {
+        self.laser_shift.as_ref().map(|s| s.load(Ordering::Relaxed))
+    }
+
+    /// Returns false if there is no laser pin to shift.
+    pub fn set_laser_shift(&self, us: i64) -> bool {
+        self.laser_shift.as_ref().map(|s| s.store(us, Ordering::Relaxed)).is_some()
     }
 
     /// Parks the beam blanked at center and shuts the DAC down.
@@ -86,8 +100,10 @@ fn run(
     let bits = dac.bits();
     let period = Duration::from_secs_f64(1.0 / pps as f64);
     let mut write = |dac: &mut Box<dyn Dac>, points: &[_]| {
+        let latency = dac.latency();
+        stats.latency_us.store(latency.as_micros() as u64, Ordering::Relaxed);
         if let Some(g) = &mut gate {
-            g.schedule(points, Instant::now() + dac.latency(), period);
+            g.schedule(points, Instant::now() + latency, period);
         }
         dac.write(points)
     };

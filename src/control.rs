@@ -23,6 +23,8 @@ pub enum Command {
     Offset(f32, f32),
     Flip(Axis),
     Swap,
+    /// Laser pin timing relative to the mirrors, µs (+ = later).
+    Shift(i64),
     /// Print the current calibration as TOML.
     Calibration,
     Status,
@@ -31,7 +33,7 @@ pub enum Command {
 
 impl Command {
     pub const HELP: &'static str = "commands: pattern <name> | svg <file> | text <words> | marquee <words> \
-                                    | blank | scale <s> [<sy>] | offset <x> <y> | flip x|y | swap | cal | status | quit";
+                                    | blank | scale <s> [<sy>] | offset <x> <y> | flip x|y | swap | shift <us> | cal | status | quit";
 
     pub fn parse(line: &str) -> Result<Self> {
         // Commands whose argument is the rest of the line, spaces included.
@@ -58,6 +60,7 @@ impl Command {
             ["flip", "x"] => Self::Flip(Axis::X),
             ["flip", "y"] => Self::Flip(Axis::Y),
             ["swap"] => Self::Swap,
+            ["shift", us] => Self::Shift(us.parse().map_err(|_| anyhow!("shift takes whole µs, e.g. shift -300"))?),
             ["cal"] => Self::Calibration,
             ["status"] => Self::Status,
             ["quit" | "exit"] => Self::Quit,
@@ -98,6 +101,8 @@ mod tests {
         assert_eq!(Command::parse("scale 0.5 0.25").unwrap(), Command::Scale(0.5, 0.25));
         assert_eq!(Command::parse(" offset -0.1  0.2 ").unwrap(), Command::Offset(-0.1, 0.2));
         assert_eq!(Command::parse("flip y").unwrap(), Command::Flip(Axis::Y));
+        assert_eq!(Command::parse("shift -300").unwrap(), Command::Shift(-300));
+        assert!(Command::parse("shift 1.5").is_err());
         assert!(Command::parse("scale big").is_err());
         assert!(Command::parse("flip z").is_err());
         assert!(Command::parse("blank now").is_err());
