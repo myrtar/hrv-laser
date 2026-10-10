@@ -36,6 +36,9 @@ pub struct NowPlaying {
     pub frame_points: usize,
     /// Live calibration (adjustable from the UI; copy into the config to keep it).
     pub calibration: Calibration,
+    /// Seconds of rest left, while resting between items.
+    pub resting: Option<f32>,
+    pub rest_percent: f32,
 }
 
 struct Playing {
@@ -70,6 +73,16 @@ impl Playing {
     }
 }
 
+/// A cool-down between items: output parked and dark until `until`.
+struct Rest {
+    until: Instant,
+    /// Hold repeats the same item after resting instead of moving on.
+    repeat: bool,
+}
+
+/// Rests shorter than this aren't worth parking the mirrors for.
+const MIN_REST: Duration = Duration::from_millis(100);
+
 pub struct Program {
     store: Arc<ShowStore>,
     cfg: Config,
@@ -81,6 +94,7 @@ pub struct Program {
     index: Option<usize>,
     revision: u64,
     idle_until: Option<Instant>,
+    rest: Option<Rest>,
 }
 
 impl Program {
@@ -95,6 +109,7 @@ impl Program {
             current: None,
             index: None,
             idle_until: None,
+            rest: None,
         }
     }
 
@@ -107,19 +122,45 @@ impl Program {
             changed |= self.follow_edits();
         }
         let playlist_on_air = !self.blackout && self.take.is_none();
-        let due = match &self.current {
-            None => self.idle_until.is_none_or(|t| Instant::now() >= t),
-            Some(p) => playlist_on_air && !self.hold && p.done(),
-        };
-        if due {
-            changed |= self.step(1);
+        if let Some(rest) = &self.rest {
+            if Instant::now() < rest.until {
+                return changed;
+            }
+            let repeat = rest.repeat;
+            self.rest = None;
+            if repeat {
+                self.restart_current();
+            } else {
+                self.step(1);
+            }
+            return true;
         }
-        changed
+        let Some(p) = &self.current else {
+            if self.idle_until.is_none_or(|t| Instant::now() >= t) {
+                changed |= self.step(1);
+            }
+            return changed;
+        };
+        if !(playlist_on_air && p.done()) {
+            return changed;
+        }
+        // The item has had its time: rest if the hardware needs it, then move on
+        // (or, when holding, show the same item again).
+        let rest = self.store.read().settings.rest_after(p.elapsed());
+        if rest >= MIN_REST {
+            self.rest = Some(Rest { until: Instant::now() + rest, repeat: self.hold });
+            return true;
+        }
+        if self.hold {
+            self.restart_current();
+            return changed;
+        }
+        self.step(1) || changed
     }
 
     /// The source to draw and how long it has been on, or None for blackout/nothing.
     pub fn active(&mut self) -> Option<(&mut dyn Source, Duration)> {
-        if self.blackout {
+        if self.blackout || (self.rest.is_some() && self.take.is_none()) {
             return None;
         }
         let p = self.take.as_mut().or(self.current.as_mut())?;
@@ -127,13 +168,17 @@ impl Program {
         Some((p.source.as_mut(), t))
     }
 
+    // DJ actions put something on now, cutting any rest short.
+
     pub fn next(&mut self) -> bool {
         self.take = None;
+        self.rest = None;
         self.step(1)
     }
 
     pub fn prev(&mut self) -> bool {
         self.take = None;
+        self.rest = None;
         self.step(-1)
     }
 
@@ -146,6 +191,7 @@ impl Program {
         };
         let playing = self.start(item).map_err(|e| format!("{e:#}"))?;
         self.take = None;
+        self.rest = None;
         self.current = Some(playing);
         self.index = Some(pos);
         Ok(())
@@ -155,7 +201,16 @@ impl Program {
         let label = content.label(&self.store.read());
         let source = content.build(&self.cfg, &self.store).map_err(|e| format!("{e:#}"))?;
         self.take = Some(Playing { item: None, label, source, started: Instant::now() });
+        self.rest = None;
         Ok(())
+    }
+
+    /// Saved with the show, so it survives a restart.
+    pub fn set_rest_percent(&mut self, percent: f32) -> Result<(), String> {
+        if !(0.0..=crate::show::MAX_REST_PERCENT).contains(&percent) {
+            return Err(format!("rest must be 0 to {} %", crate::show::MAX_REST_PERCENT));
+        }
+        self.store.update(|s| { s.settings.rest_percent = percent; Ok(()) }).map_err(|e| format!("{e:#}"))
     }
 
     /// Ends a take; the playlist moves on to its next item.
@@ -182,16 +237,32 @@ impl Program {
     }
 
     pub fn now_playing(&self) -> NowPlaying {
-        let on = if self.blackout { None } else { self.take.as_ref().or(self.current.as_ref()) };
+        let resting = self.rest.as_ref().filter(|_| self.take.is_none() && !self.blackout);
+        let on = if self.blackout || resting.is_some() { None } else { self.take.as_ref().or(self.current.as_ref()) };
+        let next = match resting {
+            Some(r) if r.repeat => self.current.as_ref().map(|p| p.label.clone()),
+            _ => self.peek(1).map(|(_, item)| item.content.label(&self.store.read())),
+        };
         NowPlaying {
             blackout: self.blackout,
             hold: self.hold,
             take: self.take.as_ref().map(|t| t.label.clone()),
             item: self.current.as_ref().and_then(|p| p.item.as_ref().map(|i| i.id.clone())),
-            label: on.map_or_else(|| if self.blackout { "BLACKOUT".into() } else { "nothing playable".into() }, |p| p.label.clone()),
+            label: match (on, resting) {
+                (Some(p), _) => p.label.clone(),
+                (None, Some(_)) => "resting (mirrors parked, laser off)".into(),
+                (None, None) if self.blackout => "BLACKOUT".into(),
+                (None, None) => "nothing playable".into(),
+            },
             elapsed: on.map_or(0.0, |p| p.elapsed().as_secs_f32()),
-            remaining: if self.take.is_some() || self.blackout { None } else { self.current.as_ref().and_then(Playing::remaining) },
-            next: self.peek(1).map(|(_, item)| item.content.label(&self.store.read())),
+            remaining: match resting {
+                Some(r) => Some(r.until.saturating_duration_since(Instant::now()).as_secs_f32()),
+                None if self.take.is_some() || self.blackout => None,
+                None => self.current.as_ref().and_then(Playing::remaining),
+            },
+            resting: resting.map(|r| r.until.saturating_duration_since(Instant::now()).as_secs_f32()),
+            rest_percent: self.store.read().settings.rest_percent,
+            next,
             ..Default::default()
         }
     }
@@ -346,6 +417,48 @@ mod tests {
         p.set_blackout(false);
         assert!(p.active().is_some());
         assert!(p.take(Content::Pattern { name: "nope".into() }).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rests_between_items_for_the_set_share_of_time() {
+        let (mut p, _store, dir) = program(vec![text("a", 0.2), text("b", 5.0)]);
+        p.set_rest_percent(50.0).unwrap();
+        p.update();
+        std::thread::sleep(Duration::from_millis(220));
+        assert!(p.update(), "item over: rest starts");
+        assert!(p.active().is_none(), "dark while resting");
+        let np = p.now_playing();
+        assert!(np.resting.unwrap() > 0.1, "about as long as the item ran: {:?}", np.resting);
+        assert_eq!(np.next.as_deref(), Some("B"));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!p.update(), "still resting");
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(p.update());
+        assert_eq!(on(&p).as_deref(), Some("b"));
+        assert!(p.set_rest_percent(95.0).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hold_repeats_the_item_with_rests_and_dj_actions_cut_rest_short() {
+        let (mut p, _store, dir) = program(vec![text("a", 0.1), text("b", 5.0)]);
+        p.set_rest_percent(50.0).unwrap();
+        p.update();
+        p.set_hold(true);
+        std::thread::sleep(Duration::from_millis(120));
+        p.update();
+        assert!(p.active().is_none(), "held item rests too");
+        std::thread::sleep(Duration::from_millis(150));
+        p.update();
+        assert_eq!(on(&p).as_deref(), Some("a"), "then repeats");
+        assert!(p.active().is_some());
+        std::thread::sleep(Duration::from_millis(120));
+        p.update();
+        assert!(p.active().is_none());
+        p.next();
+        assert_eq!(on(&p).as_deref(), Some("b"));
+        assert!(p.active().is_some(), "next skips the rest");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

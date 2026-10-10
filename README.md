@@ -31,6 +31,10 @@ Content kinds: `text` (`|` or newline = new line), `marquee`, `countdown`, `lead
 - **Live scope**: the exact points going to the DAC, after calibration, as they're sent.
   Shows points per frame and refresh rate (amber under 30 Hz = visible flicker).
 - **Transport**: Prev / Hold / Next, **Blackout** (laser off, mirrors parked), Release take.
+- **Rest between slides** (0–75 % in the UI, `rest <pct>` in the terminal, saved with the
+  show): after each item the mirrors park at centre with the laser off, for a share of the
+  time, e.g. 25 % = 3 s after a 9 s slide. For a galvo driver or laser that runs hot. A
+  held item repeats with rests too; DJ actions (next, prev, play, take) cut a rest short.
 - **Playlist**: add/edit/reorder/skip items with a live preview and its refresh rate;
   ▶ jumps to an item. **Take**: fire quick text, a pattern, drawing, clock or board now
   (it holds until released). **Events**, **Boards** (+1/−1 buttons for scoring),
@@ -48,7 +52,7 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 | `POST /api/boards/{id}/entries` | `{"name": "K2ABC", "score": 5}` sets, `{"name": "K2ABC", "add": 1}` adds |
 | `PUT /api/boards/{id}` | replace a whole board `{"title", "unit", "ascending", "entries": [...]}` |
 | `POST /api/take` | content, e.g. `{"kind": "text", "text": "QRV"}` |
-| `POST /api/control` | `{"action": "next"}`, `prev`, `release`, `{"action": "play", "id": ...}`, `{"action": "hold", "on": true}`, `{"action": "blackout", "on": true}` |
+| `POST /api/control` | `{"action": "next"}`, `prev`, `release`, `{"action": "play", "id": ...}`, `{"action": "hold", "on": true}`, `{"action": "blackout", "on": true}`, `{"action": "rest", "percent": 25}` |
 | `POST /api/items`, `PUT`/`DELETE /api/items/{id}`, `PUT /api/order` | playlist |
 | `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` as `2026-10-17T09:00:00`) |
 | `POST /api/preview` | content → SVG of the optimized frame (`X-Refresh-Hz` header) |

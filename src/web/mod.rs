@@ -147,6 +147,7 @@ enum Control {
     Play { id: String },
     Hold { on: bool },
     Blackout { on: bool },
+    Rest { percent: f32 },
     Scale { x: f32, y: f32 },
     Offset { x: f32, y: f32 },
     Flip { axis: Axis },
@@ -161,6 +162,13 @@ async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<St
         Control::Play { id } => Command::Play(id),
         Control::Hold { on } => Command::Hold(on),
         Control::Blackout { on } => Command::Blackout(on),
+        Control::Rest { percent } => {
+            // Validate here so the DJ sees a bad value; the engine saves it.
+            if !(0.0..=crate::show::MAX_REST_PERCENT).contains(&percent) {
+                return Err(anyhow!("rest must be 0 to {} %", crate::show::MAX_REST_PERCENT).into());
+            }
+            Command::Rest(percent)
+        }
         Control::Scale { x, y } => Command::Scale(x, y),
         Control::Offset { x, y } => Command::Offset(x, y),
         Control::Flip { axis } => Command::Flip(axis),

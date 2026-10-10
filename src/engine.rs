@@ -85,6 +85,7 @@ impl Engine {
             Command::Play(id) => report(self.program.play(&id)),
             Command::Hold(h) => self.program.set_hold(h),
             Command::Blackout(b) => self.program.set_blackout(b),
+            Command::Rest(p) => report(self.program.set_rest_percent(p)),
             Command::Scale(x, y) => {
                 self.cal.scale_x = x;
                 self.cal.scale_y = y;
@@ -150,6 +151,8 @@ impl Engine {
             "BLACKOUT"
         } else if np.take.is_some() {
             "TAKE"
+        } else if np.resting.is_some() {
+            "REST"
         } else if np.hold {
             "HOLD"
         } else {
@@ -162,6 +165,9 @@ impl Engine {
             np.remaining.map_or(String::new(), |r| format!(", {r:.0}s left")),
             np.next.as_deref().unwrap_or("-"),
         );
+        if np.rest_percent > 0.0 {
+            eprintln!("resting {:.0}% of the time between items", np.rest_percent);
+        }
         eprintln!(
             "frame {} points = {:.0} Hz at {} pps; points_out={} frame_swaps={} laser_shift={}",
             self.frame_points,

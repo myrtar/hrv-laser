@@ -126,7 +126,8 @@ async function refresh(fromTimer) {
 function renderNow(np) {
   if (!np) return;
   state.now = np;
-  const mode = np.blackout ? 'blackout' : np.take ? 'take' : np.hold ? 'hold' : 'auto';
+  const resting = np.resting !== null && np.resting !== undefined && !np.take && !np.blackout;
+  const mode = np.blackout ? 'blackout' : np.take ? 'take' : resting ? 'rest' : np.hold ? 'hold' : 'auto';
   const badge = $('#mode');
   badge.textContent = mode.toUpperCase();
   badge.className = 'mode ' + mode;
@@ -150,6 +151,20 @@ function renderNow(np) {
 
   $$('#items .item').forEach((li) => li.classList.toggle('playing', li.dataset.id === np.item && !np.take));
   renderCal(np.calibration);
+  const slider = $('#rest');
+  if (document.activeElement !== slider) {
+    slider.value = np.rest_percent || 0;
+    showRest(np.rest_percent || 0);
+  }
+}
+
+/** Explains a rest percentage in terms of a typical 9-second slide. */
+function showRest(pct) {
+  $('#rest-val').textContent = pct + '%';
+  const rest = pct > 0 ? 9 * pct / (100 - pct) : 0;
+  $('#rest-hint').textContent = pct > 0
+    ? `Mirrors parked, laser off for ~${rest.toFixed(1)} s after a 9 s slide; galvos busy ${100 - pct}% of the time.`
+    : 'Off: galvos run continuously. Raise it if the galvo board or laser runs hot.';
 }
 
 // ---------- playlist ----------
@@ -532,6 +547,12 @@ function wire() {
   $('#hold').onclick = () => control('hold', { on: !(state.now && state.now.hold) });
   $('#blackout').onclick = () => control('blackout', { on: !(state.now && state.now.blackout) });
   $('#release').onclick = () => control('release');
+  const rest = $('#rest');
+  rest.addEventListener('input', () => showRest(Number(rest.value)));
+  rest.addEventListener('change', () => {
+    control('rest', { percent: Number(rest.value) });
+    rest.blur();
+  });
 
   const ed = $('#editor');
   $('#add-item').onclick = () => openEditor(null);

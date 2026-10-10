@@ -115,8 +115,32 @@ impl Board {
     }
 }
 
+/// Never rest more than this share of the time, or the show is mostly dark.
+pub const MAX_REST_PERCENT: f32 = 90.0;
+/// Longest single rest, however long the item before it ran.
+const MAX_REST: Duration = Duration::from_secs(60);
+
+/// Operating settings that should survive a restart at the venue.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Share of the time spent resting between playlist items: mirrors parked at centre,
+    /// laser off. For a galvo driver (or laser) that runs hot. 0 = no rest.
+    pub rest_percent: f32,
+}
+
+impl Settings {
+    /// Rest owed after something was on for `on`, so that rest / (on + rest) = rest_percent.
+    pub fn rest_after(&self, on: Duration) -> Duration {
+        let p = f64::from(self.rest_percent.clamp(0.0, MAX_REST_PERCENT)) / 100.0;
+        on.mul_f64(p / (1.0 - p)).min(MAX_REST)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Show {
+    #[serde(default)]
+    pub settings: Settings,
     #[serde(default)]
     pub items: Vec<Item>,
     #[serde(default)]
@@ -148,6 +172,7 @@ impl Show {
             ["TEAM A", "TEAM B", "TEAM C"].iter().zip(scores).map(|(n, score)| Entry { name: (*n).into(), score }).collect()
         };
         Show {
+            settings: Settings::default(),
             items: vec![
                 item("callsign", 6.0, Content::Text { text: "K0HRV".into() }),
                 // One line scrolling stays ~47 Hz; as a static line it's ~29 Hz, two lines ~22 Hz.
@@ -301,6 +326,17 @@ mod tests {
         assert_eq!(e.phase(dt("2026-10-17T09:59:00")), (Phase::Before, Duration::from_secs(60)));
         assert_eq!(e.phase(dt("2026-10-17T11:00:00")), (Phase::During, Duration::from_secs(3600)));
         assert_eq!(e.phase(dt("2026-10-17T12:00:00")).0, Phase::After);
+    }
+
+    #[test]
+    fn rest_keeps_the_requested_share_of_time() {
+        let s = |p| Settings { rest_percent: p };
+        let secs = |p, on| s(p).rest_after(Duration::from_secs(on)).as_secs_f64();
+        assert_eq!(secs(0.0, 9), 0.0);
+        assert!((secs(25.0, 9) - 3.0).abs() < 1e-6);
+        assert!((secs(50.0, 8) - 8.0).abs() < 1e-6);
+        assert_eq!(s(100.0).rest_after(Duration::from_secs(10)), MAX_REST, "clamped to 90 % and capped");
+        assert_eq!(s(-5.0).rest_after(Duration::from_secs(10)), Duration::ZERO);
     }
 
     #[test]
