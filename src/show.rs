@@ -138,35 +138,36 @@ impl Show {
         self.items.iter().find(|i| i.id == id)
     }
 
-    /// A starter show so a fresh install has something to play and edit.
+    /// The club's starter show, so a fresh install has something to play and edit.
+    /// Event times and team scores are placeholders to replace on the day.
     fn demo() -> Self {
         let now = Local::now().naive_local();
         let at = |hours: i64| (now + chrono::Duration::hours(hours)).with_nanosecond_zero();
         let item = |id: &str, seconds: f32, content: Content| Item { id: id.into(), enabled: true, seconds, content };
+        let teams = |scores: [f64; 3]| -> Vec<Entry> {
+            ["TEAM A", "TEAM B", "TEAM C"].iter().zip(scores).map(|(n, score)| Entry { name: (*n).into(), score }).collect()
+        };
         Show {
             items: vec![
-                item("callsign", 6.0, Content::Text { text: "N0CALL".into() }),
-                item(
-                    "invite",
-                    0.0,
-                    Content::Marquee { text: "FOX HUNT AND ANTENNA BUILDING CONTEST TODAY".into() },
-                ),
+                item("callsign", 6.0, Content::Text { text: "K0HRV".into() }),
+                // One line scrolling stays ~47 Hz; as a static line it's ~29 Hz, two lines ~22 Hz.
+                item("club", 0.0, Content::Marquee { text: "HAM Radio Village".into() }),
+                item("logo", 8.0, Content::Svg { file: "hrv-shield.svg".into() }),
+                item("invite", 0.0, Content::Marquee { text: "FOX HUNT AND ANTENNA BUILDING CONTEST TODAY".into() }),
                 item("foxhunt-clock", 10.0, Content::Countdown { event: "foxhunt".into(), after_text: default_after() }),
-                item("face", 8.0, Content::Svg { file: "one-line-face.svg".into() }),
                 item("foxhunt-board", 0.0, Content::Leaderboard { board: "foxhunt".into(), per_page: 1, page_seconds: 3.0 }),
+                item("antenna-clock", 10.0, Content::Countdown { event: "antenna".into(), after_text: default_after() }),
+                item("antenna-board", 0.0, Content::Leaderboard { board: "antenna".into(), per_page: 1, page_seconds: 3.0 }),
+                item("face", 8.0, Content::Svg { file: "one-line-face.svg".into() }),
             ],
-            events: vec![Event { id: "foxhunt".into(), name: "FOX HUNT".into(), start: at(2), end: at(4) }],
-            boards: vec![Board {
-                id: "foxhunt".into(),
-                title: "FOX HUNT".into(),
-                ascending: false,
-                unit: " PTS".into(),
-                entries: vec![
-                    Entry { name: "TEAM A".into(), score: 3.0 },
-                    Entry { name: "TEAM B".into(), score: 5.0 },
-                    Entry { name: "TEAM C".into(), score: 2.0 },
-                ],
-            }],
+            events: vec![
+                Event { id: "foxhunt".into(), name: "FOX HUNT".into(), start: at(2), end: at(4) },
+                Event { id: "antenna".into(), name: "ANTENNA CONTEST".into(), start: at(5), end: at(7) },
+            ],
+            boards: vec![
+                Board { id: "foxhunt".into(), title: "FOX HUNT".into(), ascending: false, unit: " FOXES".into(), entries: teams([3.0, 5.0, 2.0]) },
+                Board { id: "antenna".into(), title: "ANTENNA CONTEST".into(), ascending: false, unit: " PTS".into(), entries: teams([12.0, 9.0, 15.0]) },
+            ],
         }
     }
 }
@@ -226,9 +227,14 @@ impl ShowStore {
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
             serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?
         } else {
-            let demo_svg = media.join("one-line-face.svg");
-            if !demo_svg.exists() {
-                std::fs::write(&demo_svg, include_str!("../examples/one-line-face.svg"))?;
+            for (name, svg) in [
+                ("hrv-shield.svg", include_str!("../examples/hrv-shield.svg")),
+                ("one-line-face.svg", include_str!("../examples/one-line-face.svg")),
+            ] {
+                let path = media.join(name);
+                if !path.exists() {
+                    std::fs::write(&path, svg)?;
+                }
             }
             Show::demo()
         };
@@ -327,6 +333,12 @@ mod tests {
         let store = ShowStore::open(&dir).unwrap();
         assert!(!store.read().items.is_empty(), "demo show seeded");
         assert!(store.media_dir().join("one-line-face.svg").exists());
+        assert!(store.media_dir().join("hrv-shield.svg").exists());
+        // Every starter item must actually play.
+        let cfg = crate::config::Config::default();
+        for item in store.read().items.clone() {
+            item.content.build(&cfg, &store).unwrap_or_else(|e| panic!("starter item {} fails: {e:#}", item.id));
+        }
         let rev = store.revision();
         store.update(|s| { s.items.clear(); Ok(()) }).unwrap();
         assert!(store.revision() > rev);

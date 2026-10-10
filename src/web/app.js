@@ -374,7 +374,7 @@ function renderBoards() {
     });
 
     const add = h('form', { class: 'row' },
-      h('label', {}, 'Team / call', h('input', { name: 'name', required: true, placeholder: 'N0CALL' })),
+      h('label', {}, 'Team / call', h('input', { name: 'name', required: true, placeholder: 'TEAM A' })),
       h('label', {}, 'Score', h('input', { name: 'score', type: 'number', step: 'any', value: 0 })),
       h('button', { class: 'accent' }, 'Add'));
     add.addEventListener('submit', (ev) => {
