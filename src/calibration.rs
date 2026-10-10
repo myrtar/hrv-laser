@@ -120,7 +120,8 @@ impl Calibration {
         match which {
             Distortion::KeystoneV | Distortion::KeystoneH => {
                 let other = if which == Distortion::KeystoneV { self.keystone_h } else { self.keystone_v };
-                let limit = MAX_KEYSTONE.min(MAX_KEYSTONE_SUM - other.abs());
+                // `other` may itself be out of range (hand-edited file): never let the limit go negative.
+                let limit = MAX_KEYSTONE.min((MAX_KEYSTONE_SUM - other.abs()).max(0.0));
                 let v = value.clamp(-limit, limit);
                 *if which == Distortion::KeystoneV { &mut self.keystone_v } else { &mut self.keystone_h } = v;
                 v
@@ -248,6 +249,8 @@ mod tests {
         assert_eq!(c.set_distortion(Distortion::PincushionY, f32::NAN), 0.0);
         let wild = Calibration { keystone_v: 5.0, pincushion_x: -9.0, ..Default::default() }.sanitized();
         assert_eq!((wild.keystone_v, wild.pincushion_x), (MAX_KEYSTONE, -MAX_PINCUSHION));
+        let both = Calibration { keystone_v: 5.0, keystone_h: -5.0, ..Default::default() }.sanitized();
+        assert!(both.keystone_v.abs() + both.keystone_h.abs() <= MAX_KEYSTONE_SUM + 1e-6, "{both:?}");
     }
 
     #[test]

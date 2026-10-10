@@ -71,9 +71,9 @@ Content (same words on the command line and live): `pattern <name>`, `svg <file>
 `text <words>` (static, centred, shrunk to fit), `marquee <words>` (scrolls right to left).
 Test patterns: `ilda grid square circle star dots spin xline yline hold`.
 The terminal takes the same commands as the web UI: content words take it,
-`release next prev play <item> hold auto blank unblank`, plus `scale <s> [<sy>]`,
+`release next prev play <item> hold auto blank unblank rest <pct>`, plus `scale <s> [<sy>]`,
 `offset <x> <y>`, `flip x|y`, `swap`, `keystone v|h <k>`, `pincushion x|y <k>`, `shift <us>` (laser timing), `cal` (prints
-`[calibration]` TOML), `status`, `quit`.
+`[calibration]` TOML; `cal save|revert|forget`), `status`, `quit`.
 
 ## Pipeline
 
@@ -189,8 +189,19 @@ Keystone is a true perspective correction (straight lines stay straight); the tw
 keystones together are limited to 0.6. The widest edge keeps its size and everything
 stays inside the scan field. Web: Setup tab sliders apply live; terminal:
 `keystone v 0.1`, `pincushion x -0.05`; API: `{"action": "distort", "which":
-"keystone_v", "value": 0.1}`. They're live settings: `cal` (or the Setup tab) prints
-the `[calibration]` block to paste into the config to keep them.
+"keystone_v", "value": 0.1}`.
+
+### Keeping calibration
+
+All calibration (scale, offset, flips, keystone, pincushion) is adjusted live. To keep it:
+
+- **Save calibration** (Setup tab, `cal save`, API `{"action": "calibration", "op": "save"}`)
+  stores it in `show/show.json`. Every start then uses it, *instead of* the config
+  file's `[calibration]`; the startup log says so.
+- **Revert** (`cal revert`) drops unsaved changes. **Use config file** (`cal forget`)
+  deletes the saved copy so the config's `[calibration]` applies again.
+- The Setup tab shows **Unsaved changes** whenever the live values differ from what a
+  restart would load. `cal` prints the current values as a `[calibration]` block.
 
 ## Scan budget
 

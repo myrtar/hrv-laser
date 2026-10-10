@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::calibration::Distortion;
 use crate::config::Config;
-use crate::control::{Axis, Command};
+use crate::control::{Axis, CalOp, Command};
 use crate::optimizer;
 use crate::preview;
 use crate::program::NowPlaying;
@@ -155,6 +155,8 @@ enum Control {
     Swap,
     /// `{"action": "distort", "which": "keystone_v", "value": 0.1}`
     Distort { which: Distortion, value: f32 },
+    /// `{"action": "calibration", "op": "save"}` (or revert, forget)
+    Calibration { op: CalOp },
 }
 
 async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<StatusCode> {
@@ -177,6 +179,7 @@ async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<St
         Control::Flip { axis } => Command::Flip(axis),
         Control::Swap => Command::Swap,
         Control::Distort { which, value } => Command::Distort(which, value),
+        Control::Calibration { op } => Command::Calibration(op),
     };
     send(&app, cmd)
 }

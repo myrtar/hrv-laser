@@ -145,13 +145,21 @@
     </div>
 
     <div class="tab" id="tab-setup" hidden>
+      <div class="card cal-store">
+        <div class="row">
+          <div class="cal-state"><b id="cal-state">…</b><small id="cal-source"></small></div>
+          <button type="button" id="cal-save" class="accent">Save calibration</button>
+          <button type="button" id="cal-revert">Revert</button>
+          <button type="button" id="cal-forget">Use config file</button>
+        </div>
+      </div>
       <div class="card">
         <h3>Test pattern</h3>
         <p class="hint">Tune the scanners until the circle just touches the square and corners are sharp.</p>
         <button id="take-ilda" class="accent">Show ILDA test pattern</button>
       </div>
       <div class="card" id="geometry">
-        <h3>Keystone &amp; distortion <small>(live)</small></h3>
+        <h3>Keystone &amp; distortion</h3>
         <p class="hint">Show the grid, then adjust until its lines are straight, parallel and evenly spaced on the surface.</p>
         <div class="row"><button type="button" id="take-grid" class="accent">Show grid</button></div>
         <div class="slider" data-which="keystone_v">
@@ -177,7 +185,7 @@
         <button type="button" id="geometry-reset">Reset geometry</button>
       </div>
       <form class="card" id="cal">
-        <h3>Calibration <small>(live; copy into the config to keep)</small></h3>
+        <h3>Scale, offset &amp; orientation</h3>
         <div class="row">
           <label>Scale X <input name="scale_x" type="number" step="0.01"></label>
           <label>Scale Y <input name="scale_y" type="number" step="0.01"></label>

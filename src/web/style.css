@@ -68,6 +68,11 @@ label.chk input { width: auto; margin: 0; }
 .transport button { flex: 1; min-height: 48px; }
 .rest { margin: 0; }
 .slider { margin: 12px 0; }
+.cal-store { position: sticky; top: 64px; z-index: 2; }
+.cal-state { flex: 1; min-width: 160px; }
+.cal-state b { display: block; }
+.cal-state b.dirty { color: var(--warn); }
+.cal-state b.clean { color: var(--beam); }
 .slider label { display: flex; justify-content: space-between; color: var(--text); font-size: 14px; margin-bottom: 2px; }
 .slider input[type=range] { padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
 .rest label { display: flex; justify-content: space-between; color: var(--text); font-size: 14px; }

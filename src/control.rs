@@ -17,6 +17,20 @@ pub enum Axis {
     Y,
 }
 
+/// What to do with the live calibration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CalOp {
+    /// Print it as a `[calibration]` TOML block.
+    Print,
+    /// Store it with the show; it then loads on every start, over the config file.
+    Save,
+    /// Drop live changes: back to the saved calibration (or the config file's).
+    Revert,
+    /// Delete the saved calibration and use the config file's again.
+    Forget,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     /// Show this now, over the playlist, until released.
@@ -42,8 +56,7 @@ pub enum Command {
     Distort(Distortion, f32),
     /// Laser pin timing relative to the mirrors, µs (+ = later).
     Shift(i64),
-    /// Print the current calibration as TOML.
-    Calibration,
+    Calibration(CalOp),
     Status,
     Quit,
 }
@@ -52,7 +65,7 @@ impl Command {
     pub const HELP: &'static str = "commands: pattern <name> | svg <file> | text <words> | marquee <words> \
                                     | countdown <event> | board <id> | release | next | prev | play <item> \
                                     | hold | auto | blank | unblank | rest <percent> | scale <s> [<sy>] | offset <x> <y> \
-                                    | flip x|y | swap | keystone v|h <k> | pincushion x|y <k> | shift <us> | cal | status | quit";
+                                    | flip x|y | swap | keystone v|h <k> | pincushion x|y <k> | shift <us> | cal [save|revert|forget] | status | quit";
 
     pub fn parse(line: &str) -> Result<Self> {
         // Commands whose argument is the rest of the line, spaces included.
@@ -99,7 +112,10 @@ impl Command {
             ["pincushion", "x", k] => Self::Distort(Distortion::PincushionX, num(k)?),
             ["pincushion", "y", k] => Self::Distort(Distortion::PincushionY, num(k)?),
             ["shift", us] => Self::Shift(us.parse().map_err(|_| anyhow!("shift takes whole µs, e.g. shift -300"))?),
-            ["cal"] => Self::Calibration,
+            ["cal"] => Self::Calibration(CalOp::Print),
+            ["cal", "save"] => Self::Calibration(CalOp::Save),
+            ["cal", "revert"] => Self::Calibration(CalOp::Revert),
+            ["cal", "forget"] => Self::Calibration(CalOp::Forget),
             ["status"] => Self::Status,
             ["quit" | "exit"] => Self::Quit,
             _ => bail!("{}", Self::HELP),
@@ -146,6 +162,10 @@ mod tests {
         assert_eq!(Command::parse("keystone h -0.05").unwrap(), Command::Distort(Distortion::KeystoneH, -0.05));
         assert_eq!(Command::parse("pincushion y 0.02").unwrap(), Command::Distort(Distortion::PincushionY, 0.02));
         assert!(Command::parse("keystone z 0.1").is_err());
+        assert_eq!(Command::parse("cal").unwrap(), Command::Calibration(CalOp::Print));
+        assert_eq!(Command::parse("cal save").unwrap(), Command::Calibration(CalOp::Save));
+        assert_eq!(Command::parse("cal forget").unwrap(), Command::Calibration(CalOp::Forget));
+        assert!(Command::parse("cal delete").is_err());
         assert_eq!(Command::parse("shift -300").unwrap(), Command::Shift(-300));
         assert!(Command::parse("shift 1.5").is_err());
         assert!(Command::parse("scale big").is_err());

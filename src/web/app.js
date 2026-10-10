@@ -457,6 +457,15 @@ function renderCal(cal) {
     }
   });
   $('#cal-toml').textContent = '[calibration]\n' + Object.entries(cal).map(([k, v]) => `${k} = ${v}`).join('\n');
+  const np = state.now || {};
+  const st = $('#cal-state');
+  st.textContent = np.calibration_saved ? 'Calibration saved' : '● Unsaved changes';
+  st.className = np.calibration_saved ? 'clean' : 'dirty';
+  $('#cal-source').textContent = np.calibration_source === 'show'
+    ? 'A restart loads the calibration saved with the show.'
+    : 'A restart loads [calibration] from the config file.';
+  $('#cal-revert').disabled = np.calibration_saved;
+  $('#cal-forget').hidden = np.calibration_source !== 'show';
 }
 
 function showSlider(s) {
@@ -483,6 +492,12 @@ function wireGeometry() {
     input.addEventListener('change', () => { s.dragging = false; live(); input.blur(); });
   });
   $('#take-grid').onclick = () => takeContent({ kind: 'pattern', name: 'grid' });
+  const calOp = (op, msg) => act(() => api('POST', '/api/control', { action: 'calibration', op }), msg);
+  $('#cal-save').onclick = () => calOp('save', 'Calibration saved');
+  $('#cal-revert').onclick = () => calOp('revert', 'Reverted');
+  $('#cal-forget').onclick = () => {
+    if (confirm('Forget the saved calibration and use the config file values?')) calOp('forget', 'Using the config file');
+  };
   $('#geometry-reset').onclick = () => act(async () => {
     for (const which of ['keystone_v', 'keystone_h', 'pincushion_x', 'pincushion_y']) await send(which, 0);
   }, 'Geometry reset');

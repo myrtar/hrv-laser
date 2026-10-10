@@ -11,6 +11,7 @@ use anyhow::{bail, Context, Result};
 use chrono::{Local, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
+use crate::calibration::Calibration;
 use crate::source::Content;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +128,10 @@ pub struct Settings {
     /// Share of the time spent resting between playlist items: mirrors parked at centre,
     /// laser off. For a galvo driver (or laser) that runs hot. 0 = no rest.
     pub rest_percent: f32,
+    /// Calibration saved from the live controls. When present it replaces the config
+    /// file's `[calibration]`, so venue tuning (keystone etc.) survives a restart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<Calibration>,
 }
 
 impl Settings {
@@ -330,7 +335,7 @@ mod tests {
 
     #[test]
     fn rest_keeps_the_requested_share_of_time() {
-        let s = |p| Settings { rest_percent: p };
+        let s = |p| Settings { rest_percent: p, ..Default::default() };
         let secs = |p, on| s(p).rest_after(Duration::from_secs(on)).as_secs_f64();
         assert_eq!(secs(0.0, 9), 0.0);
         assert!((secs(25.0, 9) - 3.0).abs() < 1e-6);

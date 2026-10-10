@@ -9,7 +9,7 @@ use anyhow::Result;
 
 use crate::calibration::Calibration;
 use crate::config::Config;
-use crate::control::{Axis, Command};
+use crate::control::{Axis, CalOp, Command};
 use crate::geom::Drawing;
 use crate::optimizer;
 use crate::output::Streamer;
@@ -28,14 +28,29 @@ pub struct Engine {
     frame_points: usize,
     dirty: bool,
     now_playing: Arc<Mutex<NowPlaying>>,
+    store: Arc<ShowStore>,
+}
+
+/// The calibration a start (or revert) uses: the one saved with the show if there is
+/// one, otherwise the config file's.
+pub fn stored_calibration(cfg: &Config, store: &ShowStore) -> (Calibration, &'static str) {
+    match store.read().settings.calibration.clone() {
+        Some(c) => (c.sanitized(), "show"),
+        None => (cfg.calibration.clone().sanitized(), "config"),
+    }
 }
 
 impl Engine {
     pub fn new(streamer: Streamer, cfg: Config, store: Arc<ShowStore>, now_playing: Arc<Mutex<NowPlaying>>) -> Self {
+        let (cal, source) = stored_calibration(&cfg, &store);
+        if source == "show" {
+            eprintln!("calibration: saved with the show (overrides [calibration] in the config; `cal forget` to use the config's)");
+        }
         Self {
             streamer,
-            program: Program::new(store, cfg.clone()),
-            cal: cfg.calibration.clone().sanitized(),
+            program: Program::new(store.clone(), cfg.clone()),
+            store,
+            cal,
             tick: Duration::from_secs_f32(1.0 / cfg.output.fps),
             cfg,
             last: None,
@@ -103,7 +118,7 @@ impl Engine {
                     eprintln!("{} limited to {used:.3}", which.name());
                 }
             }
-            Command::Calibration => eprintln!("{}", self.cal),
+            Command::Calibration(op) => report(self.calibration(op)),
             Command::Shift(us) => {
                 if self.streamer.set_laser_shift(us) {
                     eprintln!("laser shift {us} µs (put shift_us = {us} under [laser_pin] to keep it)");
@@ -142,10 +157,35 @@ impl Engine {
         self.dirty = false;
     }
 
+    fn calibration(&mut self, op: CalOp) -> Result<(), String> {
+        let err = |e: anyhow::Error| format!("{e:#}");
+        match op {
+            CalOp::Print => eprintln!("{}", self.cal),
+            CalOp::Save => {
+                let cal = self.cal.clone();
+                self.store.update(|s| { s.settings.calibration = Some(cal); Ok(()) }).map_err(err)?;
+                eprintln!("calibration saved with the show");
+            }
+            CalOp::Revert => {
+                self.cal = stored_calibration(&self.cfg, &self.store).0;
+                eprintln!("calibration reverted");
+            }
+            CalOp::Forget => {
+                self.store.update(|s| { s.settings.calibration = None; Ok(()) }).map_err(err)?;
+                self.cal = self.cfg.calibration.clone().sanitized();
+                eprintln!("saved calibration removed; using the config file's");
+            }
+        }
+        Ok(())
+    }
+
     fn publish(&self) {
         let mut np = self.program.now_playing();
         np.pps = self.cfg.output.pps;
         np.frame_points = self.frame_points;
+        let (stored, source) = stored_calibration(&self.cfg, &self.store);
+        np.calibration_source = source;
+        np.calibration_saved = stored == self.cal;
         np.calibration = self.cal.clone();
         *self.now_playing.lock().unwrap_or_else(|e| e.into_inner()) = np;
     }
@@ -171,6 +211,9 @@ impl Engine {
             np.remaining.map_or(String::new(), |r| format!(", {r:.0}s left")),
             np.next.as_deref().unwrap_or("-"),
         );
+        if !np.calibration_saved {
+            eprintln!("calibration has unsaved changes (`cal save` to keep them)");
+        }
         if np.rest_percent > 0.0 {
             eprintln!("resting {:.0}% of the time between items", np.rest_percent);
         }
@@ -183,5 +226,31 @@ impl Engine {
             stats.frame_swaps.load(std::sync::atomic::Ordering::Relaxed),
             self.streamer.laser_shift().map_or("none".into(), |s| format!("{s}µs")),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_uses_saved_calibration_over_config_and_falls_back() {
+        let dir = std::env::temp_dir().join(format!("hrv-engine-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ShowStore::open(&dir).unwrap();
+        let mut cfg = Config::default();
+        cfg.calibration.scale_x = 0.5;
+        assert_eq!(stored_calibration(&cfg, &store), (cfg.calibration.clone(), "config"));
+
+        let saved = Calibration { keystone_v: 0.1, swap_xy: true, ..Default::default() };
+        store.update(|s| { s.settings.calibration = Some(saved.clone()); Ok(()) }).unwrap();
+        drop(store);
+        let reopened = ShowStore::open(&dir).unwrap();
+        assert_eq!(stored_calibration(&cfg, &reopened), (saved, "show"), "survives a restart");
+
+        // Out-of-range values saved by hand are clamped on load.
+        reopened.update(|s| { s.settings.calibration = Some(Calibration { keystone_h: 3.0, ..Default::default() }); Ok(()) }).unwrap();
+        assert_eq!(stored_calibration(&cfg, &reopened).0.keystone_h, crate::calibration::MAX_KEYSTONE);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

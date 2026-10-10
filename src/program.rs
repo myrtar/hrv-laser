@@ -36,6 +36,10 @@ pub struct NowPlaying {
     pub frame_points: usize,
     /// Live calibration (adjustable from the UI; copy into the config to keep it).
     pub calibration: Calibration,
+    /// Where a restart would take calibration from ("show" or "config"), and whether the
+    /// live calibration matches it (false = unsaved changes).
+    pub calibration_source: &'static str,
+    pub calibration_saved: bool,
     /// Seconds of rest left, while resting between items.
     pub resting: Option<f32>,
     pub rest_percent: f32,
