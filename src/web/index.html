@@ -150,6 +150,32 @@
         <p class="hint">Tune the scanners until the circle just touches the square and corners are sharp.</p>
         <button id="take-ilda" class="accent">Show ILDA test pattern</button>
       </div>
+      <div class="card" id="geometry">
+        <h3>Keystone &amp; distortion <small>(live)</small></h3>
+        <p class="hint">Show the grid, then adjust until its lines are straight, parallel and evenly spaced on the surface.</p>
+        <div class="row"><button type="button" id="take-grid" class="accent">Show grid</button></div>
+        <div class="slider" data-which="keystone_v">
+          <label>Vertical keystone <b></b></label>
+          <input type="range" min="-0.4" max="0.4" step="0.005" value="0">
+          <small>Projecting up or down: + narrows the top, − the bottom</small>
+        </div>
+        <div class="slider" data-which="keystone_h">
+          <label>Horizontal keystone <b></b></label>
+          <input type="range" min="-0.4" max="0.4" step="0.005" value="0">
+          <small>Projecting from one side: + narrows the right, − the left</small>
+        </div>
+        <div class="slider" data-which="pincushion_x">
+          <label>Side edges bow <b></b></label>
+          <input type="range" min="-0.3" max="0.3" step="0.005" value="0">
+          <small>+ straightens left/right edges that bow in, − ones that bow out</small>
+        </div>
+        <div class="slider" data-which="pincushion_y">
+          <label>Top/bottom edges bow <b></b></label>
+          <input type="range" min="-0.3" max="0.3" step="0.005" value="0">
+          <small>+ straightens top/bottom edges that bow in, − ones that bow out</small>
+        </div>
+        <button type="button" id="geometry-reset">Reset geometry</button>
+      </div>
       <form class="card" id="cal">
         <h3>Calibration <small>(live; copy into the config to keep)</small></h3>
         <div class="row">

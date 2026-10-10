@@ -449,7 +449,43 @@ function renderCal(cal) {
   if (!f.contains(document.activeElement)) {
     ['scale_x', 'scale_y', 'offset_x', 'offset_y'].forEach((k) => { f.elements[k].value = cal[k]; });
   }
+  $$('#geometry .slider').forEach((s) => {
+    const input = $('input', s);
+    if (document.activeElement !== input && !s.dragging) {
+      input.value = cal[s.dataset.which];
+      showSlider(s);
+    }
+  });
   $('#cal-toml').textContent = '[calibration]\n' + Object.entries(cal).map(([k, v]) => `${k} = ${v}`).join('\n');
+}
+
+function showSlider(s) {
+  const v = Number($('input', s).value);
+  $('b', s).textContent = (v > 0 ? '+' : '') + v.toFixed(3);
+}
+
+/** Calls fn at most every `ms` while events keep coming, and once more after the last. */
+function throttle(fn, ms) {
+  let last = 0, timer = null;
+  return (...args) => {
+    const wait = last + ms - Date.now();
+    clearTimeout(timer);
+    if (wait <= 0) { last = Date.now(); fn(...args); } else timer = setTimeout(() => { last = Date.now(); fn(...args); }, wait);
+  };
+}
+
+function wireGeometry() {
+  const send = (which, value) => api('POST', '/api/control', { action: 'distort', which, value }).catch((e) => toast(e.message));
+  $$('#geometry .slider').forEach((s) => {
+    const input = $('input', s);
+    const live = throttle(() => send(s.dataset.which, Number(input.value)), 80);
+    input.addEventListener('input', () => { s.dragging = true; showSlider(s); live(); });
+    input.addEventListener('change', () => { s.dragging = false; live(); input.blur(); });
+  });
+  $('#take-grid').onclick = () => takeContent({ kind: 'pattern', name: 'grid' });
+  $('#geometry-reset').onclick = () => act(async () => {
+    for (const which of ['keystone_v', 'keystone_h', 'pincushion_x', 'pincushion_y']) await send(which, 0);
+  }, 'Geometry reset');
 }
 
 // ---------- scope ----------
@@ -623,6 +659,7 @@ function wire() {
 }
 
 wire();
+wireGeometry();
 setupScope();
 connect();
 refresh().catch((e) => toast(e.message));

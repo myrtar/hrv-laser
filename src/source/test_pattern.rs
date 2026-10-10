@@ -20,6 +20,9 @@ pub enum TestPattern {
     /// its inscribed circle, a centre crosshair and a diamond. With the scanners tuned,
     /// the circle just touches the square's sides, corners are sharp, and lines are straight.
     Ilda,
+    /// Evenly spaced grid over the field, for keystone and pincushion correction: adjust
+    /// until the lines are straight, parallel and evenly spaced on the surface.
+    Grid,
     /// Back-and-forth sweep on one axis only, for checking each axis's wiring.
     XLine,
     YLine,
@@ -30,11 +33,12 @@ pub enum TestPattern {
 }
 
 impl TestPattern {
-    pub const NAMES: &'static [&'static str] = &["ilda", "square", "circle", "star", "dots", "spin", "xline", "yline", "hold"];
+    pub const NAMES: &'static [&'static str] = &["ilda", "grid", "square", "circle", "star", "dots", "spin", "xline", "yline", "hold"];
 
     pub fn parse(name: &str) -> Result<Self> {
         Ok(match name {
             "ilda" => Self::Ilda,
+            "grid" => Self::Grid,
             "square" => Self::Square,
             "circle" => Self::Circle,
             "star" => Self::Star,
@@ -63,6 +67,17 @@ fn circle(center: Vec2, r: f32, segments: usize) -> Polyline {
             .map(|i| center + Vec2::new(r, 0.0).rotate(TAU * i as f32 / segments as f32))
             .collect(),
     )
+}
+
+fn grid() -> Vec<Polyline> {
+    // Four lines each way (border plus two inner): enough to see bending, few enough points.
+    const AT: [f32; 4] = [-0.9, -0.3, 0.3, 0.9];
+    let mut lines = Vec::new();
+    for &a in &AT {
+        lines.push(Polyline::open(vec![Vec2::new(-0.9, a), Vec2::new(0.9, a)]));
+        lines.push(Polyline::open(vec![Vec2::new(a, -0.9), Vec2::new(a, 0.9)]));
+    }
+    lines
 }
 
 fn ilda() -> Vec<Polyline> {
@@ -102,6 +117,7 @@ impl Source for TestPattern {
             ],
             Self::Spin => vec![square(0.6, t.as_secs_f32() * TAU / 4.0)],
             Self::Ilda => ilda(),
+            Self::Grid => grid(),
             Self::XLine => vec![Polyline::closed(vec![Vec2::new(-0.8, 0.0), Vec2::new(0.8, 0.0)])],
             Self::YLine => vec![Polyline::closed(vec![Vec2::new(0.0, -0.8), Vec2::new(0.0, 0.8)])],
             Self::Hold => vec![Polyline { points: vec![Vec2::new(0.5, -0.5)], closed: false, intensity: 0.0 }],

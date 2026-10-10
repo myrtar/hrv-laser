@@ -170,7 +170,7 @@ fn preview(cfg: Config, content: &Content, out: &PathBuf, t: f32) -> Result<()> 
     let store = ShowStore::open(&cfg.web.data_dir)?;
     let mut src = content.build(&cfg, &store)?;
     let mut frame = optimizer::optimize(&src.drawing(Duration::from_secs_f32(t)), &cfg.optimizer);
-    cfg.calibration.apply_frame(&mut frame);
+    cfg.calibration.clone().sanitized().apply_frame(&mut frame);
     std::fs::write(out, preview::frame_to_svg(&frame))?;
 
     let lit = frame.iter().filter(|p| p.is_lit()).count();

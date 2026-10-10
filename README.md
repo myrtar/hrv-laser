@@ -69,10 +69,10 @@ galvo from a PC sound card (wiring notes inside), `pi.toml` for the Raspberry Pi
 
 Content (same words on the command line and live): `pattern <name>`, `svg <file>`,
 `text <words>` (static, centred, shrunk to fit), `marquee <words>` (scrolls right to left).
-Test patterns: `ilda square circle star dots spin xline yline hold`.
+Test patterns: `ilda grid square circle star dots spin xline yline hold`.
 The terminal takes the same commands as the web UI: content words take it,
 `release next prev play <item> hold auto blank unblank`, plus `scale <s> [<sy>]`,
-`offset <x> <y>`, `flip x|y`, `swap`, `shift <us>` (laser timing), `cal` (prints
+`offset <x> <y>`, `flip x|y`, `swap`, `keystone v|h <k>`, `pincushion x|y <k>`, `shift <us>` (laser timing), `cal` (prints
 `[calibration]` TOML), `status`, `quit`.
 
 ## Pipeline
@@ -100,7 +100,7 @@ about bit depth or hardware. Bit depth is a single number applied in `dac::quant
 | `output` | Real-time thread: never stops scanning, blanked transition between frames, parks beam on exit |
 | `laser` | Intensity → drive: `ttl` (on/off) or `analog` (dimmable, with lasing threshold) |
 | `gate` | Laser on/off on a GPIO pin, timed against DAC latency; off on exit, watchdog off on stall |
-| `calibration` | Content space → scan field: swap, flip, scale, offset (live-adjustable) |
+| `calibration` | Content space → scan field: swap, flip, scale, offset, then keystone (perspective) and pincushion correction; all live-adjustable |
 | `dac` | `Dac` trait, quantization, `Pacer` (software scan clock), backends: `sim`, `audio` (ALSA) |
 | `control` | `Command` + input adapters; all inputs funnel into one channel |
 | `engine` | Applies commands, renders active source, submits frames |
@@ -171,6 +171,26 @@ resampled from `pps` to the card rate. Things to know:
 2. **Calibration extras**: rotation, keystone, safety clip zone.
 3. **Show extras**: ILDA (.ild) file import (the official ILDA test frame), transitions, per-item scale.
 4. **Pi extras**: RT priority / CPU isolation for the output thread.
+
+## Keystone and distortion
+
+Projecting at a surface from an angle turns the image into a trapezoid; two-mirror
+galvo heads also bow its edges. Correct both on the venue surface with `pattern grid`
+(web: Setup → Show grid) until the lines are straight, parallel and evenly spaced:
+
+| Setting | Range | Effect |
+|---|---|---|
+| `keystone_v` | ±0.4 | + narrows the top, − the bottom (projecting up/down) |
+| `keystone_h` | ±0.4 | + narrows the right, − the left (projecting from the side) |
+| `pincushion_x` | ±0.3 | + widens towards top/bottom (side edges bowing in), − narrows (bowing out) |
+| `pincushion_y` | ±0.3 | + taller towards the sides (top/bottom bowing in), − shorter (bowing out) |
+
+Keystone is a true perspective correction (straight lines stay straight); the two
+keystones together are limited to 0.6. The widest edge keeps its size and everything
+stays inside the scan field. Web: Setup tab sliders apply live; terminal:
+`keystone v 0.1`, `pincushion x -0.05`; API: `{"action": "distort", "which":
+"keystone_v", "value": 0.1}`. They're live settings: `cal` (or the Setup tab) prints
+the `[calibration]` block to paste into the config to keep them.
 
 ## Scan budget
 

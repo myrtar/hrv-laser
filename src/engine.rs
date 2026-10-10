@@ -35,7 +35,7 @@ impl Engine {
         Self {
             streamer,
             program: Program::new(store, cfg.clone()),
-            cal: cfg.calibration.clone(),
+            cal: cfg.calibration.clone().sanitized(),
             tick: Duration::from_secs_f32(1.0 / cfg.output.fps),
             cfg,
             last: None,
@@ -97,6 +97,12 @@ impl Engine {
             Command::Flip(Axis::X) => self.cal.flip_x = !self.cal.flip_x,
             Command::Flip(Axis::Y) => self.cal.flip_y = !self.cal.flip_y,
             Command::Swap => self.cal.swap_xy = !self.cal.swap_xy,
+            Command::Distort(which, value) => {
+                let used = self.cal.set_distortion(which, value);
+                if (used - value).abs() > 1e-6 {
+                    eprintln!("{} limited to {used:.3}", which.name());
+                }
+            }
             Command::Calibration => eprintln!("{}", self.cal),
             Command::Shift(us) => {
                 if self.streamer.set_laser_shift(us) {

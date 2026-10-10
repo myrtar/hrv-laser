@@ -67,6 +67,9 @@ label.chk input { width: auto; margin: 0; }
 .transport { display: flex; gap: 8px; }
 .transport button { flex: 1; min-height: 48px; }
 .rest { margin: 0; }
+.slider { margin: 12px 0; }
+.slider label { display: flex; justify-content: space-between; color: var(--text); font-size: 14px; margin-bottom: 2px; }
+.slider input[type=range] { padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
 .rest label { display: flex; justify-content: space-between; color: var(--text); font-size: 14px; }
 .rest input[type=range] { padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
 

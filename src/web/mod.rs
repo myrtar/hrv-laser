@@ -20,6 +20,7 @@ use base64::Engine as _;
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
+use crate::calibration::Distortion;
 use crate::config::Config;
 use crate::control::{Axis, Command};
 use crate::optimizer;
@@ -152,6 +153,8 @@ enum Control {
     Offset { x: f32, y: f32 },
     Flip { axis: Axis },
     Swap,
+    /// `{"action": "distort", "which": "keystone_v", "value": 0.1}`
+    Distort { which: Distortion, value: f32 },
 }
 
 async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<StatusCode> {
@@ -173,6 +176,7 @@ async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<St
         Control::Offset { x, y } => Command::Offset(x, y),
         Control::Flip { axis } => Command::Flip(axis),
         Control::Swap => Command::Swap,
+        Control::Distort { which, value } => Command::Distort(which, value),
     };
     send(&app, cmd)
 }

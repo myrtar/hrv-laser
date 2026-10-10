@@ -7,6 +7,7 @@ use std::sync::mpsc::Sender;
 use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
 
+use crate::calibration::Distortion;
 use crate::source::Content;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -37,6 +38,8 @@ pub enum Command {
     Offset(f32, f32),
     Flip(Axis),
     Swap,
+    /// Keystone / pincushion correction, one value at a time.
+    Distort(Distortion, f32),
     /// Laser pin timing relative to the mirrors, µs (+ = later).
     Shift(i64),
     /// Print the current calibration as TOML.
@@ -49,7 +52,7 @@ impl Command {
     pub const HELP: &'static str = "commands: pattern <name> | svg <file> | text <words> | marquee <words> \
                                     | countdown <event> | board <id> | release | next | prev | play <item> \
                                     | hold | auto | blank | unblank | rest <percent> | scale <s> [<sy>] | offset <x> <y> \
-                                    | flip x|y | swap | shift <us> | cal | status | quit";
+                                    | flip x|y | swap | keystone v|h <k> | pincushion x|y <k> | shift <us> | cal | status | quit";
 
     pub fn parse(line: &str) -> Result<Self> {
         // Commands whose argument is the rest of the line, spaces included.
@@ -91,6 +94,10 @@ impl Command {
             ["flip", "x"] => Self::Flip(Axis::X),
             ["flip", "y"] => Self::Flip(Axis::Y),
             ["swap"] => Self::Swap,
+            ["keystone", "v", k] => Self::Distort(Distortion::KeystoneV, num(k)?),
+            ["keystone", "h", k] => Self::Distort(Distortion::KeystoneH, num(k)?),
+            ["pincushion", "x", k] => Self::Distort(Distortion::PincushionX, num(k)?),
+            ["pincushion", "y", k] => Self::Distort(Distortion::PincushionY, num(k)?),
             ["shift", us] => Self::Shift(us.parse().map_err(|_| anyhow!("shift takes whole µs, e.g. shift -300"))?),
             ["cal"] => Self::Calibration,
             ["status"] => Self::Status,
@@ -135,6 +142,10 @@ mod tests {
         assert_eq!(Command::parse("scale 0.5 0.25").unwrap(), Command::Scale(0.5, 0.25));
         assert_eq!(Command::parse(" offset -0.1  0.2 ").unwrap(), Command::Offset(-0.1, 0.2));
         assert_eq!(Command::parse("flip y").unwrap(), Command::Flip(Axis::Y));
+        assert_eq!(Command::parse("keystone v 0.1").unwrap(), Command::Distort(Distortion::KeystoneV, 0.1));
+        assert_eq!(Command::parse("keystone h -0.05").unwrap(), Command::Distort(Distortion::KeystoneH, -0.05));
+        assert_eq!(Command::parse("pincushion y 0.02").unwrap(), Command::Distort(Distortion::PincushionY, 0.02));
+        assert!(Command::parse("keystone z 0.1").is_err());
         assert_eq!(Command::parse("shift -300").unwrap(), Command::Shift(-300));
         assert!(Command::parse("shift 1.5").is_err());
         assert!(Command::parse("scale big").is_err());
