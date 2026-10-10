@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -21,6 +21,26 @@ pub struct Config {
     pub audio: AudioConfig,
     pub svg: SvgConfig,
     pub text: TextConfig,
+    pub web: WebConfig,
+}
+
+/// The web UI and the show data it edits.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct WebConfig {
+    pub enabled: bool,
+    /// Address to listen on; 0.0.0.0 = every network interface (Ethernet and Wi-Fi).
+    pub bind: String,
+    /// If set, the UI and API ask for it (any user name). Leave empty only on a trusted network.
+    pub password: String,
+    /// Where show.json and uploaded SVGs live (relative to where the program is started).
+    pub data_dir: PathBuf,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self { enabled: true, bind: "0.0.0.0:8080".into(), password: String::new(), data_dir: "show".into() }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, clap::ValueEnum)]

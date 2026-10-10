@@ -1,14 +1,16 @@
-//! Control plane. Every input (stdin today; web, other processes later) parses into the
-//! same `Command` and sends it down one channel, so the engine doesn't care where it came from.
+//! Control plane. Every input (stdin, the web UI, API clients) produces the same
+//! `Command` and sends it down one channel, so the engine doesn't care where it came from.
 
 use std::io::BufRead;
 use std::sync::mpsc::Sender;
 
 use anyhow::{anyhow, bail, Result};
+use serde::Deserialize;
 
-use crate::source::SourceSpec;
+use crate::source::Content;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Axis {
     X,
     Y,
@@ -16,8 +18,18 @@ pub enum Axis {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    Show(SourceSpec),
-    Blank,
+    /// Show this now, over the playlist, until released.
+    Take(Content),
+    /// End the take; the playlist carries on.
+    Release,
+    Next,
+    Prev,
+    /// Jump to a playlist item by id.
+    Play(String),
+    /// Stay on the current item instead of cycling.
+    Hold(bool),
+    /// Laser output off (mirrors parked), everything else keeps its place.
+    Blackout(bool),
     /// Per-axis scale; one value sets both.
     Scale(f32, f32),
     Offset(f32, f32),
@@ -33,27 +45,43 @@ pub enum Command {
 
 impl Command {
     pub const HELP: &'static str = "commands: pattern <name> | svg <file> | text <words> | marquee <words> \
-                                    | blank | scale <s> [<sy>] | offset <x> <y> | flip x|y | swap | shift <us> | cal | status | quit";
+                                    | countdown <event> | board <id> | release | next | prev | play <item> \
+                                    | hold | auto | blank | unblank | scale <s> [<sy>] | offset <x> <y> \
+                                    | flip x|y | swap | shift <us> | cal | status | quit";
 
     pub fn parse(line: &str) -> Result<Self> {
         // Commands whose argument is the rest of the line, spaces included.
         let line = line.trim();
         let (head, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-        let rest = rest.trim();
+        let rest = rest.trim().to_string();
         if !rest.is_empty() {
-            match head {
-                "svg" => return Ok(Self::Show(SourceSpec::Svg(rest.into()))),
-                "text" => return Ok(Self::Show(SourceSpec::Text(rest.into()))),
-                "marquee" => return Ok(Self::Show(SourceSpec::Marquee(rest.into()))),
-                _ => {}
+            let content = match head {
+                "svg" => Some(Content::Svg { file: rest }),
+                "text" => Some(Content::Text { text: rest }),
+                "marquee" => Some(Content::Marquee { text: rest }),
+                _ => None,
+            };
+            if let Some(c) = content {
+                return Ok(Self::Take(c));
             }
         }
 
         let words: Vec<&str> = line.split_whitespace().collect();
         let num = |s: &str| s.parse::<f32>().map_err(|_| anyhow!("not a number: {s:?}"));
         Ok(match words.as_slice() {
-            ["pattern", name] => Self::Show(SourceSpec::Pattern(name.to_string())),
-            ["blank"] => Self::Blank,
+            ["pattern", name] => Self::Take(Content::Pattern { name: name.to_string() }),
+            ["countdown", event] => {
+                Self::Take(Content::Countdown { event: event.to_string(), after_text: crate::show::default_after() })
+            }
+            ["board", id] => Self::Take(Content::Leaderboard { board: id.to_string(), per_page: 1, page_seconds: 3.0 }),
+            ["release"] => Self::Release,
+            ["next"] => Self::Next,
+            ["prev"] => Self::Prev,
+            ["play", id] => Self::Play(id.to_string()),
+            ["hold"] => Self::Hold(true),
+            ["auto"] => Self::Hold(false),
+            ["blank" | "blackout"] => Self::Blackout(true),
+            ["unblank"] => Self::Blackout(false),
             ["scale", s] => Self::Scale(num(s)?, num(s)?),
             ["scale", sx, sy] => Self::Scale(num(sx)?, num(sy)?),
             ["offset", x, y] => Self::Offset(num(x)?, num(y)?),
@@ -69,8 +97,9 @@ impl Command {
     }
 }
 
-/// Reads commands from stdin, one per line. Sends `Quit` on EOF.
-pub fn spawn_stdin(tx: Sender<Command>) -> Result<()> {
+/// Reads commands from stdin, one per line. Sends `Quit` on EOF unless `keep_running`
+/// (when the web UI is up, closing stdin shouldn't stop the show).
+pub fn spawn_stdin(tx: Sender<Command>, keep_running: bool) -> Result<()> {
     std::thread::Builder::new().name("input-stdin".into()).spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
@@ -86,7 +115,9 @@ pub fn spawn_stdin(tx: Sender<Command>) -> Result<()> {
                 Err(e) => eprintln!("{e}"),
             }
         }
-        let _ = tx.send(Command::Quit);
+        if !keep_running {
+            let _ = tx.send(Command::Quit);
+        }
     })?;
     Ok(())
 }
@@ -109,16 +140,24 @@ mod tests {
     }
 
     #[test]
-    fn parses_sources_keeping_rest_of_line() {
+    fn parses_content_keeping_rest_of_line() {
         assert_eq!(
             Command::parse("marquee  HELLO  WORLD ").unwrap(),
-            Command::Show(SourceSpec::Marquee("HELLO  WORLD".into()))
+            Command::Take(Content::Marquee { text: "HELLO  WORLD".into() })
         );
-        assert_eq!(
-            Command::parse("svg my drawing.svg").unwrap(),
-            Command::Show(SourceSpec::Svg("my drawing.svg".into()))
-        );
-        assert_eq!(Command::parse("pattern star").unwrap(), Command::Show(SourceSpec::Pattern("star".into())));
+        assert_eq!(Command::parse("svg my drawing.svg").unwrap(), Command::Take(Content::Svg { file: "my drawing.svg".into() }));
+        assert_eq!(Command::parse("pattern ilda").unwrap(), Command::Take(Content::Pattern { name: "ilda".into() }));
+        assert!(matches!(Command::parse("board foxhunt").unwrap(), Command::Take(Content::Leaderboard { .. })));
         assert!(Command::parse("text").is_err());
+    }
+
+    #[test]
+    fn parses_dj_commands() {
+        assert_eq!(Command::parse("play callsign").unwrap(), Command::Play("callsign".into()));
+        assert_eq!(Command::parse("hold").unwrap(), Command::Hold(true));
+        assert_eq!(Command::parse("auto").unwrap(), Command::Hold(false));
+        assert_eq!(Command::parse("blank").unwrap(), Command::Blackout(true));
+        assert_eq!(Command::parse("unblank").unwrap(), Command::Blackout(false));
+        assert_eq!(Command::parse("release").unwrap(), Command::Release);
     }
 }

@@ -1,21 +1,26 @@
-//! Content producers. Each source turns its input (SVG, text, test shapes...) into a
-//! `Drawing` on demand; it never deals with points, timing or hardware.
+//! Content producers. Each source turns its input (SVG, text, test shapes, live show
+//! data...) into a `Drawing` on demand; it never deals with points, timing or hardware.
 
+mod live;
 mod svg;
 mod test_pattern;
 mod text;
 
+pub use live::{Countdown, Leaderboard};
 pub use svg::{SvgConfig, SvgSource};
 pub use test_pattern::TestPattern;
 pub use text::{Text, TextConfig};
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::geom::Drawing;
+use crate::show::{Show, ShowStore};
 
 pub trait Source: Send {
     fn name(&self) -> String;
@@ -34,22 +39,120 @@ pub trait Source: Send {
     }
 }
 
-/// A request for content, as it arrives from any input.
-#[derive(Clone, Debug, PartialEq)]
-pub enum SourceSpec {
-    Pattern(String),
-    Svg(PathBuf),
-    Text(String),
-    Marquee(String),
+/// What to show, as it arrives from any input (playlist item, web, command line).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Content {
+    Pattern {
+        name: String,
+    },
+    /// A file in the show's media folder, or a path (command line).
+    Svg {
+        file: String,
+    },
+    /// Static; `|` or a newline starts a new line.
+    Text {
+        text: String,
+    },
+    Marquee {
+        text: String,
+    },
+    /// Counts down to an event's start, then its end, then shows `after_text`.
+    Countdown {
+        event: String,
+        #[serde(default = "crate::show::default_after")]
+        after_text: String,
+    },
+    Leaderboard {
+        board: String,
+        #[serde(default = "default_per_page")]
+        per_page: usize,
+        #[serde(default = "default_page_seconds")]
+        page_seconds: f32,
+    },
 }
 
-impl SourceSpec {
-    pub fn build(&self, cfg: &Config) -> Result<Box<dyn Source>> {
+fn default_per_page() -> usize {
+    // Two lines of small text redraw at ~20 Hz at 20K pps and flicker; one stays ~40 Hz.
+    1
+}
+
+fn default_page_seconds() -> f32 {
+    3.0
+}
+
+impl Content {
+    pub fn build(&self, cfg: &Config, store: &Arc<ShowStore>) -> Result<Box<dyn Source>> {
         Ok(match self {
-            Self::Pattern(name) => Box::new(TestPattern::parse(name)?),
-            Self::Svg(path) => Box::new(SvgSource::load(path, &cfg.svg)?),
-            Self::Text(s) => Box::new(Text::new(s, false, &cfg.text)),
-            Self::Marquee(s) => Box::new(Text::new(s, true, &cfg.text)),
+            Self::Pattern { name } => Box::new(TestPattern::parse(name)?),
+            Self::Svg { file } => {
+                let path = match store.media_path(file) {
+                    Ok(p) if p.exists() => p,
+                    _ => PathBuf::from(file),
+                };
+                Box::new(SvgSource::load(&path, &cfg.svg)?)
+            }
+            Self::Text { text } => Box::new(Text::new(text, false, &cfg.text)),
+            Self::Marquee { text } => Box::new(Text::new(text, true, &cfg.text)),
+            Self::Countdown { event, after_text } => {
+                if store.read().event(event).is_none() {
+                    bail!("no event {event:?}");
+                }
+                Box::new(Countdown::new(store.clone(), event, after_text, &cfg.text))
+            }
+            Self::Leaderboard { board, per_page, page_seconds } => {
+                if store.read().board(board).is_none() {
+                    bail!("no board {board:?}");
+                }
+                Box::new(Leaderboard::new(store.clone(), board, *per_page, *page_seconds, &cfg.text))
+            }
         })
+    }
+
+    /// Short description for the UI and logs.
+    pub fn label(&self, show: &Show) -> String {
+        match self {
+            Self::Pattern { name } => format!("pattern {name}"),
+            Self::Svg { file } => file.clone(),
+            Self::Text { text } | Self::Marquee { text } => text.replace('\n', " | "),
+            Self::Countdown { event, .. } => {
+                format!("countdown: {}", show.event(event).map_or(event.as_str(), |e| e.name.as_str()))
+            }
+            Self::Leaderboard { board, .. } => {
+                format!("board: {}", show.board(board).map_or(board.as_str(), |b| b.title.as_str()))
+            }
+        }
+    }
+
+    /// Content that refers to show data the show doesn't have can't play.
+    pub fn playable(&self, show: &Show) -> bool {
+        match self {
+            Self::Countdown { event, .. } => show.event(event).is_some(),
+            Self::Leaderboard { board, .. } => show.board(board).is_some(),
+            _ => true,
+        }
+    }
+
+    /// A representative still: a marquee with its window full, a board on its first page of scores.
+    pub fn for_preview(&self, text: &TextConfig) -> (Content, Duration) {
+        match self {
+            Self::Marquee { .. } => (self.clone(), Duration::from_secs_f32(2.0 * text.window / text.speed.max(0.01))),
+            Self::Leaderboard { page_seconds, .. } => (self.clone(), Duration::from_secs_f32(page_seconds * 1.01)),
+            _ => (self.clone(), Duration::ZERO),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_json_is_tagged_and_defaults_fill_in() {
+        let c: Content = serde_json::from_str(r#"{"kind":"leaderboard","board":"b"}"#).unwrap();
+        assert_eq!(c, Content::Leaderboard { board: "b".into(), per_page: 1, page_seconds: 3.0 });
+        let c: Content = serde_json::from_str(r#"{"kind":"countdown","event":"e"}"#).unwrap();
+        assert_eq!(c, Content::Countdown { event: "e".into(), after_text: "COMPLETE".into() });
+        assert_eq!(serde_json::to_string(&Content::Text { text: "HI".into() }).unwrap(), r#"{"kind":"text","text":"HI"}"#);
     }
 }

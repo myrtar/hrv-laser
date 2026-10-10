@@ -16,6 +16,7 @@ use crate::gate::LaserGate;
 use crate::geom::Vec2;
 use crate::laser::LaserConfig;
 use crate::optimizer::{self, OptimizerConfig};
+use crate::scope::{Scope, ScopePoint};
 
 #[derive(Default)]
 pub struct StreamStats {
@@ -35,10 +36,12 @@ pub struct Streamer {
 
 impl Streamer {
     /// `chunk` is how many points go to the DAC per write; smaller = lower latency, more syscalls.
-    /// `gate`, if given, switches the laser pin in step with the points.
+    /// `gate`, if given, switches the laser pin in step with the points; `scope`, if given,
+    /// receives a copy of every point sent.
     pub fn spawn(
         dac: Box<dyn Dac>,
         gate: Option<LaserGate>,
+        scope: Option<Arc<Scope>>,
         opt: OptimizerConfig,
         laser: LaserConfig,
         pps: u32,
@@ -50,7 +53,7 @@ impl Streamer {
         let laser_shift = gate.as_ref().map(LaserGate::shift_handle);
         let handle = std::thread::Builder::new().name("laser-output".into()).spawn({
             let (stop, stats) = (stop.clone(), stats.clone());
-            move || run(dac, gate, rx, stop, stats, opt, laser, pps, chunk.max(1))
+            move || run(dac, gate, scope, rx, stop, stats, opt, laser, pps, chunk.max(1))
         })?;
         Ok(Self { frames: tx, stop, stats, laser_shift, handle: Some(handle) })
     }
@@ -89,6 +92,7 @@ impl Streamer {
 fn run(
     mut dac: Box<dyn Dac>,
     mut gate: Option<LaserGate>,
+    scope: Option<Arc<Scope>>,
     rx: Receiver<Arc<Frame>>,
     stop: Arc<AtomicBool>,
     stats: Arc<StreamStats>,
@@ -107,7 +111,9 @@ fn run(
         }
         dac.write(points)
     };
-    let to_dac = |p: &LaserPoint| quantize(&LaserPoint { intensity: laser.drive(p.intensity), ..*p }, bits);
+    let driven = |p: &LaserPoint| LaserPoint { intensity: laser.drive(p.intensity), ..*p };
+    let to_dac = |p: &LaserPoint| quantize(&driven(p), bits);
+    let mut tapped = Vec::with_capacity(chunk);
     let mut current: Arc<Frame> = Arc::new(optimizer::blank_frame(&opt));
     let mut idx = 0;
     let mut transition: VecDeque<LaserPoint> = VecDeque::new();
@@ -135,7 +141,14 @@ fn run(
                 }
             };
             last_pos = p.pos;
-            buf.push(to_dac(&p));
+            let d = driven(&p);
+            buf.push(quantize(&d, bits));
+            if scope.is_some() {
+                tapped.push(ScopePoint::new(d.pos.x, d.pos.y, d.intensity));
+            }
+        }
+        if let Some(s) = &scope {
+            s.push(tapped.drain(..));
         }
         write(&mut dac, &buf)?;
         stats.points.fetch_add(buf.len() as u64, Ordering::Relaxed);

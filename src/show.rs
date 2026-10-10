@@ -1,0 +1,341 @@
+//! The show: the cycle of items to display and the live data they draw on (event times,
+//! leaderboards). Shared between the engine, which plays it, and the web server, which
+//! edits it. Persisted to `<data_dir>/show.json`; SVGs live in `<data_dir>/media`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use chrono::{Local, NaiveDateTime};
+use serde::{Deserialize, Serialize};
+
+use crate::source::Content;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub id: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Seconds on screen; 0 = until the content is done (a marquee pass, all board pages).
+    #[serde(default)]
+    pub seconds: f32,
+    pub content: Content,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub id: String,
+    pub name: String,
+    /// Local time, as the Pi's clock sees it.
+    pub start: NaiveDateTime,
+    pub end: NaiveDateTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    Before,
+    During,
+    After,
+}
+
+impl Event {
+    /// Where `now` falls relative to the event, and the time left until the next boundary.
+    pub fn phase(&self, now: NaiveDateTime) -> (Phase, Duration) {
+        let left = |t: NaiveDateTime| (t - now).to_std().unwrap_or_default();
+        if now < self.start {
+            (Phase::Before, left(self.start))
+        } else if now < self.end {
+            (Phase::During, left(self.end))
+        } else {
+            (Phase::After, Duration::ZERO)
+        }
+    }
+
+    pub fn phase_now(&self) -> (Phase, Duration) {
+        self.phase(Local::now().naive_local())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Board {
+    pub id: String,
+    pub title: String,
+    /// Lowest score first (e.g. fastest fox hunt time). Default: highest first.
+    #[serde(default)]
+    pub ascending: bool,
+    /// Appended to scores, e.g. "PTS" or "MIN".
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub name: String,
+    pub score: f64,
+}
+
+impl Board {
+    /// Entries in rank order with their rank; equal scores share a rank.
+    pub fn ranked(&self) -> Vec<(usize, &Entry)> {
+        let mut sorted: Vec<&Entry> = self.entries.iter().collect();
+        sorted.sort_by(|a, b| {
+            let ord = a.score.total_cmp(&b.score);
+            if self.ascending {
+                ord
+            } else {
+                ord.reverse()
+            }
+        });
+        let mut out: Vec<(usize, &Entry)> = Vec::with_capacity(sorted.len());
+        for (i, e) in sorted.into_iter().enumerate() {
+            let rank = match out.last() {
+                Some((r, prev)) if prev.score == e.score => *r,
+                _ => i + 1,
+            };
+            out.push((rank, e));
+        }
+        out
+    }
+
+    /// Adds the entry, or replaces the score of the one with the same name.
+    pub fn upsert(&mut self, entry: Entry) {
+        match self.entries.iter_mut().find(|e| e.name == entry.name) {
+            Some(e) => e.score = entry.score,
+            None => self.entries.push(entry),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Show {
+    #[serde(default)]
+    pub items: Vec<Item>,
+    #[serde(default)]
+    pub events: Vec<Event>,
+    #[serde(default)]
+    pub boards: Vec<Board>,
+}
+
+impl Show {
+    pub fn event(&self, id: &str) -> Option<&Event> {
+        self.events.iter().find(|e| e.id == id)
+    }
+
+    pub fn board(&self, id: &str) -> Option<&Board> {
+        self.boards.iter().find(|b| b.id == id)
+    }
+
+    pub fn item(&self, id: &str) -> Option<&Item> {
+        self.items.iter().find(|i| i.id == id)
+    }
+
+    /// A starter show so a fresh install has something to play and edit.
+    fn demo() -> Self {
+        let now = Local::now().naive_local();
+        let at = |hours: i64| (now + chrono::Duration::hours(hours)).with_nanosecond_zero();
+        let item = |id: &str, seconds: f32, content: Content| Item { id: id.into(), enabled: true, seconds, content };
+        Show {
+            items: vec![
+                item("callsign", 6.0, Content::Text { text: "N0CALL".into() }),
+                item(
+                    "invite",
+                    0.0,
+                    Content::Marquee { text: "FOX HUNT AND ANTENNA BUILDING CONTEST TODAY".into() },
+                ),
+                item("foxhunt-clock", 10.0, Content::Countdown { event: "foxhunt".into(), after_text: default_after() }),
+                item("face", 8.0, Content::Svg { file: "one-line-face.svg".into() }),
+                item("foxhunt-board", 0.0, Content::Leaderboard { board: "foxhunt".into(), per_page: 1, page_seconds: 3.0 }),
+            ],
+            events: vec![Event { id: "foxhunt".into(), name: "FOX HUNT".into(), start: at(2), end: at(4) }],
+            boards: vec![Board {
+                id: "foxhunt".into(),
+                title: "FOX HUNT".into(),
+                ascending: false,
+                unit: " PTS".into(),
+                entries: vec![
+                    Entry { name: "TEAM A".into(), score: 3.0 },
+                    Entry { name: "TEAM B".into(), score: 5.0 },
+                    Entry { name: "TEAM C".into(), score: 2.0 },
+                ],
+            }],
+        }
+    }
+}
+
+pub fn default_after() -> String {
+    "COMPLETE".into()
+}
+
+trait ZeroNanos {
+    fn with_nanosecond_zero(self) -> Self;
+}
+
+impl ZeroNanos for NaiveDateTime {
+    fn with_nanosecond_zero(self) -> Self {
+        use chrono::Timelike;
+        self.with_nanosecond(0).unwrap_or(self).with_second(0).unwrap_or(self)
+    }
+}
+
+/// Lower-case letters, digits and dashes, for ids and file names.
+pub fn slug(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// `base` made unique among `taken` by appending -2, -3, ...
+pub fn unique_id<'a>(base: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+    let base = if base.is_empty() { "item".to_string() } else { slug(base) };
+    let base = if base.is_empty() { "item".to_string() } else { base };
+    if !taken.clone().any(|t| t == base) {
+        return base;
+    }
+    (2..).map(|n| format!("{base}-{n}")).find(|c| !taken.clone().any(|t| t == c)).unwrap()
+}
+
+pub struct ShowStore {
+    show: RwLock<Show>,
+    path: PathBuf,
+    media: PathBuf,
+    revision: AtomicU64,
+}
+
+impl ShowStore {
+    /// Opens `dir/show.json`, creating the directory and a demo show if needed.
+    pub fn open(dir: &Path) -> Result<Arc<Self>> {
+        let media = dir.join("media");
+        std::fs::create_dir_all(&media).with_context(|| format!("creating {}", media.display()))?;
+        let path = dir.join("show.json");
+        let show = if path.exists() {
+            let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?
+        } else {
+            let demo_svg = media.join("one-line-face.svg");
+            if !demo_svg.exists() {
+                std::fs::write(&demo_svg, include_str!("../examples/one-line-face.svg"))?;
+            }
+            Show::demo()
+        };
+        let store = Arc::new(Self { show: RwLock::new(show), path, media, revision: AtomicU64::new(1) });
+        store.save()?;
+        Ok(store)
+    }
+
+    pub fn read(&self) -> RwLockReadGuard<'_, Show> {
+        self.show.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Changes the show, then saves it. Nothing is saved if `f` fails.
+    pub fn update<R>(&self, f: impl FnOnce(&mut Show) -> Result<R>) -> Result<R> {
+        let r = {
+            let mut show = self.show.write().unwrap_or_else(|e| e.into_inner());
+            let mut draft = show.clone();
+            let r = f(&mut draft)?;
+            *show = draft;
+            r
+        };
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.save()?;
+        Ok(r)
+    }
+
+    /// Bumped on every change, so players can notice edits cheaply.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    pub fn media_dir(&self) -> &Path {
+        &self.media
+    }
+
+    /// A media file by bare name, refusing anything that could escape the media dir.
+    pub fn media_path(&self, name: &str) -> Result<PathBuf> {
+        if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+            bail!("bad media file name {name:?}");
+        }
+        Ok(self.media.join(name))
+    }
+
+    fn save(&self) -> Result<()> {
+        let json = serde_json::to_string_pretty(&*self.read())?;
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, &self.path).with_context(|| format!("replacing {}", self.path.display()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dt(s: &str) -> NaiveDateTime {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn event_phases() {
+        let e = Event { id: "e".into(), name: "E".into(), start: dt("2026-10-17T10:00:00"), end: dt("2026-10-17T12:00:00") };
+        assert_eq!(e.phase(dt("2026-10-17T09:59:00")), (Phase::Before, Duration::from_secs(60)));
+        assert_eq!(e.phase(dt("2026-10-17T11:00:00")), (Phase::During, Duration::from_secs(3600)));
+        assert_eq!(e.phase(dt("2026-10-17T12:00:00")).0, Phase::After);
+    }
+
+    #[test]
+    fn ranking_handles_ties_and_direction() {
+        let mut b = Board { id: "b".into(), title: "B".into(), ascending: false, unit: String::new(), entries: vec![] };
+        for (n, s) in [("A", 3.0), ("B", 5.0), ("C", 3.0), ("D", 1.0)] {
+            b.upsert(Entry { name: n.into(), score: s });
+        }
+        let r: Vec<(usize, &str)> = b.ranked().iter().map(|(r, e)| (*r, e.name.as_str())).collect();
+        assert_eq!(r, [(1, "B"), (2, "A"), (2, "C"), (4, "D")]);
+        b.ascending = true;
+        assert_eq!(b.ranked()[0].1.name, "D");
+        b.upsert(Entry { name: "D".into(), score: 9.0 });
+        assert_eq!(b.entries.len(), 4);
+        assert_eq!(b.ranked()[0].1.name, "A");
+    }
+
+    #[test]
+    fn ids_are_slugged_and_unique() {
+        assert_eq!(slug("  Fox Hunt #2! "), "fox-hunt-2");
+        let taken = ["fox-hunt", "fox-hunt-2"];
+        assert_eq!(unique_id("Fox Hunt", taken.iter().copied()), "fox-hunt-3");
+        assert_eq!(unique_id("", taken.iter().copied()), "item");
+    }
+
+    #[test]
+    fn store_round_trips_and_rejects_failed_updates() {
+        let dir = std::env::temp_dir().join(format!("hrv-show-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ShowStore::open(&dir).unwrap();
+        assert!(!store.read().items.is_empty(), "demo show seeded");
+        assert!(store.media_dir().join("one-line-face.svg").exists());
+        let rev = store.revision();
+        store.update(|s| { s.items.clear(); Ok(()) }).unwrap();
+        assert!(store.revision() > rev);
+        assert!(store.update(|s| -> Result<()> { s.events.clear(); bail!("nope") }).is_err());
+        assert!(!store.read().events.is_empty(), "failed update left the show alone");
+        drop(store);
+        let reopened = ShowStore::open(&dir).unwrap();
+        assert!(reopened.read().items.is_empty());
+        assert!(reopened.media_path("../etc/passwd").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

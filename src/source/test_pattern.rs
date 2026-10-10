@@ -16,6 +16,10 @@ pub enum TestPattern {
     Dots,
     /// Rotating square, to exercise frame swapping.
     Spin,
+    /// Scanner tuning frame in the style of the ILDA test pattern: a full-size square with
+    /// its inscribed circle, a centre crosshair and a diamond. With the scanners tuned,
+    /// the circle just touches the square's sides, corners are sharp, and lines are straight.
+    Ilda,
     /// Back-and-forth sweep on one axis only, for checking each axis's wiring.
     XLine,
     YLine,
@@ -26,10 +30,11 @@ pub enum TestPattern {
 }
 
 impl TestPattern {
-    pub const NAMES: &'static [&'static str] = &["square", "circle", "star", "dots", "spin", "xline", "yline", "hold"];
+    pub const NAMES: &'static [&'static str] = &["ilda", "square", "circle", "star", "dots", "spin", "xline", "yline", "hold"];
 
     pub fn parse(name: &str) -> Result<Self> {
         Ok(match name {
+            "ilda" => Self::Ilda,
             "square" => Self::Square,
             "circle" => Self::Circle,
             "star" => Self::Star,
@@ -60,6 +65,18 @@ fn circle(center: Vec2, r: f32, segments: usize) -> Polyline {
     )
 }
 
+fn ilda() -> Vec<Polyline> {
+    const R: f32 = 0.9;
+    let line = |a: (f32, f32), b: (f32, f32)| Polyline::open(vec![Vec2::new(a.0, a.1), Vec2::new(b.0, b.1)]);
+    vec![
+        square(R, 0.0),
+        circle(Vec2::ZERO, R, 96),
+        line((-R, 0.0), (R, 0.0)),
+        line((0.0, -R), (0.0, R)),
+        Polyline::closed(vec![Vec2::new(0.0, 0.3), Vec2::new(0.3, 0.0), Vec2::new(0.0, -0.3), Vec2::new(-0.3, 0.0)]),
+    ]
+}
+
 fn star(r: f32) -> Polyline {
     // Pentagram: visit every second vertex of a pentagon.
     Polyline::closed(
@@ -84,6 +101,7 @@ impl Source for TestPattern {
                 circle(Vec2::new(0.5, 0.0), 0.25, 32),
             ],
             Self::Spin => vec![square(0.6, t.as_secs_f32() * TAU / 4.0)],
+            Self::Ilda => ilda(),
             Self::XLine => vec![Polyline::closed(vec![Vec2::new(-0.8, 0.0), Vec2::new(0.8, 0.0)])],
             Self::YLine => vec![Polyline::closed(vec![Vec2::new(0.0, -0.8), Vec2::new(0.0, 0.8)])],
             Self::Hold => vec![Polyline { points: vec![Vec2::new(0.5, -0.5)], closed: false, intensity: 0.0 }],

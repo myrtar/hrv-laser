@@ -11,10 +11,14 @@ mod laser;
 mod optimizer;
 mod output;
 mod preview;
+mod program;
+mod scope;
+mod show;
 mod source;
+mod web;
 
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -25,7 +29,8 @@ use control::Command;
 use dac::{Dac, SimDac};
 use engine::Engine;
 use output::Streamer;
-use source::SourceSpec;
+use show::ShowStore;
+use source::Content;
 
 #[derive(Parser)]
 #[command(about = "Laser galvanometer controller")]
@@ -50,6 +55,9 @@ enum Cmd {
     /// Drive the output, reading commands from stdin. Optionally start with content,
     /// e.g. `run pattern circle`, `run svg drawing.svg`, `run marquee HELLO`.
     Run {
+        /// Don't start the web UI (the show still plays from show.json).
+        #[arg(long)]
+        no_web: bool,
         #[arg(trailing_var_arg = true)]
         content: Vec<String>,
     },
@@ -81,23 +89,24 @@ fn main() -> Result<()> {
     cfg.validate()?;
 
     match cli.cmd {
-        Cmd::Run { content } => {
+        Cmd::Run { no_web, content } => {
             let initial = (!content.is_empty()).then(|| content_spec(&content)).transpose()?;
-            run(cfg, initial)
+            run(cfg, initial, no_web)
         }
         Cmd::Preview { content, out, t } => preview(cfg, &content_spec(&content)?, &out, t),
     }
 }
 
 /// Parses CLI words with the same grammar as interactive commands.
-fn content_spec(words: &[String]) -> Result<SourceSpec> {
+fn content_spec(words: &[String]) -> Result<Content> {
     match Command::parse(&words.join(" "))? {
-        Command::Show(spec) => Ok(spec),
-        _ => anyhow::bail!("expected content: pattern <name> | svg <file> | text <words> | marquee <words>"),
+        Command::Take(content) => Ok(content),
+        _ => anyhow::bail!("expected content: pattern <name> | svg <file> | text <words> | marquee <words> | countdown <event> | board <id>"),
     }
 }
 
-fn run(cfg: Config, initial: Option<SourceSpec>) -> Result<()> {
+fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
+    let store = ShowStore::open(&cfg.web.data_dir)?;
     let o = &cfg.output;
     let dac: Box<dyn Dac> = match o.backend {
         Backend::Sim => Box::new(SimDac::new(o.pps, o.bits)),
@@ -119,8 +128,25 @@ fn run(cfg: Config, initial: Option<SourceSpec>) -> Result<()> {
     }
     eprintln!("{}", Command::HELP);
 
-    let streamer = Streamer::spawn(dac, gate, cfg.optimizer.clone(), cfg.laser.clone(), o.pps, o.chunk)?;
+    let scope = Arc::new(scope::Scope::default());
+    let streamer = Streamer::spawn(dac, gate, Some(scope.clone()), cfg.optimizer.clone(), cfg.laser.clone(), o.pps, o.chunk)?;
     let (tx, rx) = mpsc::channel();
+    let now_playing = Arc::new(Mutex::new(program::NowPlaying::default()));
+    let web_on = cfg.web.enabled && !no_web;
+    if web_on {
+        let app = web::App {
+            store: store.clone(),
+            commands: tx.clone(),
+            now: now_playing.clone(),
+            scope,
+            cfg: Arc::new(cfg.clone()),
+        };
+        let addr = web::spawn(app, &cfg.web.bind, cfg.web.password.clone())?;
+        eprintln!(
+            "web UI on http://{addr}{}",
+            if cfg.web.password.is_empty() { " (no password set: anyone on the network can drive the laser)" } else { "" }
+        );
+    }
     // Ctrl-C, kill, or a dropped SSH session: shut down cleanly so the laser goes off.
     // A second signal exits immediately.
     let sig_tx = tx.clone();
@@ -133,15 +159,16 @@ fn run(cfg: Config, initial: Option<SourceSpec>) -> Result<()> {
         eprintln!("signal received, shutting down");
         let _ = sig_tx.send(Command::Quit);
     })?;
-    if let Some(spec) = initial {
-        tx.send(Command::Show(spec))?;
+    if let Some(content) = initial {
+        tx.send(Command::Take(content))?;
     }
-    control::spawn_stdin(tx)?;
-    Engine::new(streamer, cfg).run(rx)
+    control::spawn_stdin(tx, web_on)?;
+    Engine::new(streamer, cfg, store, now_playing).run(rx)
 }
 
-fn preview(cfg: Config, spec: &SourceSpec, out: &PathBuf, t: f32) -> Result<()> {
-    let mut src = spec.build(&cfg)?;
+fn preview(cfg: Config, content: &Content, out: &PathBuf, t: f32) -> Result<()> {
+    let store = ShowStore::open(&cfg.web.data_dir)?;
+    let mut src = content.build(&cfg, &store)?;
     let mut frame = optimizer::optimize(&src.drawing(Duration::from_secs_f32(t)), &cfg.optimizer);
     cfg.calibration.apply_frame(&mut frame);
     std::fs::write(out, preview::frame_to_svg(&frame))?;

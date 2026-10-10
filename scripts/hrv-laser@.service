@@ -1,0 +1,23 @@
+# Starts the show at boot on the Pi and restarts it if it stops.
+# Install (replace pi with the Pi user that owns ~/hrv-laser):
+#   sudo cp scripts/hrv-laser@.service /etc/systemd/system/
+#   sudo systemctl enable --now hrv-laser@pi
+# Logs: journalctl -u hrv-laser@pi -f       Stop: sudo systemctl stop hrv-laser@pi
+[Unit]
+Description=HRV Laser show
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+User=%i
+SupplementaryGroups=gpio audio
+WorkingDirectory=/home/%i/hrv-laser
+ExecStart=/home/%i/hrv-laser/target/release/hrv-laser --config pi.toml run
+# SIGTERM shuts down cleanly (laser pin low); allow time for that before SIGKILL.
+KillSignal=SIGTERM
+TimeoutStopSec=5
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

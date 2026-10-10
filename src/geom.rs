@@ -58,7 +58,7 @@ impl Mul<f32> for Vec2 {
 }
 
 /// One continuous lit stroke.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Polyline {
     pub points: Vec<Vec2>,
     pub closed: bool,
@@ -86,7 +86,7 @@ impl Polyline {
 }
 
 /// What every input source produces: a set of strokes, no timing information.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Drawing {
     pub paths: Vec<Polyline>,
 }

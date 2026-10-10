@@ -1,0 +1,608 @@
+'use strict';
+
+// ---------- helpers ----------
+
+const $ = (sel, root) => (root || document).querySelector(sel);
+const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+/** Element builder: h('button', {class: 'x', onclick: f}, 'text', child). Text is never parsed as HTML. */
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k in el && typeof v !== 'string') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+async function api(method, path, body) {
+  const opts = { method, headers: {} };
+  if (body instanceof FormData) {
+    opts.body = body;
+  } else if (body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  if (!res.ok) throw new Error((await res.text()) || res.statusText);
+  const type = res.headers.get('content-type') || '';
+  return type.includes('application/json') ? res.json() : res;
+}
+
+let toastTimer = null;
+function toast(msg, ok) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = ok ? 'toast ok' : 'toast';
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ok ? 1500 : 5000);
+}
+
+/** Runs an action, reports failures, refreshes the show afterwards. */
+async function act(fn, okMsg) {
+  try {
+    await fn();
+    if (okMsg) toast(okMsg, true);
+    await refresh();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+const control = (action, extra) => act(() => api('POST', '/api/control', Object.assign({ action }, extra || {})));
+const takeContent = (content) => act(() => api('POST', '/api/take', content), 'On air');
+
+function debounce(fn, ms) {
+  let t = null;
+  return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+}
+
+/** Server times are local "YYYY-MM-DDTHH:MM:SS"; inputs use "YYYY-MM-DDTHH:MM". */
+const toInput = (t) => (t || '').slice(0, 16);
+const fromInput = (v) => (v.length === 16 ? v + ':00' : v);
+
+function fmtSecs(s) {
+  s = Math.max(0, Math.round(s));
+  const m = Math.floor(s / 60);
+  return m ? `${m}:${String(s % 60).padStart(2, '0')}` : `${s}s`;
+}
+
+// ---------- state ----------
+
+let state = { show: { items: [], events: [], boards: [] }, now: null, patterns: [], media: [] };
+let showJson = '';
+let thumbVersion = 0;
+
+function eventName(id) {
+  const e = state.show.events.find((x) => x.id === id);
+  return e ? e.name : id;
+}
+
+function boardTitle(id) {
+  const b = state.show.boards.find((x) => x.id === id);
+  return b ? b.title : id;
+}
+
+function contentLabel(c) {
+  switch (c.kind) {
+    case 'text': case 'marquee': return c.text.replace(/\n/g, ' | ');
+    case 'svg': return c.file;
+    case 'pattern': return 'pattern ' + c.name;
+    case 'countdown': return 'countdown: ' + eventName(c.event);
+    case 'leaderboard': return 'board: ' + boardTitle(c.board);
+    default: return c.kind;
+  }
+}
+
+/** Re-fetches the show. From the timer it leaves the page alone while someone is typing. */
+async function refresh(fromTimer) {
+  const next = await api('GET', '/api/state');
+  const json = JSON.stringify([next.show, next.media]);
+  state = next;
+  renderNow(next.now);
+  if (json === showJson) return;
+  const typing = document.activeElement && document.activeElement.closest('.panel') &&
+    /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+  if (fromTimer && typing) return;
+  showJson = json;
+  thumbVersion++;
+  renderItems();
+  renderTake();
+  renderEvents();
+  renderBoards();
+  renderMedia();
+}
+
+// ---------- now playing ----------
+
+function renderNow(np) {
+  if (!np) return;
+  state.now = np;
+  const mode = np.blackout ? 'blackout' : np.take ? 'take' : np.hold ? 'hold' : 'auto';
+  const badge = $('#mode');
+  badge.textContent = mode.toUpperCase();
+  badge.className = 'mode ' + mode;
+  $('#now-label').textContent = np.label;
+  $('#now-meta').textContent = np.remaining !== null && np.remaining !== undefined
+    ? fmtSecs(np.remaining) + ' left'
+    : fmtSecs(np.elapsed);
+  $('#next').textContent = np.next ? 'next: ' + np.next : '';
+  $('#hold').classList.toggle('on', np.hold);
+  $('#hold').textContent = np.hold ? 'Holding' : 'Hold';
+  const bo = $('#blackout');
+  bo.classList.toggle('on', np.blackout);
+  bo.textContent = np.blackout ? 'Blackout ON — tap to resume' : 'Blackout';
+  $('#release').hidden = !np.take;
+
+  const hz = np.frame_points ? np.pps / np.frame_points : 0;
+  const r = $('#refresh');
+  r.textContent = np.frame_points ? `${np.frame_points} pts · ${hz.toFixed(0)} Hz` : '';
+  r.className = hz && hz < 30 ? 'warn' : '';
+  r.title = hz && hz < 30 ? 'Below ~30 Hz the image flickers: shorten the text or simplify the drawing' : '';
+
+  $$('#items .item').forEach((li) => li.classList.toggle('playing', li.dataset.id === np.item && !np.take));
+  renderCal(np.calibration);
+}
+
+// ---------- playlist ----------
+
+const KIND_NAMES = { text: 'Text', marquee: 'Marquee', countdown: 'Countdown', leaderboard: 'Leaderboard', svg: 'SVG', pattern: 'Pattern' };
+
+function renderItems() {
+  const list = $('#items');
+  list.replaceChildren();
+  const items = state.show.items;
+  items.forEach((item, i) => {
+    const move = (d) => act(() => {
+      const ids = items.map((x) => x.id);
+      [ids[i], ids[i + d]] = [ids[i + d], ids[i]];
+      return api('PUT', '/api/order', { ids });
+    });
+    const secs = item.seconds > 0 ? `${item.seconds}s` : 'until done';
+    list.append(h('li', { class: 'item' + (item.enabled ? '' : ' off'), 'data-id': item.id },
+      h('img', { src: `/api/items/${encodeURIComponent(item.id)}/preview?v=${thumbVersion}`, alt: '', loading: 'lazy' }),
+      h('div', { class: 'what' },
+        h('b', {}, contentLabel(item.content)),
+        h('small', {}, `${KIND_NAMES[item.content.kind] || item.content.kind} · ${secs}${item.enabled ? '' : ' · skipped'}`)),
+      h('div', { class: 'acts' },
+        h('button', { title: 'Play now', onclick: () => control('play', { id: item.id }) }, '▶'),
+        h('button', { title: 'Move up', disabled: i === 0, onclick: () => move(-1) }, '↑'),
+        h('button', { title: 'Move down', disabled: i === items.length - 1, onclick: () => move(1) }, '↓'),
+        h('button', {
+          title: item.enabled ? 'Skip in the cycle' : 'Put back in the cycle',
+          onclick: () => act(() => api('PUT', `/api/items/${encodeURIComponent(item.id)}`, Object.assign({}, item, { enabled: !item.enabled }))),
+        }, item.enabled ? 'On' : 'Off'),
+        h('button', { onclick: () => openEditor(item) }, 'Edit'),
+        h('button', {
+          title: 'Delete',
+          onclick: () => { if (confirm('Delete this item?')) act(() => api('DELETE', `/api/items/${encodeURIComponent(item.id)}`)); },
+        }, '✕'))));
+  });
+  if (!items.length) list.append(h('li', { class: 'hint' }, 'The playlist is empty. Add an item to start the cycle.'));
+  if (state.now) renderNow(state.now);
+}
+
+const DEFAULT_SECONDS = { text: 8, marquee: 0, countdown: 10, leaderboard: 0, svg: 10, pattern: 10 };
+let editing = null;
+
+function options(values, selected, labels) {
+  return values.map((v, i) => h('option', { value: v, selected: v === selected }, labels ? labels[i] : v));
+}
+
+function kindFields(kind, c) {
+  c = c || {};
+  const ev = state.show.events, bd = state.show.boards;
+  switch (kind) {
+    case 'text':
+      return [h('label', {}, 'Text (| or a new line starts a new line)', h('textarea', { name: 'text', required: true }, c.text || ''))];
+    case 'marquee':
+      return [h('label', {}, 'Scrolling text', h('input', { name: 'text', required: true, value: c.text || '' }))];
+    case 'svg':
+      return state.media.length
+        ? [h('label', {}, 'Drawing', h('select', { name: 'file' }, options(state.media, c.file)))]
+        : [h('p', { class: 'hint' }, 'No drawings yet: upload one on the Media tab.')];
+    case 'pattern':
+      return [h('label', {}, 'Pattern', h('select', { name: 'name' }, options(state.patterns, c.name)))];
+    case 'countdown':
+      return ev.length
+        ? [h('label', {}, 'Event', h('select', { name: 'event' }, options(ev.map((e) => e.id), c.event, ev.map((e) => e.name)))),
+          h('label', {}, 'Shown after it ends', h('input', { name: 'after_text', value: c.after_text || 'COMPLETE' }))]
+        : [h('p', { class: 'hint' }, 'No events yet: add one on the Events tab.')];
+    case 'leaderboard':
+      return bd.length
+        ? [h('label', {}, 'Board', h('select', { name: 'board' }, options(bd.map((b) => b.id), c.board, bd.map((b) => b.title)))),
+          h('div', { class: 'row' },
+            h('label', {}, 'Lines per page', h('input', { name: 'per_page', type: 'number', min: 1, max: 4, value: c.per_page || 1 })),
+            h('label', {}, 'Seconds per page', h('input', { name: 'page_seconds', type: 'number', min: 1, step: 0.5, value: c.page_seconds || 3 })))]
+        : [h('p', { class: 'hint' }, 'No boards yet: add one on the Boards tab.')];
+    default:
+      return [];
+  }
+}
+
+function collectContent() {
+  const f = $('#editor');
+  const kind = f.kind.value;
+  const val = (n) => (f.elements[n] ? f.elements[n].value : '');
+  switch (kind) {
+    case 'text': case 'marquee': return { kind, text: val('text') };
+    case 'svg': return { kind, file: val('file') };
+    case 'pattern': return { kind, name: val('name') };
+    case 'countdown': return { kind, event: val('event'), after_text: val('after_text') || 'COMPLETE' };
+    case 'leaderboard': return { kind, board: val('board'), per_page: Number(val('per_page')) || 1, page_seconds: Number(val('page_seconds')) || 3 };
+    default: return { kind };
+  }
+}
+
+const updatePreview = debounce(async () => {
+  const box = $('#editor-preview');
+  const hz = $('#editor-hz');
+  try {
+    const res = await api('POST', '/api/preview', collectContent());
+    box.innerHTML = await res.text(); // SVG generated by the server from line data only
+    const r = Number(res.headers.get('x-refresh-hz'));
+    hz.textContent = r ? `≈ ${r} Hz refresh${r < 30 ? ' — will flicker' : ''}` : '';
+    hz.style.color = r && r < 30 ? 'var(--warn)' : '';
+  } catch (e) {
+    box.replaceChildren();
+    hz.textContent = e.message;
+    hz.style.color = 'var(--warn)';
+  }
+}, 300);
+
+function setKind(kind, content) {
+  $('#kind-fields').replaceChildren(...kindFields(kind, content));
+  updatePreview();
+}
+
+function openEditor(item) {
+  editing = item || null;
+  const f = $('#editor');
+  const c = item ? item.content : { kind: 'text' };
+  $('#editor-title').textContent = item ? 'Edit item' : 'New item';
+  f.kind.value = c.kind;
+  f.seconds.value = item ? item.seconds : DEFAULT_SECONDS[c.kind];
+  f.enabled.checked = item ? item.enabled : true;
+  setKind(c.kind, c);
+  f.hidden = false;
+  $('#add-item').hidden = true;
+  f.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function closeEditor() {
+  $('#editor').hidden = true;
+  $('#add-item').hidden = false;
+  editing = null;
+}
+
+// ---------- take ----------
+
+function chip(label, onclick, cls) {
+  return h('button', { class: cls || '', onclick }, label);
+}
+
+function renderTake() {
+  $('#pattern-chips').replaceChildren(...state.patterns.map((p) =>
+    chip(p === 'ilda' ? 'ILDA test' : p, () => takeContent({ kind: 'pattern', name: p }), p === 'ilda' ? 'accent' : '')));
+  const chips = [];
+  state.media.forEach((m) => chips.push(chip('✎ ' + m, () => takeContent({ kind: 'svg', file: m }))));
+  state.show.events.forEach((e) => chips.push(chip('⏱ ' + e.name, () => takeContent({ kind: 'countdown', event: e.id, after_text: 'COMPLETE' }))));
+  state.show.boards.forEach((b) => chips.push(chip('🏆 ' + b.title, () => takeContent({ kind: 'leaderboard', board: b.id, per_page: 1, page_seconds: 3 }))));
+  $('#content-chips').replaceChildren(...(chips.length ? chips : [h('span', { class: 'hint' }, 'Nothing yet.')]));
+}
+
+// ---------- events ----------
+
+function renderEvents() {
+  const box = $('#events');
+  box.replaceChildren();
+  state.show.events.forEach((e) => {
+    const form = h('form', { class: 'card' },
+      h('label', {}, 'Name', h('input', { name: 'name', value: e.name, required: true })),
+      h('div', { class: 'row' },
+        h('label', {}, 'Starts', h('input', { name: 'start', type: 'datetime-local', value: toInput(e.start), required: true })),
+        h('label', {}, 'Ends', h('input', { name: 'end', type: 'datetime-local', value: toInput(e.end), required: true }))),
+      h('div', { class: 'row' },
+        h('button', { class: 'accent' }, 'Save'),
+        h('button', { type: 'button', onclick: () => takeContent({ kind: 'countdown', event: e.id, after_text: 'COMPLETE' }) }, 'Take clock'),
+        h('button', {
+          type: 'button',
+          onclick: () => { if (confirm(`Delete ${e.name}?`)) act(() => api('DELETE', `/api/events/${encodeURIComponent(e.id)}`)); },
+        }, 'Delete')));
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      act(() => api('PUT', `/api/events/${encodeURIComponent(e.id)}`,
+        { name: form.elements.name.value, start: fromInput(form.start.value), end: fromInput(form.end.value) }), 'Saved');
+    });
+    box.append(form);
+  });
+}
+
+// ---------- boards ----------
+
+function ranked(board) {
+  const sorted = board.entries.slice().sort((a, b) => (board.ascending ? a.score - b.score : b.score - a.score));
+  let rank = 0;
+  return sorted.map((e, i) => {
+    if (i === 0 || e.score !== sorted[i - 1].score) rank = i + 1;
+    return [rank, e];
+  });
+}
+
+function renderBoards() {
+  const box = $('#boards');
+  box.replaceChildren();
+  state.show.boards.forEach((b) => {
+    const path = `/api/boards/${encodeURIComponent(b.id)}`;
+    const entry = (body) => act(() => api('POST', path + '/entries', body));
+    const settings = h('form', { class: 'row' },
+      h('label', {}, 'Title', h('input', { name: 'title', value: b.title, required: true })),
+      h('label', {}, 'Unit', h('input', { name: 'unit', value: b.unit })),
+      h('label', { class: 'chk' }, h('input', { name: 'ascending', type: 'checkbox', checked: b.ascending }), 'Lowest wins'),
+      h('button', {}, 'Save'));
+    settings.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      act(() => api('PUT', path, Object.assign({}, b, {
+        title: settings.elements.title.value, unit: settings.unit.value, ascending: settings.ascending.checked,
+      })), 'Saved');
+    });
+
+    const rows = ranked(b).map(([rank, e]) => {
+      const score = h('input', { type: 'number', step: 'any', value: e.score });
+      score.addEventListener('change', () => entry({ name: e.name, score: Number(score.value) }));
+      return h('tr', {},
+        h('td', { class: 'rank' }, rank + '.'),
+        h('td', {}, e.name),
+        h('td', { class: 'score' }, score),
+        h('td', { class: 'btns' },
+          h('button', { class: 'small', onclick: () => entry({ name: e.name, add: -1 }) }, '−1'),
+          ' ',
+          h('button', { class: 'small', onclick: () => entry({ name: e.name, add: 1 }) }, '+1'),
+          ' ',
+          h('button', {
+            class: 'small',
+            onclick: () => { if (confirm(`Remove ${e.name}?`)) act(() => api('DELETE', `${path}/entries/${encodeURIComponent(e.name)}`)); },
+          }, '✕')));
+    });
+
+    const add = h('form', { class: 'row' },
+      h('label', {}, 'Team / call', h('input', { name: 'name', required: true, placeholder: 'N0CALL' })),
+      h('label', {}, 'Score', h('input', { name: 'score', type: 'number', step: 'any', value: 0 })),
+      h('button', { class: 'accent' }, 'Add'));
+    add.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      entry({ name: add.elements.name.value, score: Number(add.score.value) });
+    });
+
+    box.append(h('div', { class: 'card' },
+      h('div', { class: 'row' },
+        h('h3', { style: 'flex:1' }, b.title),
+        h('button', { onclick: () => takeContent({ kind: 'leaderboard', board: b.id, per_page: 1, page_seconds: 3 }) }, 'Take'),
+        h('button', { onclick: () => { if (confirm(`Delete board ${b.title}?`)) act(() => api('DELETE', path)); } }, 'Delete')),
+      settings,
+      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Name'), h('th', {}, 'Score'), h('th', {}))),
+        h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 4, class: 'hint' }, 'No scores yet.')))),
+      add,
+      h('small', {}, `API: POST ${path}/entries {"name": "...", "score": 5} or {"name": "...", "add": 1}`)));
+  });
+}
+
+// ---------- media ----------
+
+async function svgPreview(box, content) {
+  try {
+    const res = await api('POST', '/api/preview', content);
+    box.innerHTML = await res.text();
+  } catch (e) {
+    box.textContent = e.message;
+  }
+}
+
+function renderMedia() {
+  const box = $('#media');
+  box.replaceChildren();
+  state.media.forEach((name) => {
+    const content = { kind: 'svg', file: name };
+    const prev = h('div', { class: 'preview' });
+    svgPreview(prev, content);
+    box.append(h('div', { class: 'card' },
+      prev,
+      h('b', { title: name }, name),
+      h('div', { class: 'row' },
+        h('button', { class: 'small', onclick: () => takeContent(content) }, 'Take'),
+        h('button', { class: 'small', onclick: () => act(() => api('POST', '/api/items', { seconds: 10, content }), 'Added to playlist') }, '+ Playlist'),
+        h('button', {
+          class: 'small',
+          onclick: () => { if (confirm(`Delete ${name}?`)) act(() => api('DELETE', `/api/media/${encodeURIComponent(name)}`)); },
+        }, '✕'))));
+  });
+}
+
+// ---------- setup ----------
+
+function renderCal(cal) {
+  if (!cal) return;
+  const f = $('#cal');
+  if (!f.contains(document.activeElement)) {
+    ['scale_x', 'scale_y', 'offset_x', 'offset_y'].forEach((k) => { f.elements[k].value = cal[k]; });
+  }
+  $('#cal-toml').textContent = '[calibration]\n' + Object.entries(cal).map(([k, v]) => `${k} = ${v}`).join('\n');
+}
+
+// ---------- scope ----------
+
+const scope = { canvas: null, ctx: null, queue: [], last: null, showBlank: false };
+
+function setupScope() {
+  const c = $('#scope');
+  scope.canvas = c;
+  scope.ctx = c.getContext('2d');
+  const fit = () => {
+    const dpr = window.devicePixelRatio || 1;
+    c.width = Math.round(c.clientWidth * dpr);
+    c.height = Math.round(c.clientHeight * dpr);
+  };
+  new ResizeObserver(fit).observe(c);
+  fit();
+  $('#show-blank').addEventListener('change', (e) => { scope.showBlank = e.target.checked; });
+  requestAnimationFrame(drawScope);
+}
+
+function onPoints(buf) {
+  const dv = new DataView(buf);
+  for (let o = 0; o + 5 <= buf.byteLength; o += 5) {
+    scope.queue.push(dv.getInt16(o, true), dv.getInt16(o + 2, true), dv.getUint8(o + 4));
+  }
+  // A backgrounded tab stops animating; don't let the queue grow without bound.
+  if (scope.queue.length > 60000) scope.queue.splice(0, scope.queue.length - 60000);
+}
+
+/** Phosphor-style: old strokes fade, new ones add light. */
+function drawScope() {
+  const { canvas, ctx } = scope;
+  const w = canvas.width, ht = canvas.height;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = 'rgba(2, 4, 3, 0.25)';
+  ctx.fillRect(0, 0, w, ht);
+
+  const q = scope.queue;
+  scope.queue = [];
+  if (q.length) {
+    const sx = (v) => (v / 32767 * 0.5 + 0.5) * w;
+    const sy = (v) => (0.5 - v / 32767 * 0.5) * ht;
+    const lit = new Path2D();
+    const dark = new Path2D();
+    let p = scope.last;
+    for (let i = 0; i < q.length; i += 3) {
+      const x = sx(q[i]), y = sy(q[i + 1]), d = q[i + 2];
+      if (p) {
+        const path = d > 0 && p[2] > 0 ? lit : scope.showBlank ? dark : null;
+        if (path) { path.moveTo(p[0], p[1]); path.lineTo(x, y); }
+      }
+      p = [x, y, d];
+    }
+    scope.last = p;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(1.5, w / 320);
+    ctx.strokeStyle = 'rgba(61, 255, 122, 0.8)';
+    ctx.stroke(lit);
+    if (scope.showBlank) {
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(120, 140, 130, 0.35)';
+      ctx.stroke(dark);
+    }
+  }
+  requestAnimationFrame(drawScope);
+}
+
+function connect() {
+  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => $('#conn').classList.add('ok');
+  ws.onmessage = (m) => {
+    if (typeof m.data === 'string') renderNow(JSON.parse(m.data));
+    else onPoints(m.data);
+  };
+  ws.onclose = () => {
+    $('#conn').classList.remove('ok');
+    $('#now-label').textContent = 'disconnected — retrying';
+    setTimeout(connect, 1500);
+  };
+}
+
+// ---------- wiring ----------
+
+function wire() {
+  $$('.tabs button').forEach((b) => b.addEventListener('click', () => {
+    $$('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
+    $$('.tab').forEach((t) => { t.hidden = t.id !== 'tab-' + b.dataset.tab; });
+  }));
+
+  $('#prev').onclick = () => control('prev');
+  $('#next-btn').onclick = () => control('next');
+  $('#hold').onclick = () => control('hold', { on: !(state.now && state.now.hold) });
+  $('#blackout').onclick = () => control('blackout', { on: !(state.now && state.now.blackout) });
+  $('#release').onclick = () => control('release');
+
+  const ed = $('#editor');
+  $('#add-item').onclick = () => openEditor(null);
+  $('#editor-cancel').onclick = closeEditor;
+  $('#editor-take').onclick = () => takeContent(collectContent());
+  ed.kind.addEventListener('change', () => {
+    ed.seconds.value = DEFAULT_SECONDS[ed.kind.value];
+    setKind(ed.kind.value);
+  });
+  ed.addEventListener('input', (e) => { if (e.target.name !== 'seconds' && e.target.name !== 'enabled') updatePreview(); });
+  ed.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const body = { enabled: ed.enabled.checked, seconds: Number(ed.seconds.value) || 0, content: collectContent() };
+    act(async () => {
+      if (editing) await api('PUT', `/api/items/${encodeURIComponent(editing.id)}`, Object.assign({ id: editing.id }, body));
+      else await api('POST', '/api/items', body);
+      closeEditor();
+    }, 'Saved');
+  });
+
+  const quick = (kind) => {
+    const text = $('#quick-text').value.trim();
+    if (text) takeContent({ kind, text });
+  };
+  $('#quick-show').onclick = () => quick('text');
+  $('#quick-marquee').onclick = () => quick('marquee');
+  $('#quick-text').addEventListener('keydown', (e) => { if (e.key === 'Enter') quick('text'); });
+
+  const ne = $('#new-event');
+  ne.addEventListener('submit', (e) => {
+    e.preventDefault();
+    act(async () => {
+      await api('POST', '/api/events', { name: ne.elements.name.value, start: fromInput(ne.start.value), end: fromInput(ne.end.value) });
+      ne.reset();
+    }, 'Event added');
+  });
+
+  const nb = $('#new-board');
+  nb.addEventListener('submit', (e) => {
+    e.preventDefault();
+    act(async () => {
+      await api('POST', '/api/boards', { title: nb.elements.title.value, unit: nb.unit.value, ascending: nb.ascending.checked });
+      nb.reset();
+    }, 'Board added');
+  });
+
+  const up = $('#upload');
+  up.addEventListener('submit', (e) => {
+    e.preventDefault();
+    act(async () => {
+      await api('POST', '/api/media', new FormData(up));
+      up.reset();
+    }, 'Uploaded');
+  });
+
+  $('#take-ilda').onclick = () => takeContent({ kind: 'pattern', name: 'ilda' });
+  const cal = $('#cal');
+  cal.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const n = (k) => Number(cal.elements[k].value);
+    act(async () => {
+      await api('POST', '/api/control', { action: 'scale', x: n('scale_x'), y: n('scale_y') });
+      await api('POST', '/api/control', { action: 'offset', x: n('offset_x'), y: n('offset_y') });
+    }, 'Applied');
+  });
+  $$('[data-flip]', cal).forEach((b) => { b.onclick = () => control('flip', { axis: b.dataset.flip }); });
+  $('#swap').onclick = () => control('swap');
+}
+
+wire();
+setupScope();
+connect();
+refresh().catch((e) => toast(e.message));
+setInterval(() => refresh(true).catch(() => {}), 5000);

@@ -1,0 +1,502 @@
+//! Web UI and JSON API, served from the Pi. The UI is three embedded files; the API
+//! edits the show store and sends the same `Command`s stdin does. `/ws` streams the
+//! scope points (binary) and now-playing status (JSON text).
+
+use std::net::SocketAddr;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context};
+use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use base64::Engine as _;
+use chrono::NaiveDateTime;
+use serde::{Deserialize, Serialize};
+
+use crate::config::Config;
+use crate::control::{Axis, Command};
+use crate::optimizer;
+use crate::preview;
+use crate::program::NowPlaying;
+use crate::scope::Scope;
+use crate::show::{slug, unique_id, Board, Entry, Event, Item, Show, ShowStore};
+use crate::source::{Content, SvgSource, TestPattern};
+
+#[derive(Clone)]
+pub struct App {
+    pub store: Arc<ShowStore>,
+    pub commands: Sender<Command>,
+    pub now: Arc<Mutex<NowPlaying>>,
+    pub scope: Arc<Scope>,
+    pub cfg: Arc<Config>,
+}
+
+/// Binds now (so a busy port fails at startup) and serves on a background thread.
+pub fn spawn(app: App, bind: &str, password: String) -> anyhow::Result<SocketAddr> {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind(bind))
+        .with_context(|| format!("web UI: can't listen on {bind}"))?;
+    let addr = listener.local_addr()?;
+    let router = router(app, password);
+    std::thread::Builder::new().name("web".into()).spawn(move || {
+        if let Err(e) = rt.block_on(async { axum::serve(listener, router).await }) {
+            eprintln!("web UI stopped: {e}");
+        }
+    })?;
+    Ok(addr)
+}
+
+fn router(app: App, password: String) -> Router {
+    Router::new()
+        .route("/", get(|| async { asset("text/html; charset=utf-8", include_str!("index.html")) }))
+        .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_str!("app.js")) }))
+        .route("/style.css", get(|| async { asset("text/css; charset=utf-8", include_str!("style.css")) }))
+        .route("/ws", get(ws))
+        .route("/api/state", get(state))
+        .route("/api/control", post(control))
+        .route("/api/take", post(take))
+        .route("/api/preview", post(preview_content))
+        .route("/api/items", post(create_item))
+        .route("/api/items/{id}", put(update_item).delete(delete_item))
+        .route("/api/items/{id}/preview", get(preview_item))
+        .route("/api/order", put(reorder))
+        .route("/api/events", post(create_event))
+        .route("/api/events/{id}", put(update_event).delete(delete_event))
+        .route("/api/boards", post(create_board))
+        .route("/api/boards/{id}", get(get_board).put(update_board).delete(delete_board))
+        .route("/api/boards/{id}/entries", post(upsert_entry))
+        .route("/api/boards/{id}/entries/{name}", delete(delete_entry))
+        .route("/api/media", get(list_media).post(upload_media))
+        .route("/api/media/{name}", delete(delete_media))
+        .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(Arc::new(password), auth))
+        .with_state(app)
+}
+
+fn asset(content_type: &'static str, body: &'static str) -> Response {
+    ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-cache")], body).into_response()
+}
+
+/// Optional shared password (HTTP Basic, any user name). Empty = open.
+async fn auth(State(password): State<Arc<String>>, headers: HeaderMap, req: Request, next: Next) -> Response {
+    if password.is_empty() {
+        return next.run(req).await;
+    }
+    let ok = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Basic "))
+        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+        .and_then(|d| String::from_utf8(d).ok())
+        .is_some_and(|cred| cred.split_once(':').is_some_and(|(_, p)| p == password.as_str()));
+    if ok {
+        next.run(req).await
+    } else {
+        (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Basic realm=\"HRV Laser\"")], "password required").into_response()
+    }
+}
+
+/// Errors go back to the UI as 400 with a readable message.
+struct ApiError(anyhow::Error);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (StatusCode::BAD_REQUEST, format!("{:#}", self.0)).into_response()
+    }
+}
+
+impl<E: Into<anyhow::Error>> From<E> for ApiError {
+    fn from(e: E) -> Self {
+        Self(e.into())
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+#[derive(Serialize)]
+struct StateView {
+    show: Show,
+    now: NowPlaying,
+    patterns: &'static [&'static str],
+    media: Vec<String>,
+}
+
+async fn state(State(app): State<App>) -> ApiResult<Json<StateView>> {
+    Ok(Json(StateView {
+        show: app.store.read().clone(),
+        now: app.now.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        patterns: TestPattern::NAMES,
+        media: media_files(&app.store)?,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+enum Control {
+    Next,
+    Prev,
+    Release,
+    Play { id: String },
+    Hold { on: bool },
+    Blackout { on: bool },
+    Scale { x: f32, y: f32 },
+    Offset { x: f32, y: f32 },
+    Flip { axis: Axis },
+    Swap,
+}
+
+async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<StatusCode> {
+    let cmd = match c {
+        Control::Next => Command::Next,
+        Control::Prev => Command::Prev,
+        Control::Release => Command::Release,
+        Control::Play { id } => Command::Play(id),
+        Control::Hold { on } => Command::Hold(on),
+        Control::Blackout { on } => Command::Blackout(on),
+        Control::Scale { x, y } => Command::Scale(x, y),
+        Control::Offset { x, y } => Command::Offset(x, y),
+        Control::Flip { axis } => Command::Flip(axis),
+        Control::Swap => Command::Swap,
+    };
+    send(&app, cmd)
+}
+
+fn send(app: &App, cmd: Command) -> ApiResult<StatusCode> {
+    app.commands.send(cmd).map_err(|_| anyhow!("engine stopped"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn take(State(app): State<App>, Json(content): Json<Content>) -> ApiResult<StatusCode> {
+    // Build once here so a bad take is reported to the DJ, not just logged on the Pi.
+    content.build(&app.cfg, &app.store)?;
+    send(&app, Command::Take(content))
+}
+
+fn svg_response(app: &App, content: &Content) -> ApiResult<Response> {
+    let (content, t) = content.for_preview(&app.cfg.text);
+    let drawing = content.build(&app.cfg, &app.store)?.drawing(t);
+    let frame = optimizer::optimize(&drawing, &app.cfg.optimizer);
+    let refresh = app.cfg.output.pps as f32 / frame.len().max(1) as f32;
+    Ok((
+        [(header::CONTENT_TYPE, "image/svg+xml".to_string()), (header::HeaderName::from_static("x-refresh-hz"), format!("{refresh:.0}"))],
+        preview::frame_to_svg(&frame),
+    )
+        .into_response())
+}
+
+async fn preview_content(State(app): State<App>, Json(content): Json<Content>) -> ApiResult<Response> {
+    svg_response(&app, &content)
+}
+
+async fn preview_item(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Response> {
+    let content = app.store.read().item(&id).map(|i| i.content.clone()).ok_or_else(|| anyhow!("no item {id:?}"))?;
+    svg_response(&app, &content)
+}
+
+#[derive(Deserialize)]
+struct NewItem {
+    #[serde(default = "yes")]
+    enabled: bool,
+    #[serde(default)]
+    seconds: f32,
+    content: Content,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn check_content(app: &App, content: &Content, show: &Show) -> anyhow::Result<()> {
+    if !content.playable(show) {
+        bail!("{} refers to something that doesn't exist", content.label(show));
+    }
+    if let Content::Svg { file } = content {
+        if !app.store.media_path(file)?.exists() {
+            bail!("no media file {file:?}; upload it first");
+        }
+    }
+    if let Content::Pattern { name } = content {
+        TestPattern::parse(name)?;
+    }
+    Ok(())
+}
+
+async fn create_item(State(app): State<App>, Json(new): Json<NewItem>) -> ApiResult<Json<Item>> {
+    let item = app.store.update(|show| {
+        check_content(&app, &new.content, show)?;
+        let base: String = new.content.label(show).chars().take(24).collect();
+        let id = unique_id(&base, show.items.iter().map(|i| i.id.as_str()));
+        let item = Item { id, enabled: new.enabled, seconds: new.seconds.max(0.0), content: new.content };
+        show.items.push(item.clone());
+        Ok(item)
+    })?;
+    Ok(Json(item))
+}
+
+async fn update_item(State(app): State<App>, Path(id): Path<String>, Json(mut item): Json<Item>) -> ApiResult<StatusCode> {
+    item.id = id.clone();
+    item.seconds = item.seconds.max(0.0);
+    app.store.update(|show| {
+        check_content(&app, &item.content, show)?;
+        let slot = show.items.iter_mut().find(|i| i.id == id).ok_or_else(|| anyhow!("no item {id:?}"))?;
+        *slot = item;
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_item(State(app): State<App>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    app.store.update(|show| {
+        let before = show.items.len();
+        show.items.retain(|i| i.id != id);
+        if show.items.len() == before {
+            bail!("no item {id:?}");
+        }
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Order {
+    ids: Vec<String>,
+}
+
+async fn reorder(State(app): State<App>, Json(order): Json<Order>) -> ApiResult<StatusCode> {
+    app.store.update(|show| {
+        let mut sorted = Vec::with_capacity(show.items.len());
+        for id in &order.ids {
+            let pos = show.items.iter().position(|i| &i.id == id).ok_or_else(|| anyhow!("no item {id:?}"))?;
+            sorted.push(show.items.remove(pos));
+        }
+        if !show.items.is_empty() {
+            bail!("order must list every item");
+        }
+        show.items = sorted;
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct EventFields {
+    name: String,
+    start: NaiveDateTime,
+    end: NaiveDateTime,
+}
+
+fn check_event(f: &EventFields) -> anyhow::Result<()> {
+    if f.name.trim().is_empty() {
+        bail!("event needs a name");
+    }
+    if f.end <= f.start {
+        bail!("event must end after it starts");
+    }
+    Ok(())
+}
+
+async fn create_event(State(app): State<App>, Json(f): Json<EventFields>) -> ApiResult<Json<Event>> {
+    check_event(&f)?;
+    let event = app.store.update(|show| {
+        let id = unique_id(&f.name, show.events.iter().map(|e| e.id.as_str()));
+        let e = Event { id, name: f.name.trim().to_uppercase(), start: f.start, end: f.end };
+        show.events.push(e.clone());
+        Ok(e)
+    })?;
+    Ok(Json(event))
+}
+
+async fn update_event(State(app): State<App>, Path(id): Path<String>, Json(f): Json<EventFields>) -> ApiResult<StatusCode> {
+    check_event(&f)?;
+    app.store.update(|show| {
+        let e = show.events.iter_mut().find(|e| e.id == id).ok_or_else(|| anyhow!("no event {id:?}"))?;
+        (e.name, e.start, e.end) = (f.name.trim().to_uppercase(), f.start, f.end);
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Refuses to delete events/boards the playlist still uses.
+fn users(show: &Show, uses: impl Fn(&Content) -> bool) -> anyhow::Result<()> {
+    let ids: Vec<&str> = show.items.iter().filter(|i| uses(&i.content)).map(|i| i.id.as_str()).collect();
+    if !ids.is_empty() {
+        bail!("still used by playlist items: {}", ids.join(", "));
+    }
+    Ok(())
+}
+
+async fn delete_event(State(app): State<App>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    app.store.update(|show| {
+        users(show, |c| matches!(c, Content::Countdown { event, .. } if *event == id))?;
+        let before = show.events.len();
+        show.events.retain(|e| e.id != id);
+        if show.events.len() == before {
+            bail!("no event {id:?}");
+        }
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct NewBoard {
+    title: String,
+    #[serde(default)]
+    unit: String,
+    #[serde(default)]
+    ascending: bool,
+}
+
+async fn create_board(State(app): State<App>, Json(b): Json<NewBoard>) -> ApiResult<Json<Board>> {
+    if b.title.trim().is_empty() {
+        return Err(anyhow!("board needs a title").into());
+    }
+    let board = app.store.update(|show| {
+        let id = unique_id(&b.title, show.boards.iter().map(|b| b.id.as_str()));
+        let board = Board { id, title: b.title.trim().to_uppercase(), ascending: b.ascending, unit: b.unit, entries: vec![] };
+        show.boards.push(board.clone());
+        Ok(board)
+    })?;
+    Ok(Json(board))
+}
+
+async fn get_board(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Board>> {
+    Ok(Json(app.store.read().board(&id).cloned().ok_or_else(|| anyhow!("no board {id:?}"))?))
+}
+
+async fn update_board(State(app): State<App>, Path(id): Path<String>, Json(mut board): Json<Board>) -> ApiResult<StatusCode> {
+    board.id = id.clone();
+    board.title = board.title.trim().to_uppercase();
+    app.store.update(|show| {
+        let slot = show.boards.iter_mut().find(|b| b.id == id).ok_or_else(|| anyhow!("no board {id:?}"))?;
+        *slot = board;
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_board(State(app): State<App>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    app.store.update(|show| {
+        users(show, |c| matches!(c, Content::Leaderboard { board, .. } if *board == id))?;
+        let before = show.boards.len();
+        show.boards.retain(|b| b.id != id);
+        if show.boards.len() == before {
+            bail!("no board {id:?}");
+        }
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Set a score (`score`) or change it (`add`, e.g. +1 for a fox found). Creates the entry if new.
+#[derive(Deserialize)]
+struct EntryUpdate {
+    name: String,
+    score: Option<f64>,
+    add: Option<f64>,
+}
+
+async fn upsert_entry(State(app): State<App>, Path(id): Path<String>, Json(u): Json<EntryUpdate>) -> ApiResult<Json<Entry>> {
+    let name = u.name.trim().to_uppercase();
+    if name.is_empty() {
+        return Err(anyhow!("entry needs a name").into());
+    }
+    let entry = app.store.update(|show| {
+        let b = show.boards.iter_mut().find(|b| b.id == id).ok_or_else(|| anyhow!("no board {id:?}"))?;
+        let old = b.entries.iter().find(|e| e.name == name).map_or(0.0, |e| e.score);
+        let score = match (u.score, u.add) {
+            (Some(s), _) => s,
+            (None, Some(d)) => old + d,
+            (None, None) => bail!("give a score or an amount to add"),
+        };
+        let e = Entry { name: name.clone(), score };
+        b.upsert(e.clone());
+        Ok(e)
+    })?;
+    Ok(Json(entry))
+}
+
+async fn delete_entry(State(app): State<App>, Path((id, name)): Path<(String, String)>) -> ApiResult<StatusCode> {
+    app.store.update(|show| {
+        let b = show.boards.iter_mut().find(|b| b.id == id).ok_or_else(|| anyhow!("no board {id:?}"))?;
+        b.entries.retain(|e| e.name != name);
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn media_files(store: &ShowStore) -> anyhow::Result<Vec<String>> {
+    let mut names: Vec<String> = std::fs::read_dir(store.media_dir())?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.to_lowercase().ends_with(".svg"))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+async fn list_media(State(app): State<App>) -> ApiResult<Json<Vec<String>>> {
+    Ok(Json(media_files(&app.store)?))
+}
+
+async fn upload_media(State(app): State<App>, mut form: Multipart) -> ApiResult<Json<String>> {
+    while let Some(field) = form.next_field().await? {
+        let Some(orig) = field.file_name().map(str::to_string) else { continue };
+        let data: Bytes = field.bytes().await?;
+        let stem = orig.rsplit_once('.').map_or(orig.as_str(), |(s, _)| s);
+        let name = format!("{}.svg", if slug(stem).is_empty() { "drawing".into() } else { slug(stem) });
+        // Only keep files the laser can actually draw.
+        SvgSource::from_data(&data, name.clone(), &app.cfg.svg).with_context(|| format!("{orig} isn't a usable SVG"))?;
+        std::fs::write(app.store.media_path(&name)?, &data)?;
+        return Ok(Json(name));
+    }
+    Err(anyhow!("no file in upload").into())
+}
+
+async fn delete_media(State(app): State<App>, Path(name): Path<String>) -> ApiResult<StatusCode> {
+    users(&app.store.read(), |c| matches!(c, Content::Svg { file } if *file == name))?;
+    std::fs::remove_file(app.store.media_path(&name)?).with_context(|| format!("no media file {name:?}"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn ws(ws: WebSocketUpgrade, State(app): State<App>) -> Response {
+    ws.on_upgrade(move |socket| stream(socket, app))
+}
+
+/// Scope points every 33 ms (binary, see `scope::ScopePoint`), status every ~250 ms (JSON).
+async fn stream(mut socket: WebSocket, app: App) {
+    const MAX_POINTS: usize = 4000;
+    let mut cursor = 0;
+    let mut tick = tokio::time::interval(Duration::from_millis(33));
+    let mut n: u32 = 0;
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                let mut buf = Vec::new();
+                app.scope.read_since(&mut cursor, MAX_POINTS, &mut buf);
+                if !buf.is_empty() && socket.send(Message::Binary(buf.into())).await.is_err() {
+                    break;
+                }
+                n = n.wrapping_add(1);
+                if n % 8 == 1 {
+                    let now = app.now.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let Ok(json) = serde_json::to_string(&now) else { continue };
+                    if socket.send(Message::Text(json.into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                _ => {}
+            }
+        }
+    }
+}

@@ -23,23 +23,65 @@ impl Default for TextConfig {
     }
 }
 
-/// Static text (centred, shrunk to fit if needed) or a right-to-left marquee.
+/// Distance between baselines, in cap heights.
+const LINE_PITCH: f32 = 1.6;
+/// A text block never fills more than this fraction of the field's height.
+const MAX_FILL: f32 = 0.95;
+
+/// Splits user text into lines: newline or `|` breaks a line; blank lines are dropped.
+pub fn lines(text: &str) -> Vec<&str> {
+    text.split(['\n', '|']).map(str::trim).filter(|l| !l.is_empty()).collect()
+}
+
+/// Lines of text centred in the field, each line centred on its own, shrunk to fit.
+/// Normalized units.
+pub fn block(lines: &[&str], cfg: &TextConfig) -> Vec<Polyline> {
+    let font = StrokeFont::roman_simplex();
+    let laid: Vec<(Vec<Polyline>, f32)> = lines.iter().map(|l| font.layout(l)).collect();
+    let Some(widest) = laid.iter().map(|(_, w)| *w).reduce(f32::max) else { return Vec::new() };
+    let pitch = CAP_HEIGHT * LINE_PITCH;
+    let height = CAP_HEIGHT + pitch * (laid.len() - 1) as f32;
+
+    let mut scale = cfg.height / CAP_HEIGHT;
+    if widest > 0.0 {
+        scale = scale.min(2.0 * cfg.window / widest);
+    }
+    scale = scale.min(2.0 * MAX_FILL / height);
+
+    let mut out = Vec::new();
+    for (i, (strokes, width)) in laid.into_iter().enumerate() {
+        let baseline = height / 2.0 - CAP_HEIGHT - pitch * i as f32;
+        for mut s in strokes {
+            for p in &mut s.points {
+                *p = Vec2::new((p.x - width / 2.0) * scale, (p.y + baseline) * scale);
+            }
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Static text (one or more lines, centred, shrunk to fit) or a right-to-left marquee.
 pub struct Text {
     text: String,
     scroll: bool,
     cfg: TextConfig,
-    /// Strokes scaled to normalized units, caps vertically centred, starting at x = 0.
+    /// Marquee: strokes in normalized units, caps vertically centred, starting at x = 0.
+    /// Static: the finished block.
     strokes: Vec<Polyline>,
     width: f32,
 }
 
 impl Text {
     pub fn new(text: &str, scroll: bool, cfg: &TextConfig) -> Self {
-        let (mut strokes, units) = StrokeFont::roman_simplex().layout(text);
-        let mut scale = cfg.height / CAP_HEIGHT;
-        if !scroll && units * scale > 2.0 * cfg.window {
-            scale = 2.0 * cfg.window / units;
+        if !scroll {
+            let strokes = block(&lines(text), cfg);
+            return Self { text: text.to_string(), scroll, cfg: cfg.clone(), strokes, width: 0.0 };
         }
+        // A marquee is one line; line breaks become spaces.
+        let one_line = lines(text).join("   ");
+        let (mut strokes, units) = StrokeFont::roman_simplex().layout(&one_line);
+        let scale = cfg.height / CAP_HEIGHT;
         for s in &mut strokes {
             for p in &mut s.points {
                 *p = Vec2::new(p.x * scale, (p.y - CAP_HEIGHT / 2.0) * scale);
@@ -60,12 +102,11 @@ impl Source for Text {
     }
 
     fn drawing(&mut self, t: Duration) -> Drawing {
-        let x0 = if self.scroll {
-            let travelled = (self.cfg.speed * t.as_secs_f32()) % self.pass_length();
-            self.cfg.window - travelled
-        } else {
-            -self.width / 2.0
-        };
+        if !self.scroll {
+            return Drawing { paths: self.strokes.clone() };
+        }
+        let travelled = (self.cfg.speed * t.as_secs_f32()) % self.pass_length();
+        let x0 = self.cfg.window - travelled;
         let w = self.cfg.window;
         let paths = self
             .strokes
@@ -173,6 +214,26 @@ mod tests {
         let (lo, hi) = xs.iter().fold((f32::MAX, f32::MIN), |(l, h), &x| (l.min(x), h.max(x)));
         assert!(lo >= -1.0 - 1e-4 && hi <= 1.0 + 1e-4);
         assert!((lo + hi).abs() < 0.1, "not centred: {lo}..{hi}");
+    }
+
+    #[test]
+    fn multi_line_block_stacks_lines_inside_the_field() {
+        let cfg = TextConfig::default();
+        let one = block(&["HI"], &cfg);
+        let three = block(&lines("FOX HUNT|IN 1:02:03\nWIDE THIRD LINE OF TEXT"), &cfg);
+        let ys = |ps: &[Polyline]| -> (f32, f32) {
+            ps.iter().flat_map(|p| &p.points).fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.y), h.max(p.y)))
+        };
+        let (lo, hi) = ys(&three);
+        assert!(hi - lo > ys(&one).1 - ys(&one).0, "three lines are taller than one");
+        assert!(lo >= -1.0 && hi <= 1.0);
+        assert!((lo + hi).abs() < 0.15, "block roughly centred vertically: {lo}..{hi}");
+        assert!(three.iter().flat_map(|p| &p.points).all(|p| p.x.abs() <= cfg.window + 1e-4));
+    }
+
+    #[test]
+    fn line_splitting() {
+        assert_eq!(lines(" A | B\n\nC "), ["A", "B", "C"]);
     }
 
     #[test]

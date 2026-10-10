@@ -28,3 +28,9 @@ watchdog_ms = 20     # laser forced off if output stalls this long
 swap_xy = true
 scale_x = 0.5
 scale_y = 1.0
+
+[web]
+enabled = true
+bind = "0.0.0.0:8080"   # every interface: Ethernet and Wi-Fi
+password = ""           # set one before the event; empty = anyone on the network can drive the laser
+data_dir = "show"       # playlist, events, boards (show.json) and uploaded SVGs

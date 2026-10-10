@@ -40,3 +40,9 @@ tolerance = 0.002       # curve flattening error, fraction of drawing size
 height = 0.4            # capital height, normalized (full field = 2.0)
 speed = 0.6             # marquee scroll, normalized units per second
 window = 1.0            # visible half-width; text outside is clipped
+
+[web]
+enabled = true
+bind = "0.0.0.0:8080"   # every interface: Ethernet and Wi-Fi
+password = ""           # set one before the event; empty = anyone on the network can drive the laser
+data_dir = "show"       # playlist, events, boards (show.json) and uploaded SVGs

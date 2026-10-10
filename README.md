@@ -1,14 +1,62 @@
 # HRV Laser
 
-Galvanometer laser controller. Rust; prototyped on x86 Linux, deployed to Raspberry Pi.
+Galvanometer laser controller for the club's show: cycles through callsigns, event
+countdowns, leaderboards and drawings, DJ'd from a phone or laptop over the network.
+Rust; prototyped on x86 Linux, deployed to a Raspberry Pi.
 
 ```
-cargo run --release -- run pattern star                         # live, commands on stdin
-cargo run --release -- run svg examples/one-line-face.svg
-cargo run --release -- run marquee HELLO WORLD
+cargo run --release -- run                        # play the show; web UI on http://<host>:8080
+cargo run --release -- run pattern ilda           # same, starting with a take
 cargo run --release -- preview --out p.svg text HRV LASER        # inspect one optimized frame
 cargo test
-cargo build --no-default-features                 # without ALSA (no libasound needed)
+cargo build --no-default-features                 # without ALSA/GPIO
+```
+
+## The show
+
+`show/show.json` (created with a demo show on first run) holds:
+
+- **Items**: the cycle. Each is some content plus how long it stays up (`seconds`; 0 =
+  until done: one marquee pass, all leaderboard pages) and whether it's in the cycle.
+- **Events**: name, start, end (the Pi's local time). A **countdown** item shows
+  `NAME / IN 1:02:03` before, `NAME LIVE / ENDS 12:34` during, and its after-text after.
+- **Boards**: leaderboards/team scores. A **leaderboard** item shows the title, then the
+  ranking a page at a time (1 entry per page by default; 2 lines of small text flicker).
+
+Content kinds: `text` (`|` or newline = new line), `marquee`, `countdown`, `leaderboard`,
+`svg` (from `show/media`), `pattern` (`ilda` is the scanner-tuning frame).
+
+## Web UI (DJ console)
+
+- **Live scope**: the exact points going to the DAC, after calibration, as they're sent.
+  Shows points per frame and refresh rate (amber under 30 Hz = visible flicker).
+- **Transport**: Prev / Hold / Next, **Blackout** (laser off, mirrors parked), Release take.
+- **Playlist**: add/edit/reorder/skip items with a live preview and its refresh rate;
+  ▶ jumps to an item. **Take**: fire quick text, a pattern, drawing, clock or board now
+  (it holds until released). **Events**, **Boards** (+1/−1 buttons for scoring),
+  **Media** (upload SVGs), **Setup** (ILDA pattern, live calibration).
+
+Set `[web] password` before the event: without one, anyone on the network can drive the laser.
+
+### API (for score feeds and scripts)
+
+JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
+
+| | |
+|---|---|
+| `GET /api/state` | show, now playing, patterns, media |
+| `POST /api/boards/{id}/entries` | `{"name": "K2ABC", "score": 5}` sets, `{"name": "K2ABC", "add": 1}` adds |
+| `PUT /api/boards/{id}` | replace a whole board `{"title", "unit", "ascending", "entries": [...]}` |
+| `POST /api/take` | content, e.g. `{"kind": "text", "text": "QRV"}` |
+| `POST /api/control` | `{"action": "next"}`, `prev`, `release`, `{"action": "play", "id": ...}`, `{"action": "hold", "on": true}`, `{"action": "blackout", "on": true}` |
+| `POST /api/items`, `PUT`/`DELETE /api/items/{id}`, `PUT /api/order` | playlist |
+| `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` as `2026-10-17T09:00:00`) |
+| `POST /api/preview` | content → SVG of the optimized frame (`X-Refresh-Hz` header) |
+| `GET /ws` | binary scope points (5 bytes: x, y as i16 LE, drive u8) + JSON status |
+
+```
+curl -u dj:PASSWORD -H 'Content-Type: application/json' \
+     -d '{"name":"TEAM A","add":1}' http://pi:8080/api/boards/foxhunt/entries
 ```
 
 Configuration lives in `laser.toml`; `soundcard-test.toml` is set up for driving the
@@ -17,9 +65,11 @@ galvo from a PC sound card (wiring notes inside), `pi.toml` for the Raspberry Pi
 
 Content (same words on the command line and live): `pattern <name>`, `svg <file>`,
 `text <words>` (static, centred, shrunk to fit), `marquee <words>` (scrolls right to left).
-Test patterns: `square circle star dots spin xline yline hold`.
-Live commands also: `blank`, `scale <s> [<sy>]`, `offset <x> <y>`,
-`flip x|y`, `swap`, `shift <us>` (laser timing), `cal` (prints `[calibration]` TOML), `status`, `quit`.
+Test patterns: `ilda square circle star dots spin xline yline hold`.
+The terminal takes the same commands as the web UI: content words take it,
+`release next prev play <item> hold auto blank unblank`, plus `scale <s> [<sy>]`,
+`offset <x> <y>`, `flip x|y`, `swap`, `shift <us>` (laser timing), `cal` (prints
+`[calibration]` TOML), `status`, `quit`.
 
 ## Pipeline
 
@@ -34,8 +84,12 @@ about bit depth or hardware. Bit depth is a single number applied in `dac::quant
 
 | Module | Role |
 |---|---|
+| `show` | Show model (items, events, boards) and its store, persisted to `show.json` |
+| `program` | Playlist runner: cycle, hold, take, blackout; follows show edits live |
+| `web` | axum server: embedded UI (`index.html`, `app.js`, `style.css`), JSON API, `/ws` |
+| `scope` | Ring buffer tapping the output stream for the live view |
 | `geom` | `Vec2`, `Polyline`, `Drawing` — device-independent strokes |
-| `source` | `Source` trait + `SourceSpec`; test patterns, `svg` (usvg, curves flattened, fit to field), `text` (static + marquee, clipped to window) |
+| `source` | `Source` trait + `Content`; test patterns, `svg`, `text` (multi-line block, marquee), `live` (countdown, leaderboard) |
 | `font` | Hershey single-stroke font (data + NOTICE in `assets/hershey`) |
 | `optimizer` | Stroke ordering (nearest-neighbour + 2-opt), resample to max step, blanked eased travel, dwell |
 | `frame` | `LaserPoint`, `Frame` — one entry per DAC sample |
@@ -71,6 +125,9 @@ On the Pi (`cd hrv-laser`):
 ./target/release/hrv-laser --config pi.toml run pattern circle               # galvo + laser
 ```
 
+- **Start at boot**: `sudo cp scripts/hrv-laser@.service /etc/systemd/system/ && sudo systemctl enable --now hrv-laser@<user>`
+  (logs: `journalctl -u hrv-laser@<user> -f`). Then the DJ only needs the web UI.
+- Deploys never touch `show/` (playlist, scores, uploads) or configs already on the Pi.
 - Galvo X/Y come from the 3.5 mm jack (`plughw:CARD=Headphones`), laser on/off from
   GPIO 12 (`[laser_pin]`). The user needs to be in the `gpio` and `audio` groups (default user is).
 - The laser pin goes low on `quit`, Ctrl-C, `kill`, and SSH disconnect, and the watchdog
@@ -108,9 +165,8 @@ resampled from `pps` to the card rate. Things to know:
 
 1. **Helios DAC backend** (USB, ILDA levels, has a blanking channel) once the galvo checks out on a sound card.
 2. **Calibration extras**: rotation, keystone, safety clip zone.
-3. **Playlist**: alternates sources, advancing on `finished()` or a timeout.
-4. **Web input**: `axum` HTTP endpoint producing the same `Command`s; JSON form of `Command`.
-5. **Pi deployment extras**: systemd unit, RT priority / CPU isolation for the output thread.
+3. **Show extras**: ILDA (.ild) file import (the official ILDA test frame), transitions, per-item scale.
+4. **Pi extras**: RT priority / CPU isolation for the output thread.
 
 ## Scan budget
 
