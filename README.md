@@ -26,8 +26,9 @@ cargo build --no-default-features                 # without ALSA/GPIO
   so with 40 teams everyone comes round every 8 visits. Style **auto** shows short names
   as pages (1 per page; 2 lines of small text flicker) and switches to a **ticker** when
   a line would be too small to read still (`[text] min_height`): the visit's places
-  scroll by once, like a sports ticker, fixed at the start of the visit so score updates
-  can't make it jump. 5 long names take about a minute; the editor shows the visit's
+  scroll by one at a time, the place number fixed at the left while the team name and
+  score scroll beside it; fixed at the start of the visit so score updates can't make it
+  jump. 5 long names take about a minute; the editor shows the visit's
   length; `[text] ticker_speed` speeds up board tickers without touching other marquees
   (worst case, 5 places like `40. TEAM TRASH(L)PANDA 40  9959 POINTS`: about 1:36 at the
   default speed). The rotation restarts from the top when the program restarts.
@@ -256,6 +257,27 @@ Refresh rate = pps / points per frame; below ~30 Hz the image visibly flickers.
 `preview` prints it. Long static text is the usual offender (a 43-character line is
 ~1200 points ≈ 17 Hz at 20K pps); marquees only draw what's inside the window.
 Raising `optimizer.max_lit_step` or lowering dwell counts trades sharpness for rate.
+
+## Hostile input (DEF CON-proof)
+
+There's no database: the show is `show/show.json`, written by a JSON serializer, and no
+user text is ever put into a query, a shell command, a file path or HTML. Team names like
+`ROBERT'); DROP TABLE TEAMS;--` or `<SCRIPT>…` are stored and drawn as plain text.
+
+- Text from outside is cleaned: control characters (terminal escape sequences, NUL) and
+  invisible formatting characters (zero-width, right-to-left overrides) are removed, so
+  look-alike names collapse into one. Names (teams, boards, events, groups) are at most
+  40 characters, item text 300, units 12; a board holds at most 500 teams; scores are
+  whole points 0–9999. Characters the laser font lacks (emoji, accents) draw as `?`.
+- Two sign-ups with the same name are the same team (the entry API sets a team's score).
+- The web UI shows user text only as text (never as HTML) and server previews only as
+  images. Requests from other web sites (`Origin` not this host) are refused: no
+  cross-site requests or websocket hijacking from a page open in the DJ's browser.
+- SVG uploads: file names are reduced to safe names in `show/media`; entity bombs and
+  drawings over 20,000 points are refused. Uploads are never served back.
+- **Network**: the password is HTTP Basic over plain HTTP, readable by anyone sniffing a
+  shared network. At a conference, put the Pi on its own Wi-Fi access point (WPA2) or
+  Ethernet, not the venue Wi-Fi, and set `[web] password`.
 
 ## Safety
 

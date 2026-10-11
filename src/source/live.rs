@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::text::{block, Text, TextConfig};
 use super::Source;
 use crate::font::{StrokeFont, CAP_HEIGHT};
-use crate::geom::Drawing;
+use crate::geom::{Drawing, Polyline, Vec2};
 use crate::show::{Phase, ShowStore};
 
 /// Re-lays-out text only when the lines change.
@@ -117,7 +117,79 @@ pub struct Leaderboard {
     start: usize,
     /// Chosen on the first frame and fixed for the visit, so a score update can't make
     /// the ticker jump mid-scroll.
-    ticker: Option<Option<Text>>,
+    ticker: Option<Option<Ticker>>,
+}
+
+/// One place on a board: "40." / "TEAM TRASH(L)PANDA" / "9959" (+ the board's unit).
+struct Place {
+    rank: usize,
+    name: String,
+    score: String,
+}
+
+/// The visit's places one at a time: the place number fixed at the left, the team name
+/// and score scrolling past beside it.
+struct Ticker {
+    entries: Vec<TickerEntry>,
+    /// Time for a name to fill the scrolling span (for previews).
+    fill_seconds: f32,
+}
+
+struct TickerEntry {
+    rank: Vec<Polyline>,
+    text: Text,
+    seconds: f32,
+}
+
+impl Ticker {
+    /// Scrolls at 75 % of the normal text height: still big on the wall, a quarter
+    /// quicker to get through.
+    fn new(places: &[Place], cfg: &TextConfig) -> Self {
+        let tcfg = TextConfig { height: cfg.height * 0.75, speed: cfg.ticker_speed, ..cfg.clone() };
+        let k = tcfg.height / CAP_HEIGHT;
+        let font = StrokeFont::roman_simplex();
+        let labels: Vec<(Vec<Polyline>, f32)> = places.iter().map(|p| font.layout(&format!("{}.", p.rank))).collect();
+        // A column as wide as the widest number this visit, so "1." and "40." line up.
+        let gap = tcfg.height * 0.5;
+        let column = labels.iter().map(|(_, w)| w * k).fold(0.0, f32::max) + gap;
+        let (left, right) = (-cfg.window + column, cfg.window);
+        let entries = places
+            .iter()
+            .zip(labels)
+            .map(|(p, (strokes, width))| {
+                let rank = strokes
+                    .into_iter()
+                    .map(|mut s| {
+                        for q in &mut s.points {
+                            // Right-aligned against the scrolling span.
+                            *q = Vec2::new(left - gap + (q.x - width) * k, (q.y - CAP_HEIGHT / 2.0) * k);
+                        }
+                        s
+                    })
+                    .collect();
+                let text = Text::marquee_between(&format!("{}  {}", p.name, p.score), &tcfg, left, right);
+                let seconds = text.pass_seconds();
+                TickerEntry { rank, text, seconds }
+            })
+            .collect();
+        Self { entries, fill_seconds: (right - left) / tcfg.speed.max(0.01) }
+    }
+
+    fn seconds(&self) -> f32 {
+        self.entries.iter().map(|e| e.seconds).sum()
+    }
+
+    fn drawing(&mut self, mut t: f32) -> Drawing {
+        for e in &mut self.entries {
+            if t < e.seconds {
+                let mut d = e.text.drawing(Duration::from_secs_f32(t));
+                d.paths.extend(e.rank.iter().cloned());
+                return d;
+            }
+            t -= e.seconds;
+        }
+        Drawing::default()
+    }
 }
 
 impl Leaderboard {
@@ -128,8 +200,13 @@ impl Leaderboard {
         Self { store, board: board.into(), view, cfg: cfg.clone(), cache: BlockCache::default(), start, ticker: None }
     }
 
-    /// The title line and this visit's entry lines.
+    /// The title line and this visit's entry lines, as shown on pages.
     pub fn lines(&self) -> (String, Vec<String>) {
+        let (title, places) = self.places();
+        (title, places.iter().map(|p| format!("{}. {}  {}", p.rank, p.name, p.score)).collect())
+    }
+
+    fn places(&self) -> (String, Vec<Place>) {
         let show = self.store.read();
         let Some(b) = show.board(&self.board) else {
             return (format!("NO BOARD {}", self.board.to_uppercase()), Vec::new());
@@ -144,11 +221,11 @@ impl Leaderboard {
             (0, total)
         };
         let title = if windowed { format!("{} {}-{}", b.title, from + 1, to) } else { b.title.clone() };
-        let lines = ranked[from..to]
+        let places = ranked[from..to]
             .iter()
-            .map(|(rank, e)| format!("{rank}. {}  {}{}", e.name, score(e.score), b.unit))
+            .map(|(rank, e)| Place { rank: *rank, name: e.name.clone(), score: format!("{}{}", score(e.score), b.unit) })
             .collect();
-        (title, lines)
+        (title, places)
     }
 
     pub fn pages(&self) -> Vec<Vec<String>> {
@@ -169,11 +246,11 @@ impl Leaderboard {
         }
     }
 
-    /// Scrolls at 75 % of the normal text height: still big on the wall, a quarter
-    /// quicker to get through.
-    fn ticker_text(&self, lines: &[String]) -> Text {
-        let cfg = TextConfig { height: self.cfg.height * 0.75, speed: self.cfg.ticker_speed, ..self.cfg.clone() };
-        Text::new(&lines.join("     "), true, &cfg)
+    /// The ticker for this visit, if the style (or long names) call for one.
+    fn plan_ticker(&self) -> Option<Ticker> {
+        let (_, places) = self.places();
+        let (_, lines) = self.lines();
+        self.wants_ticker(&lines).then(|| Ticker::new(&places, &self.cfg))
     }
 }
 
@@ -213,12 +290,11 @@ impl Source for Leaderboard {
     fn drawing(&mut self, t: Duration) -> Drawing {
         let secs = t.as_secs_f32();
         if self.ticker.is_none() {
-            let (_, lines) = self.lines();
-            self.ticker = Some(self.wants_ticker(&lines).then(|| self.ticker_text(&lines)));
+            self.ticker = Some(self.plan_ticker());
         }
         if let Some(Some(ticker)) = &mut self.ticker {
             if secs >= self.view.page_seconds {
-                return ticker.drawing(Duration::from_secs_f32(secs - self.view.page_seconds));
+                return ticker.drawing(secs - self.view.page_seconds);
             }
             let title = self.lines().0;
             return self.cache.get(vec![title], &self.cfg);
@@ -236,25 +312,18 @@ impl Source for Leaderboard {
     /// Title page, then the ticker's one pass or the pages. Before the first frame (a
     /// preview) it's worked out from the board as it stands.
     fn duration(&self) -> Option<Duration> {
+        let pages = || self.view.page_seconds * (self.pages().len() - 1) as f32;
         let after_title = match &self.ticker {
-            Some(Some(ticker)) => ticker.pass_seconds(),
-            Some(None) => self.view.page_seconds * (self.pages().len() - 1) as f32,
-            None => {
-                let (_, lines) = self.lines();
-                if self.wants_ticker(&lines) {
-                    self.ticker_text(&lines).pass_seconds()
-                } else {
-                    self.view.page_seconds * (self.pages().len() - 1) as f32
-                }
-            }
+            Some(Some(ticker)) => ticker.seconds(),
+            Some(None) => pages(),
+            None => self.plan_ticker().map_or_else(pages, |t| t.seconds()),
         };
         Some(Duration::from_secs_f32(self.view.page_seconds + after_title))
     }
 
-    /// Ticker: once it fills the window. Pages: the first page of entries.
+    /// Ticker: once the first name fills its span. Pages: the first page of entries.
     fn preview_time(&self) -> Option<Duration> {
-        let (_, lines) = self.lines();
-        let after_title = if self.wants_ticker(&lines) { 2.0 * self.cfg.window / self.cfg.ticker_speed.max(0.01) } else { 0.01 };
+        let after_title = self.plan_ticker().map_or(0.01, |t| t.fill_seconds);
         Some(Duration::from_secs_f32(self.view.page_seconds + after_title))
     }
 }
@@ -436,6 +505,30 @@ mod tests {
         }
         assert!(worst < 600, "ticker frames up to {worst} points ({:.0} Hz)", 20_000.0 / worst as f32);
         eprintln!("worst case: visit {visit:.0} s, ticker up to {worst} points ({:.0} Hz)", 20_000.0 / worst as f32);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ticker_keeps_the_place_number_still_while_the_name_scrolls() {
+        let (store, dir) = board_store(&[("TEAM TRASH(L)PANDA", 12.0), ("K0ABC", 9.0)]);
+        let cfg = TextConfig::default();
+        let mut lb = Leaderboard::new(store.clone(), "b", view(1, 0, BoardStyle::Ticker), &cfg);
+        lb.on_air();
+        lb.drawing(Duration::ZERO);
+        let Some(Some(ticker)) = &lb.ticker else { panic!("expected a ticker") };
+        let (rank, first, second_rank) = (ticker.entries[0].rank.clone(), ticker.entries[0].seconds, ticker.entries[1].rank.clone());
+        let rank_right = rank.iter().flat_map(|p| &p.points).map(|p| p.x).fold(f32::MIN, f32::max);
+        assert!(rank.iter().flat_map(|p| &p.points).all(|p| p.x >= -cfg.window - 1e-4), "number inside the field");
+        let (a, b) = (lb.drawing(Duration::from_secs(5)), lb.drawing(Duration::from_secs(6)));
+        for frame in [&a, &b] {
+            assert!(rank.iter().all(|r| frame.paths.contains(r)), "number drawn, unmoved");
+            let scrolling = frame.paths.iter().filter(|p| !rank.contains(p));
+            assert!(scrolling.flat_map(|p| &p.points).all(|p| p.x > rank_right), "name stays right of the number");
+        }
+        assert_ne!(a, b, "the name moves");
+        // The second place's number replaces the first once its name comes in.
+        let later = lb.drawing(Duration::from_secs_f32(3.0 + first + 1.0));
+        assert!(second_rank.iter().all(|r| later.paths.contains(r)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

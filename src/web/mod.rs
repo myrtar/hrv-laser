@@ -27,7 +27,10 @@ use crate::optimizer;
 use crate::preview;
 use crate::program::NowPlaying;
 use crate::scope::{Scope, View};
-use crate::show::{check_score, slug, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore, ITEM_SCALE};
+use crate::show::{
+    check_score, clean_text, slug, strip_unsafe, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore, ENTRIES_MAX, ITEM_SCALE,
+    NAME_MAX, TEXT_MAX, UNIT_MAX,
+};
 use crate::source::{anim, Content, SvgSource, TestPattern};
 
 #[derive(Clone)]
@@ -84,7 +87,7 @@ fn router(app: App, password: String) -> Router {
         .route("/api/media", get(list_media).post(upload_media))
         .route("/api/media/{name}", delete(delete_media))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
-        .layer(middleware::from_fn_with_state(Arc::new(password), auth))
+        .layer(middleware::from_fn_with_state(Arc::new(password), guard))
         .with_state(app)
 }
 
@@ -92,8 +95,20 @@ fn asset(content_type: &'static str, body: &'static str) -> Response {
     ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-cache")], body).into_response()
 }
 
-/// Optional shared password (HTTP Basic, any user name). Empty = open.
-async fn auth(State(password): State<Arc<String>>, headers: HeaderMap, req: Request, next: Next) -> Response {
+/// Refuses cross-site requests, then checks the optional shared password (HTTP Basic,
+/// any user name; empty = open).
+///
+/// Cross-site: a web page open in the DJ's browser could otherwise send commands to the Pi
+/// using the browser's access (CSRF), or open the live websocket. Browsers send `Origin`
+/// on those requests; it must name this host. Scripts and score feeds send no `Origin`.
+async fn guard(State(password): State<Arc<String>>, headers: HeaderMap, req: Request, next: Next) -> Response {
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+        let from = origin.to_str().ok().and_then(|o| o.split_once("://")).map_or("", |(_, h)| h);
+        if from.is_empty() || from != host {
+            return (StatusCode::FORBIDDEN, "cross-site request refused").into_response();
+        }
+    }
     if password.is_empty() {
         return next.run(req).await;
     }
@@ -282,6 +297,35 @@ fn item_scale(s: f32) -> f32 {
 }
 
 /// `in_group`: content for a group member, which can't itself be a group.
+/// A name from outside (team, board, event, group): cleaned and upper-cased.
+fn clean_name(s: &str, what: &str) -> anyhow::Result<String> {
+    let name = clean_text(s, NAME_MAX, false, what)?.to_uppercase();
+    if name.chars().count() > NAME_MAX {
+        bail!("{what} is too long in capitals; the limit is {NAME_MAX}");
+    }
+    Ok(name)
+}
+
+/// A board's unit (may be empty; a leading space is deliberate, so no trimming).
+fn clean_unit(s: &str) -> anyhow::Result<String> {
+    let unit = strip_unsafe(s, false).trim_end().to_string();
+    if unit.chars().count() > UNIT_MAX {
+        bail!("unit is longer than {UNIT_MAX} characters");
+    }
+    Ok(unit)
+}
+
+/// Cleans the free text inside content before it's stored.
+fn clean_content(content: &mut Content) -> anyhow::Result<()> {
+    match content {
+        Content::Text { text } => *text = clean_text(text, TEXT_MAX, true, "text")?,
+        Content::Marquee { text } => *text = clean_text(text, TEXT_MAX, true, "text")?,
+        Content::Countdown { after_text, .. } => *after_text = clean_text(after_text, NAME_MAX, false, "after-text")?,
+        _ => {}
+    }
+    Ok(())
+}
+
 fn check_content(app: &App, content: &Content, show: &Show, in_group: bool) -> anyhow::Result<()> {
     match content {
         // An empty group is fine to slot in; it's skipped until it has something to play.
@@ -319,7 +363,8 @@ fn list_mut<'a>(show: &'a mut Show, group: Option<&str>) -> anyhow::Result<&'a m
     }
 }
 
-fn add_item(app: &App, group: Option<&str>, new: NewItem) -> ApiResult<Json<Item>> {
+fn add_item(app: &App, group: Option<&str>, mut new: NewItem) -> ApiResult<Json<Item>> {
+    clean_content(&mut new.content)?;
     let item = app.store.update(|show| {
         check_content(app, &new.content, show, group.is_some())?;
         let base: String = new.content.label(show).chars().take(24).collect();
@@ -336,6 +381,7 @@ fn replace_item(app: &App, group: Option<&str>, id: String, mut item: Item) -> A
     item.id = id.clone();
     item.seconds = item.seconds.max(0.0);
     item.scale = item_scale(item.scale);
+    clean_content(&mut item.content)?;
     app.store.update(|show| {
         check_content(app, &item.content, show, group.is_some())?;
         let slot = list_mut(show, group)?.iter_mut().find(|i| i.id == id).ok_or_else(|| anyhow!("no item {id:?}"))?;
@@ -440,12 +486,10 @@ struct GroupFields {
 }
 
 async fn create_group(State(app): State<App>, Json(f): Json<GroupFields>) -> ApiResult<Json<Group>> {
-    if f.name.trim().is_empty() {
-        return Err(anyhow!("group needs a name").into());
-    }
+    let name = clean_name(&f.name, "group name")?;
     let group = app.store.update(|show| {
-        let id = unique_id(&f.name, show.groups.iter().map(|g| g.id.as_str()));
-        let g = Group { id, name: f.name.trim().to_uppercase(), shuffle: f.shuffle, items: vec![] };
+        let id = unique_id(&name, show.groups.iter().map(|g| g.id.as_str()));
+        let g = Group { id, name, shuffle: f.shuffle, items: vec![] };
         show.groups.push(g.clone());
         Ok(g)
     })?;
@@ -454,9 +498,10 @@ async fn create_group(State(app): State<App>, Json(f): Json<GroupFields>) -> Api
 
 /// Renames a group or changes its order; its members are edited separately.
 async fn update_group(State(app): State<App>, Path(id): Path<String>, Json(f): Json<GroupFields>) -> ApiResult<StatusCode> {
+    let name = clean_name(&f.name, "group name")?;
     app.store.update(|show| {
         let g = show.groups.iter_mut().find(|g| g.id == id).ok_or_else(|| anyhow!("no group {id:?}"))?;
-        g.name = f.name.trim().to_uppercase();
+        g.name = name;
         g.shuffle = f.shuffle;
         Ok(())
     })?;
@@ -483,21 +528,20 @@ struct EventFields {
     end: NaiveDateTime,
 }
 
-fn check_event(f: &EventFields) -> anyhow::Result<()> {
-    if f.name.trim().is_empty() {
-        bail!("event needs a name");
-    }
+/// The event's cleaned name, if its fields are acceptable.
+fn check_event(f: &EventFields) -> anyhow::Result<String> {
+    let name = clean_name(&f.name, "event name")?;
     if f.end <= f.start {
         bail!("event must end after it starts");
     }
-    Ok(())
+    Ok(name)
 }
 
 async fn create_event(State(app): State<App>, Json(f): Json<EventFields>) -> ApiResult<Json<Event>> {
-    check_event(&f)?;
+    let name = check_event(&f)?;
     let event = app.store.update(|show| {
-        let id = unique_id(&f.name, show.events.iter().map(|e| e.id.as_str()));
-        let e = Event { id, name: f.name.trim().to_uppercase(), start: f.start, end: f.end };
+        let id = unique_id(&name, show.events.iter().map(|e| e.id.as_str()));
+        let e = Event { id, name, start: f.start, end: f.end };
         show.events.push(e.clone());
         Ok(e)
     })?;
@@ -505,10 +549,10 @@ async fn create_event(State(app): State<App>, Json(f): Json<EventFields>) -> Api
 }
 
 async fn update_event(State(app): State<App>, Path(id): Path<String>, Json(f): Json<EventFields>) -> ApiResult<StatusCode> {
-    check_event(&f)?;
+    let name = check_event(&f)?;
     app.store.update(|show| {
         let e = show.events.iter_mut().find(|e| e.id == id).ok_or_else(|| anyhow!("no event {id:?}"))?;
-        (e.name, e.start, e.end) = (f.name.trim().to_uppercase(), f.start, f.end);
+        (e.name, e.start, e.end) = (name, f.start, f.end);
         Ok(())
     })?;
     Ok(StatusCode::NO_CONTENT)
@@ -549,12 +593,11 @@ struct NewBoard {
 }
 
 async fn create_board(State(app): State<App>, Json(b): Json<NewBoard>) -> ApiResult<Json<Board>> {
-    if b.title.trim().is_empty() {
-        return Err(anyhow!("board needs a title").into());
-    }
+    let title = clean_name(&b.title, "board title")?;
+    let unit = clean_unit(&b.unit)?;
     let board = app.store.update(|show| {
-        let id = unique_id(&b.title, show.boards.iter().map(|b| b.id.as_str()));
-        let board = Board { id, title: b.title.trim().to_uppercase(), ascending: b.ascending, unit: b.unit, entries: vec![] };
+        let id = unique_id(&title, show.boards.iter().map(|b| b.id.as_str()));
+        let board = Board { id, title, ascending: b.ascending, unit, entries: vec![] };
         show.boards.push(board.clone());
         Ok(board)
     })?;
@@ -567,9 +610,18 @@ async fn get_board(State(app): State<App>, Path(id): Path<String>) -> ApiResult<
 
 async fn update_board(State(app): State<App>, Path(id): Path<String>, Json(mut board): Json<Board>) -> ApiResult<StatusCode> {
     board.id = id.clone();
-    board.title = board.title.trim().to_uppercase();
-    for e in &board.entries {
+    board.title = clean_name(&board.title, "board title")?;
+    board.unit = clean_unit(&board.unit)?;
+    if board.entries.len() > ENTRIES_MAX {
+        return Err(anyhow!("{} entries; a board holds at most {ENTRIES_MAX}", board.entries.len()).into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for e in &mut board.entries {
+        e.name = clean_name(&e.name, "team name")?;
         check_score(e.score).with_context(|| format!("entry {:?}", e.name))?;
+        if !seen.insert(e.name.clone()) {
+            return Err(anyhow!("team {:?} is listed twice", e.name).into());
+        }
     }
     app.store.update(|show| {
         let slot = show.boards.iter_mut().find(|b| b.id == id).ok_or_else(|| anyhow!("no board {id:?}"))?;
@@ -601,12 +653,12 @@ struct EntryUpdate {
 }
 
 async fn upsert_entry(State(app): State<App>, Path(id): Path<String>, Json(u): Json<EntryUpdate>) -> ApiResult<Json<Entry>> {
-    let name = u.name.trim().to_uppercase();
-    if name.is_empty() {
-        return Err(anyhow!("entry needs a name").into());
-    }
+    let name = clean_name(&u.name, "team name")?;
     let entry = app.store.update(|show| {
         let b = show.boards.iter_mut().find(|b| b.id == id).ok_or_else(|| anyhow!("no board {id:?}"))?;
+        if b.entries.len() >= ENTRIES_MAX && !b.entries.iter().any(|e| e.name == name) {
+            bail!("board is full ({ENTRIES_MAX} teams)");
+        }
         let old = b.entries.iter().find(|e| e.name == name).map_or(0.0, |e| e.score);
         let score = check_score(match (u.score, u.add) {
             (Some(s), _) => s,
@@ -648,8 +700,15 @@ async fn upload_media(State(app): State<App>, mut form: Multipart) -> ApiResult<
         let data: Bytes = field.bytes().await?;
         let stem = orig.rsplit_once('.').map_or(orig.as_str(), |(s, _)| s);
         let name = format!("{}.svg", if slug(stem).is_empty() { "drawing".into() } else { slug(stem) });
-        // Only keep files the laser can actually draw.
-        SvgSource::from_data(&data, name.clone(), &app.cfg.svg).with_context(|| format!("{orig} isn't a usable SVG"))?;
+        // Only keep files the laser can actually draw, at a detail it can keep up with.
+        const MAX_POINTS: usize = 20_000;
+        let drawing = SvgSource::from_data(&data, name.clone(), &app.cfg.svg)
+            .with_context(|| format!("{orig} isn't a usable SVG"))?
+            .into_drawing();
+        let points: usize = drawing.paths.iter().map(|p| p.points.len()).sum();
+        if points > MAX_POINTS {
+            return Err(anyhow!("{orig} is too detailed for the laser ({points} points, limit {MAX_POINTS}); simplify it").into());
+        }
         std::fs::write(app.store.media_path(&name)?, &data)?;
         return Ok(Json(name));
     }

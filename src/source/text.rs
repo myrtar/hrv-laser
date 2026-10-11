@@ -76,14 +76,22 @@ pub struct Text {
     /// Static: the finished block.
     strokes: Vec<Polyline>,
     width: f32,
+    /// Marquee: the span it scrolls through (enters at `right`, leaves past `left`).
+    left: f32,
+    right: f32,
 }
 
 impl Text {
     pub fn new(text: &str, scroll: bool, cfg: &TextConfig) -> Self {
         if !scroll {
             let strokes = block(&lines(text), cfg);
-            return Self { text: text.to_string(), scroll, cfg: cfg.clone(), strokes, width: 0.0 };
+            return Self { text: text.to_string(), scroll, cfg: cfg.clone(), strokes, width: 0.0, left: 0.0, right: 0.0 };
         }
+        Self::marquee_between(text, cfg, -cfg.window, cfg.window)
+    }
+
+    /// A marquee scrolling through `left..right` only, e.g. beside a fixed label.
+    pub fn marquee_between(text: &str, cfg: &TextConfig, left: f32, right: f32) -> Self {
         // A marquee is one line; line breaks become spaces.
         let one_line = lines(text).join("   ");
         let (mut strokes, units) = StrokeFont::roman_simplex().layout(&one_line);
@@ -93,12 +101,12 @@ impl Text {
                 *p = Vec2::new(p.x * scale, (p.y - CAP_HEIGHT / 2.0) * scale);
             }
         }
-        Self { text: text.to_string(), scroll, cfg: cfg.clone(), strokes, width: units * scale }
+        Self { text: text.to_string(), scroll: true, cfg: cfg.clone(), strokes, width: units * scale, left, right }
     }
 
     /// Distance the text travels from first entering on the right to fully leaving on the left.
     fn pass_length(&self) -> f32 {
-        self.width + 2.0 * self.cfg.window
+        self.width + (self.right - self.left)
     }
 
     /// How long one pass of a marquee takes.
@@ -117,14 +125,14 @@ impl Source for Text {
             return Drawing { paths: self.strokes.clone() };
         }
         let travelled = (self.cfg.speed * t.as_secs_f32()) % self.pass_length();
-        let x0 = self.cfg.window - travelled;
-        let w = self.cfg.window;
+        let x0 = self.right - travelled;
+        let (lo, hi) = (self.left, self.right);
         let paths = self
             .strokes
             .iter()
             .flat_map(|s| {
                 let moved: Vec<Vec2> = s.points.iter().map(|p| Vec2::new(p.x + x0, p.y)).collect();
-                clip_x(&moved, -w, w)
+                clip_x(&moved, lo, hi)
             })
             .map(Polyline::open)
             .collect();

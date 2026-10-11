@@ -108,7 +108,7 @@ label.chk input { width: auto; margin: 0; }
 @media (max-width: 520px) { .editor-grid { grid-template-columns: 1fr; } }
 .preview-box { text-align: center; }
 .preview { aspect-ratio: 1; background: #020403; border-radius: 8px; overflow: hidden; }
-.preview svg { width: 100%; height: 100%; display: block; }
+.preview svg, .preview img { width: 100%; height: 100%; display: block; }
 
 table { width: 100%; border-collapse: collapse; }
 td, th { padding: 4px; text-align: left; }
