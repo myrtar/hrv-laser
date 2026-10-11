@@ -142,6 +142,31 @@ impl Settings {
     }
 }
 
+/// A sub-playlist. A `group` item in the main cycle plays one (or a few) of these each
+/// time round, so extras add variety without crowding out the important items.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    /// Pick at random (never the same twice running) instead of in order.
+    #[serde(default)]
+    pub shuffle: bool,
+    #[serde(default)]
+    pub items: Vec<Item>,
+}
+
+impl Group {
+    /// Positions of the items that can play right now.
+    pub fn playable(&self, show: &Show) -> Vec<usize> {
+        (0..self.items.len())
+            .filter(|&i| {
+                let item = &self.items[i];
+                item.enabled && !matches!(item.content, Content::Group { .. }) && item.content.playable(show)
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Show {
     #[serde(default)]
@@ -152,6 +177,8 @@ pub struct Show {
     pub events: Vec<Event>,
     #[serde(default)]
     pub boards: Vec<Board>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
 }
 
 impl Show {
@@ -163,8 +190,8 @@ impl Show {
         self.boards.iter().find(|b| b.id == id)
     }
 
-    pub fn item(&self, id: &str) -> Option<&Item> {
-        self.items.iter().find(|i| i.id == id)
+    pub fn group(&self, id: &str) -> Option<&Group> {
+        self.groups.iter().find(|g| g.id == id)
     }
 
     /// The club's starter show, so a fresh install has something to play and edit.
@@ -188,8 +215,22 @@ impl Show {
                 item("foxhunt-board", 0.0, Content::Leaderboard { board: "foxhunt".into(), per_page: 1, page_seconds: 3.0 }),
                 item("antenna-clock", 10.0, Content::Countdown { event: "antenna".into(), after_text: default_after() }),
                 item("antenna-board", 0.0, Content::Leaderboard { board: "antenna".into(), per_page: 1, page_seconds: 3.0 }),
-                item("face", 8.0, Content::Svg { file: "one-line-face.svg".into() }),
+                // One of the extras each time round.
+                item("variety", 0.0, Content::Group { group: "variety".into(), count: 1 }),
             ],
+            groups: vec![Group {
+                id: "variety".into(),
+                name: "VARIETY".into(),
+                shuffle: true,
+                items: vec![
+                    item("face", 8.0, Content::Svg { file: "one-line-face.svg".into() }),
+                    item("73", 5.0, Content::Text { text: "73!".into() }),
+                    item("more-wire", 0.0, Content::Marquee { text: "ANTENNAS: THE ONLY HOBBY WHERE MORE WIRE IS THE ANSWER".into() }),
+                    item("tower", 0.0, Content::Marquee { text: "NOW RECRUITING: VOLUNTEER TOWER CLIMBERS".into() }),
+                    item("qrv", 5.0, Content::Text { text: "QRV?".into() }),
+                    item("spin", 6.0, Content::Pattern { name: "spin".into() }),
+                ],
+            }],
             events: vec![
                 Event { id: "foxhunt".into(), name: "FOX HUNT".into(), start: at(2), end: at(4) },
                 Event { id: "antenna".into(), name: "ANTENNA CONTEST".into(), start: at(5), end: at(7) },
@@ -377,8 +418,14 @@ mod tests {
         assert!(store.media_dir().join("hrv-shield.svg").exists());
         // Every starter item must actually play.
         let cfg = crate::config::Config::default();
-        for item in store.read().items.clone() {
-            item.content.build(&cfg, &store).unwrap_or_else(|e| panic!("starter item {} fails: {e:#}", item.id));
+        let show = store.read().clone();
+        let members = show.groups.iter().flat_map(|g| &g.items);
+        for item in show.items.iter().chain(members) {
+            if let Content::Group { .. } = item.content {
+                assert!(item.content.playable(&show), "starter group slot {} has nothing to play", item.id);
+            } else {
+                item.content.build(&cfg, &store).unwrap_or_else(|e| panic!("starter item {} fails: {e:#}", item.id));
+            }
         }
         let rev = store.revision();
         store.update(|s| { s.items.clear(); Ok(()) }).unwrap();

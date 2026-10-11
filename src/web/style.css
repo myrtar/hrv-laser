@@ -92,6 +92,8 @@ label.chk input { width: auto; margin: 0; }
 .item { display: grid; grid-template-columns: 64px 1fr auto; gap: 12px; align-items: center; padding: 8px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
 .item.playing { border-color: var(--beam); box-shadow: 0 0 0 1px var(--beam) inset; }
 .item.off { opacity: 0.5; }
+.group-card .items { margin: 10px 0; }
+.group-card .item { background: #151a18; }
 .item img, .thumb { width: 64px; height: 64px; border-radius: 6px; background: #020403; display: block; }
 .item .what { min-width: 0; }
 .item .what b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

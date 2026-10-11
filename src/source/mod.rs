@@ -70,6 +70,17 @@ pub enum Content {
         #[serde(default = "default_page_seconds")]
         page_seconds: f32,
     },
+    /// In the main cycle: plays `count` items from a group, then the cycle carries on.
+    /// The playlist resolves it; it's never drawn directly.
+    Group {
+        group: String,
+        #[serde(default = "default_count")]
+        count: usize,
+    },
+}
+
+fn default_count() -> usize {
+    1
 }
 
 fn default_per_page() -> usize {
@@ -106,6 +117,7 @@ impl Content {
                 }
                 Box::new(Leaderboard::new(store.clone(), board, *per_page, *page_seconds, &cfg.text))
             }
+            Self::Group { group, .. } => bail!("group {group:?} plays from the playlist; take one of its items instead"),
         })
     }
 
@@ -121,6 +133,10 @@ impl Content {
             Self::Leaderboard { board, .. } => {
                 format!("board: {}", show.board(board).map_or(board.as_str(), |b| b.title.as_str()))
             }
+            Self::Group { group, count } => {
+                let name = show.group(group).map_or(group.as_str(), |g| g.name.as_str());
+                if *count > 1 { format!("group: {name} ×{count}") } else { format!("group: {name}") }
+            }
         }
     }
 
@@ -129,6 +145,7 @@ impl Content {
         match self {
             Self::Countdown { event, .. } => show.event(event).is_some(),
             Self::Leaderboard { board, .. } => show.board(board).is_some(),
+            Self::Group { group, .. } => show.group(group).is_some_and(|g| !g.playable(show).is_empty()),
             _ => true,
         }
     }

@@ -98,6 +98,10 @@ function contentLabel(c) {
     case 'pattern': return 'pattern ' + c.name;
     case 'countdown': return 'countdown: ' + eventName(c.event);
     case 'leaderboard': return 'board: ' + boardTitle(c.board);
+    case 'group': {
+      const g = state.show.groups.find((x) => x.id === c.group);
+      return 'group: ' + (g ? g.name : c.group) + (c.count > 1 ? ` ×${c.count}` : '');
+    }
     default: return c.kind;
   }
 }
@@ -115,6 +119,7 @@ async function refresh(fromTimer) {
   showJson = json;
   thumbVersion++;
   renderItems();
+  renderGroups();
   renderTake();
   renderEvents();
   renderBoards();
@@ -150,6 +155,7 @@ function renderNow(np) {
   r.title = hz && hz < 30 ? 'Below ~30 Hz the image flickers: shorten the text or simplify the drawing' : '';
 
   $$('#items .item').forEach((li) => li.classList.toggle('playing', li.dataset.id === np.item && !np.take));
+  $$('#groups .item').forEach((li) => li.classList.toggle('playing', li.dataset.id === np.member && !np.take));
   renderCal(np.calibration);
   const slider = $('#rest');
   if (document.activeElement !== slider) {
@@ -169,44 +175,99 @@ function showRest(pct) {
 
 // ---------- playlist ----------
 
-const KIND_NAMES = { text: 'Text', marquee: 'Marquee', countdown: 'Countdown', leaderboard: 'Leaderboard', svg: 'SVG', pattern: 'Pattern' };
+const KIND_NAMES = { text: 'Text', marquee: 'Marquee', countdown: 'Countdown', leaderboard: 'Leaderboard', svg: 'SVG', pattern: 'Pattern', group: 'Group' };
 
-function renderItems() {
-  const list = $('#items');
+/** API base for the main playlist (group null) or a group's members. */
+const listPath = (group) => (group ? `/api/groups/${encodeURIComponent(group)}` : '/api');
+
+/** Item rows with play/take, reorder, skip, edit and delete. Used for the playlist and for groups. */
+function renderList(list, items, group) {
   list.replaceChildren();
-  const items = state.show.items;
+  const base = listPath(group);
   items.forEach((item, i) => {
+    const path = `${base}/items/${encodeURIComponent(item.id)}`;
     const move = (d) => act(() => {
       const ids = items.map((x) => x.id);
       [ids[i], ids[i + d]] = [ids[i + d], ids[i]];
-      return api('PUT', '/api/order', { ids });
+      return api('PUT', `${base}/order`, { ids });
     });
-    const secs = item.seconds > 0 ? `${item.seconds}s` : 'until done';
+    const secs = item.seconds > 0 ? `${item.seconds}s` : item.content.kind === 'group' ? 'per its items' : 'until done';
     list.append(h('li', { class: 'item' + (item.enabled ? '' : ' off'), 'data-id': item.id },
-      h('img', { src: `/api/items/${encodeURIComponent(item.id)}/preview?v=${thumbVersion}`, alt: '', loading: 'lazy' }),
+      h('img', { src: `${path}/preview?v=${thumbVersion}`, alt: '', loading: 'lazy' }),
       h('div', { class: 'what' },
         h('b', {}, contentLabel(item.content)),
         h('small', {}, `${KIND_NAMES[item.content.kind] || item.content.kind} · ${secs}${item.enabled ? '' : ' · skipped'}`)),
       h('div', { class: 'acts' },
-        h('button', { title: 'Play now', onclick: () => control('play', { id: item.id }) }, '▶'),
+        group
+          ? h('button', { title: 'Show now as a take', onclick: () => takeContent(item.content) }, '▶')
+          : h('button', { title: 'Play now', onclick: () => control('play', { id: item.id }) }, '▶'),
         h('button', { title: 'Move up', disabled: i === 0, onclick: () => move(-1) }, '↑'),
         h('button', { title: 'Move down', disabled: i === items.length - 1, onclick: () => move(1) }, '↓'),
         h('button', {
-          title: item.enabled ? 'Skip in the cycle' : 'Put back in the cycle',
-          onclick: () => act(() => api('PUT', `/api/items/${encodeURIComponent(item.id)}`, Object.assign({}, item, { enabled: !item.enabled }))),
+          title: item.enabled ? 'Skip it' : 'Put it back',
+          onclick: () => act(() => api('PUT', path, Object.assign({}, item, { enabled: !item.enabled }))),
         }, item.enabled ? 'On' : 'Off'),
-        h('button', { onclick: () => openEditor(item) }, 'Edit'),
+        h('button', { onclick: () => openEditor(item, group) }, 'Edit'),
         h('button', {
           title: 'Delete',
-          onclick: () => { if (confirm('Delete this item?')) act(() => api('DELETE', `/api/items/${encodeURIComponent(item.id)}`)); },
+          onclick: () => { if (confirm('Delete this item?')) act(() => api('DELETE', path)); },
         }, '✕'))));
   });
-  if (!items.length) list.append(h('li', { class: 'hint' }, 'The playlist is empty. Add an item to start the cycle.'));
+  if (!items.length) {
+    list.append(h('li', { class: 'hint' }, group ? 'Empty: add something for this group to play.' : 'The playlist is empty. Add an item to start the cycle.'));
+  }
   if (state.now) renderNow(state.now);
 }
 
-const DEFAULT_SECONDS = { text: 8, marquee: 0, countdown: 10, leaderboard: 0, svg: 10, pattern: 10 };
+function renderItems() {
+  renderList($('#items'), state.show.items, null);
+}
+
+function renderGroups() {
+  const box = $('#groups');
+  // The editor may be open inside a group card: lift it out of the rebuild, put it back after.
+  const ed = $('#editor');
+  const parked = box.contains(ed);
+  if (parked) $('#tab-playlist').append(ed);
+  box.replaceChildren();
+  state.show.groups.forEach((g) => {
+    const path = `/api/groups/${encodeURIComponent(g.id)}`;
+    const slots = state.show.items.filter((i) => i.content.kind === 'group' && i.content.group === g.id).length;
+    const settings = h('form', { class: 'row' },
+      h('label', {}, 'Name', h('input', { name: 'name', value: g.name, required: true })),
+      h('label', { class: 'chk' }, h('input', { name: 'shuffle', type: 'checkbox', checked: g.shuffle }), 'Shuffle'),
+      h('button', {}, 'Save'));
+    settings.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      act(() => api('PUT', path, { name: settings.elements.name.value, shuffle: settings.shuffle.checked }), 'Saved');
+    });
+    const list = h('ol', { class: 'items' });
+    renderList(list, g.items, g.id);
+    const card = h('div', { class: 'card group-card', 'data-group': g.id },
+      h('div', { class: 'row' },
+        h('h3', { style: 'flex:1' }, g.name),
+        h('small', {}, slots ? `in the cycle ${slots}×` : 'not in the cycle yet')),
+      settings,
+      list,
+      h('div', { class: 'row' },
+        h('button', { class: 'accent', onclick: () => openEditor(null, g.id) }, '+ Add to group'),
+        h('button', {
+          onclick: () => act(() => api('POST', '/api/items', { seconds: 0, content: { kind: 'group', group: g.id, count: 1 } }), 'Added to the cycle'),
+        }, '+ Slot in cycle'),
+        h('button', { onclick: () => { if (confirm(`Delete group ${g.name}?`)) act(() => api('DELETE', path)); } }, 'Delete group')));
+    box.append(card);
+  });
+  if (parked) {
+    const card = editingGroup && box.querySelector(`[data-group="${CSS.escape(editingGroup)}"]`);
+    if (card) card.append(ed);
+    else closeEditor();
+  }
+}
+
+const DEFAULT_SECONDS = { text: 8, marquee: 0, countdown: 10, leaderboard: 0, svg: 10, pattern: 10, group: 0 };
+/** What the editor is working on: the item (null = new) and its list (group id, null = playlist). */
 let editing = null;
+let editingGroup = null;
 
 function options(values, selected, labels) {
   return values.map((v, i) => h('option', { value: v, selected: v === selected }, labels ? labels[i] : v));
@@ -238,6 +299,13 @@ function kindFields(kind, c) {
             h('label', {}, 'Lines per page', h('input', { name: 'per_page', type: 'number', min: 1, max: 4, value: c.per_page || 1 })),
             h('label', {}, 'Seconds per page', h('input', { name: 'page_seconds', type: 'number', min: 1, step: 0.5, value: c.page_seconds || 3 })))]
         : [h('p', { class: 'hint' }, 'No boards yet: add one on the Boards tab.')];
+    case 'group': {
+      const gs = state.show.groups;
+      return gs.length
+        ? [h('label', {}, 'Group', h('select', { name: 'group' }, options(gs.map((g) => g.id), c.group, gs.map((g) => g.name)))),
+          h('label', {}, 'Items to play each time round', h('input', { name: 'count', type: 'number', min: 1, max: 10, value: c.count || 1 }))]
+        : [h('p', { class: 'hint' }, 'No groups yet: add one on the Groups tab.')];
+    }
     default:
       return [];
   }
@@ -253,6 +321,7 @@ function collectContent() {
     case 'pattern': return { kind, name: val('name') };
     case 'countdown': return { kind, event: val('event'), after_text: val('after_text') || 'COMPLETE' };
     case 'leaderboard': return { kind, board: val('board'), per_page: Number(val('per_page')) || 1, page_seconds: Number(val('page_seconds')) || 3 };
+    case 'group': return { kind, group: val('group'), count: Number(val('count')) || 1 };
     default: return { kind };
   }
 }
@@ -278,11 +347,19 @@ function setKind(kind, content) {
   updatePreview();
 }
 
-function openEditor(item) {
+function openEditor(item, group) {
   editing = item || null;
+  editingGroup = group || null;
   const f = $('#editor');
+  // Edit in place: in the playlist tab, or inside the group's card.
+  const home = editingGroup ? $(`#groups [data-group="${CSS.escape(editingGroup)}"]`) : $('#tab-playlist');
+  home.append(f);
+  // Groups can't contain groups.
+  const groupOpt = $('option[value="group"]', f);
+  groupOpt.hidden = groupOpt.disabled = !!editingGroup;
   const c = item ? item.content : { kind: 'text' };
-  $('#editor-title').textContent = item ? 'Edit item' : 'New item';
+  const g = editingGroup && state.show.groups.find((x) => x.id === editingGroup);
+  $('#editor-title').textContent = (item ? 'Edit item' : 'New item') + (g ? ` in ${g.name}` : '');
   f.kind.value = c.kind;
   f.seconds.value = item ? item.seconds : DEFAULT_SECONDS[c.kind];
   f.enabled.checked = item ? item.enabled : true;
@@ -293,9 +370,12 @@ function openEditor(item) {
 }
 
 function closeEditor() {
-  $('#editor').hidden = true;
+  const f = $('#editor');
+  f.hidden = true;
+  $('#tab-playlist').append(f);
   $('#add-item').hidden = false;
   editing = null;
+  editingGroup = null;
 }
 
 // ---------- take ----------
@@ -617,9 +697,10 @@ function wire() {
   ed.addEventListener('submit', (e) => {
     e.preventDefault();
     const body = { enabled: ed.enabled.checked, seconds: Number(ed.seconds.value) || 0, content: collectContent() };
+    const base = listPath(editingGroup);
     act(async () => {
-      if (editing) await api('PUT', `/api/items/${encodeURIComponent(editing.id)}`, Object.assign({ id: editing.id }, body));
-      else await api('POST', '/api/items', body);
+      if (editing) await api('PUT', `${base}/items/${encodeURIComponent(editing.id)}`, Object.assign({ id: editing.id }, body));
+      else await api('POST', `${base}/items`, body);
       closeEditor();
     }, 'Saved');
   });
@@ -639,6 +720,15 @@ function wire() {
       await api('POST', '/api/events', { name: ne.elements.name.value, start: fromInput(ne.start.value), end: fromInput(ne.end.value) });
       ne.reset();
     }, 'Event added');
+  });
+
+  const ng = $('#new-group');
+  ng.addEventListener('submit', (e) => {
+    e.preventDefault();
+    act(async () => {
+      await api('POST', '/api/groups', { name: ng.elements.name.value, shuffle: ng.shuffle.checked });
+      ng.reset();
+    }, 'Group added');
   });
 
   const nb = $('#new-board');

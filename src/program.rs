@@ -1,6 +1,10 @@
 //! Decides what is on: the playlist cycling through the show's items, a manual "take"
 //! (something the DJ fired that holds until released), or nothing (blackout).
+//!
+//! A `group` item in the playlist is a slot for a sub-playlist: each time the cycle
+//! reaches it, it plays the group's next item (or next few), then the cycle carries on.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,8 +29,12 @@ pub struct NowPlaying {
     pub hold: bool,
     /// Label of the manual take, if one is active.
     pub take: Option<String>,
-    /// Playlist item id (also set while a take or blackout is covering it).
+    /// Playlist item id (also set while a take or blackout is covering it). For a group
+    /// slot, the slot's id; `group` then names the group being played from.
     pub item: Option<String>,
+    pub group: Option<String>,
+    /// While playing from a group: the member's id within it.
+    pub member: Option<String>,
     pub label: String,
     pub elapsed: f32,
     pub remaining: Option<f32>,
@@ -46,7 +54,11 @@ pub struct NowPlaying {
 }
 
 struct Playing {
+    /// The main-playlist item this came from (for a group member, the group's slot).
+    slot: Option<String>,
+    /// What is actually on: a main item or a group member. None for a take.
     item: Option<Item>,
+    visit: Option<Visit>,
     label: String,
     source: Box<dyn Source>,
     started: Instant,
@@ -77,6 +89,14 @@ impl Playing {
     }
 }
 
+/// Playing from a group: which one, and how many more of its items this visit.
+#[derive(Clone)]
+struct Visit {
+    group: String,
+    name: String,
+    left: usize,
+}
+
 /// A cool-down between items: output parked and dark until `until`.
 struct Rest {
     until: Instant,
@@ -99,6 +119,16 @@ pub struct Program {
     revision: u64,
     idle_until: Option<Instant>,
     rest: Option<Rest>,
+    /// Per group: the next position (in order) or the last one played (shuffle).
+    rotation: HashMap<String, usize>,
+    rng: u64,
+}
+
+fn xorshift(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
 }
 
 impl Program {
@@ -114,6 +144,8 @@ impl Program {
             index: None,
             idle_until: None,
             rest: None,
+            rotation: HashMap::new(),
+            rng: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1,
         }
     }
 
@@ -135,7 +167,7 @@ impl Program {
             if repeat {
                 self.restart_current();
             } else {
-                self.step(1);
+                self.advance();
             }
             return true;
         }
@@ -159,7 +191,7 @@ impl Program {
             self.restart_current();
             return changed;
         }
-        self.step(1) || changed
+        self.advance() || changed
     }
 
     /// The source to draw and how long it has been on, or None for blackout/nothing.
@@ -177,7 +209,7 @@ impl Program {
     pub fn next(&mut self) -> bool {
         self.take = None;
         self.rest = None;
-        self.step(1)
+        self.advance()
     }
 
     pub fn prev(&mut self) -> bool {
@@ -193,7 +225,7 @@ impl Program {
             let pos = show.items.iter().position(|i| i.id == id).ok_or_else(|| format!("no item {id:?}"))?;
             (pos, show.items[pos].clone())
         };
-        let playing = self.start(item).map_err(|e| format!("{e:#}"))?;
+        let playing = self.start_slot(item).map_err(|e| format!("{e:#}"))?;
         self.take = None;
         self.rest = None;
         self.current = Some(playing);
@@ -204,7 +236,7 @@ impl Program {
     pub fn take(&mut self, content: Content) -> Result<(), String> {
         let label = content.label(&self.store.read());
         let source = content.build(&self.cfg, &self.store).map_err(|e| format!("{e:#}"))?;
-        self.take = Some(Playing { item: None, label, source, started: Instant::now() });
+        self.take = Some(Playing { slot: None, item: None, visit: None, label, source, started: Instant::now() });
         self.rest = None;
         Ok(())
     }
@@ -243,15 +275,19 @@ impl Program {
     pub fn now_playing(&self) -> NowPlaying {
         let resting = self.rest.as_ref().filter(|_| self.take.is_none() && !self.blackout);
         let on = if self.blackout || resting.is_some() { None } else { self.take.as_ref().or(self.current.as_ref()) };
-        let next = match resting {
-            Some(r) if r.repeat => self.current.as_ref().map(|p| p.label.clone()),
+        let more_from = self.current.as_ref().and_then(|p| p.visit.as_ref()).filter(|v| v.left > 0);
+        let next = match (resting, more_from) {
+            (Some(r), _) if r.repeat => self.current.as_ref().map(|p| p.label.clone()),
+            (_, Some(v)) => Some(format!("more from {}", v.name)),
             _ => self.peek(1).map(|(_, item)| item.content.label(&self.store.read())),
         };
         NowPlaying {
             blackout: self.blackout,
             hold: self.hold,
             take: self.take.as_ref().map(|t| t.label.clone()),
-            item: self.current.as_ref().and_then(|p| p.item.as_ref().map(|i| i.id.clone())),
+            item: self.current.as_ref().and_then(|p| p.slot.clone()),
+            group: self.current.as_ref().and_then(|p| p.visit.as_ref().map(|v| v.name.clone())),
+            member: self.current.as_ref().filter(|p| p.visit.is_some()).and_then(|p| p.item.as_ref().map(|i| i.id.clone())),
             label: match (on, resting) {
                 (Some(p), _) => p.label.clone(),
                 (None, Some(_)) => "resting (mirrors parked, laser off)".into(),
@@ -277,10 +313,63 @@ impl Program {
         }
     }
 
+    /// Builds a main item or group member as-is (the slot is the item itself).
     fn start(&self, item: Item) -> anyhow::Result<Playing> {
         let label = item.content.label(&self.store.read());
         let source = item.content.build(&self.cfg, &self.store)?;
-        Ok(Playing { item: Some(item), label, source, started: Instant::now() })
+        Ok(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: Instant::now() })
+    }
+
+    /// Starts a main-playlist item; a group slot starts a visit to its group.
+    fn start_slot(&mut self, item: Item) -> anyhow::Result<Playing> {
+        match &item.content {
+            Content::Group { group, count } => self.start_visit(item.id.clone(), group, count.max(&1) - 1),
+            _ => self.start(item),
+        }
+    }
+
+    /// Plays the group's next member under `slot`, with `left` more to come this visit.
+    fn start_visit(&mut self, slot: String, group: &str, left: usize) -> anyhow::Result<Playing> {
+        let (member, name) = self.pick(group).ok_or_else(|| anyhow::anyhow!("group {group:?} has nothing playable"))?;
+        let mut p = self.start(member)?;
+        p.label = format!("{} · {name}", p.label);
+        p.slot = Some(slot);
+        p.visit = Some(Visit { group: group.into(), name, left });
+        Ok(p)
+    }
+
+    /// The group's next member: in turn, or at random but never the same twice running.
+    fn pick(&mut self, group: &str) -> Option<(Item, String)> {
+        let show = self.store.read();
+        let g = show.group(group)?;
+        let candidates = g.playable(&show);
+        let first = *candidates.first()?;
+        let i = if g.shuffle {
+            let last = self.rotation.get(group).copied();
+            let pool: Vec<usize> = candidates.iter().copied().filter(|&i| candidates.len() == 1 || Some(i) != last).collect();
+            let i = pool[(xorshift(&mut self.rng) % pool.len() as u64) as usize];
+            self.rotation.insert(group.into(), i);
+            i
+        } else {
+            let from = self.rotation.get(group).copied().unwrap_or(0);
+            let i = candidates.iter().copied().find(|&i| i >= from).unwrap_or(first);
+            self.rotation.insert(group.into(), i + 1);
+            i
+        };
+        Some((g.items[i].clone(), g.name.clone()))
+    }
+
+    /// The item has had its time: the next member of the group being visited, or else
+    /// the next playlist item.
+    fn advance(&mut self) -> bool {
+        let visit = self.current.as_ref().and_then(|p| Some((p.slot.clone()?, p.visit.clone()?)));
+        if let Some((slot, v)) = visit.filter(|(_, v)| v.left > 0) {
+            if let Ok(p) = self.start_visit(slot, &v.group, v.left - 1) {
+                self.current = Some(p);
+                return true;
+            }
+        }
+        self.step(1)
     }
 
     /// The next playable item `dir` steps from the current position, cycling.
@@ -303,13 +392,14 @@ impl Program {
         for _ in 0..tries {
             let Some((pos, item)) = self.peek(dir) else { break };
             self.index = Some(pos);
-            match self.start(item) {
+            let id = item.id.clone();
+            match self.start_slot(item) {
                 Ok(p) => {
                     self.current = Some(p);
                     self.idle_until = None;
                     return true;
                 }
-                Err(e) => eprintln!("skipping item {:?}: {e:#}", self.store.read().items[pos].id),
+                Err(e) => eprintln!("skipping item {id:?}: {e:#}"),
             }
         }
         let had = self.current.take().is_some();
@@ -317,36 +407,53 @@ impl Program {
         had
     }
 
-    /// Rebuilds or replaces the current item if the show changed under it.
+    /// Rebuilds or replaces what's playing if the show changed under it.
     fn follow_edits(&mut self) -> bool {
-        let Some(cur) = self.current.as_ref().and_then(|p| p.item.clone()) else {
+        let Some(cur) = &self.current else {
             self.idle_until = None;
             return false;
         };
-        let found = {
+        let (Some(slot), Some(item)) = (cur.slot.clone(), cur.item.clone()) else { return false };
+        let (visit, started) = (cur.visit.clone(), cur.started);
+        // The slot must still be in the playlist and enabled; a group member must still be
+        // in its group and enabled.
+        let (pos, slot_ok, latest) = {
             let show = self.store.read();
-            show.items.iter().position(|i| i.id == cur.id).map(|pos| (pos, show.items[pos].clone()))
+            let pos = show.items.iter().position(|i| i.id == slot);
+            let slot_ok = pos.is_some_and(|p| show.items[p].enabled);
+            let latest = match &visit {
+                _ if !slot_ok => None,
+                None => pos.map(|p| show.items[p].clone()),
+                Some(v) => show.group(&v.group).and_then(|g| g.items.iter().find(|i| i.id == item.id)).filter(|i| i.enabled).cloned(),
+            };
+            (pos, slot_ok, latest)
         };
-        match found {
-            Some((pos, item)) if item.enabled => {
-                self.index = Some(pos);
-                if item == cur {
-                    return false;
-                }
-                match self.start(item) {
-                    Ok(mut p) => {
-                        p.started = self.current.as_ref().map_or(p.started, |c| c.started);
-                        self.current = Some(p);
-                        true
-                    }
-                    Err(_) => self.step(1),
-                }
+        if let Some(p) = pos {
+            self.index = Some(p);
+        }
+        if !slot_ok {
+            return self.step(1);
+        }
+        let Some(latest) = latest else { return self.advance() };
+        if latest == item {
+            return false;
+        }
+        let rebuilt = match visit {
+            None => self.start_slot(latest),
+            Some(v) => self.start(latest).map(|mut p| {
+                p.label = format!("{} · {}", p.label, v.name);
+                p.slot = Some(slot);
+                p.visit = Some(v);
+                p
+            }),
+        };
+        match rebuilt {
+            Ok(mut p) => {
+                p.started = started;
+                self.current = Some(p);
+                true
             }
-            Some((pos, _)) => {
-                self.index = Some(pos);
-                self.step(1)
-            }
-            None => self.step(1),
+            Err(_) => self.advance(),
         }
     }
 }
@@ -362,6 +469,25 @@ mod tests {
         let store = ShowStore::open(&dir).unwrap();
         store.update(|s| { *s = Show { items, ..Default::default() }; Ok(()) }).unwrap();
         (Program::new(store.clone(), Config::default()), store, dir)
+    }
+
+    fn with_groups(items: Vec<Item>, groups: Vec<crate::show::Group>) -> (Program, Arc<ShowStore>, std::path::PathBuf) {
+        let (p, store, dir) = program(items);
+        store.update(|s| { s.groups = groups; Ok(()) }).unwrap();
+        (p, store, dir)
+    }
+
+    fn group(id: &str, shuffle: bool, members: &[&str]) -> crate::show::Group {
+        crate::show::Group { id: id.into(), name: id.to_uppercase(), shuffle, items: members.iter().map(|m| text(m, 5.0)).collect() }
+    }
+
+    fn slot(id: &str, group: &str, count: usize) -> Item {
+        Item { id: id.into(), enabled: true, seconds: 0.0, content: Content::Group { group: group.into(), count } }
+    }
+
+    /// What's on, by its text: "A", or "X · FUN" for a group member.
+    fn label(p: &Program) -> String {
+        p.now_playing().label
     }
 
     fn text(id: &str, seconds: f32) -> Item {
@@ -463,6 +589,82 @@ mod tests {
         p.next();
         assert_eq!(on(&p).as_deref(), Some("b"));
         assert!(p.active().is_some(), "next skips the rest");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn group_slot_plays_the_next_member_each_time_round() {
+        let (mut p, _s, dir) = with_groups(vec![text("a", 5.0), slot("g", "fun", 1), text("b", 5.0)], vec![group("fun", false, &["x", "y"])]);
+        p.update();
+        let mut seen = vec![label(&p)];
+        for _ in 0..8 {
+            p.next();
+            seen.push(label(&p));
+        }
+        assert_eq!(seen, ["A", "X · FUN", "B", "A", "Y · FUN", "B", "A", "X · FUN", "B"]);
+        p.prev();
+        assert_eq!(on(&p).as_deref(), Some("g"), "slot id reported while a member plays");
+        assert_eq!(p.now_playing().group.as_deref(), Some("FUN"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn group_slot_count_plays_several_members_per_visit() {
+        let (mut p, _s, dir) = with_groups(vec![text("a", 5.0), slot("g", "fun", 2)], vec![group("fun", false, &["x", "y", "z"])]);
+        p.update();
+        let mut seen = vec![label(&p)];
+        for _ in 0..6 {
+            if p.now_playing().group.is_some() && seen.len() == 2 {
+                assert_eq!(p.now_playing().next.as_deref(), Some("more from FUN"));
+            }
+            p.next();
+            seen.push(label(&p));
+        }
+        assert_eq!(seen, ["A", "X · FUN", "Y · FUN", "A", "Z · FUN", "X · FUN", "A"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shuffled_group_never_repeats_back_to_back_and_uses_everything() {
+        let (mut p, _s, dir) = with_groups(vec![slot("g", "fun", 1)], vec![group("fun", true, &["x", "y", "z"])]);
+        p.update();
+        let mut seen = vec![label(&p)];
+        for _ in 0..40 {
+            p.next();
+            seen.push(label(&p));
+        }
+        assert!(seen.windows(2).all(|w| w[0] != w[1]), "{seen:?}");
+        for m in ["X", "Y", "Z"] {
+            assert!(seen.iter().any(|l| l.starts_with(m)), "{m} never played");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn empty_or_all_disabled_groups_are_skipped() {
+        let mut off = group("off", false, &["x"]);
+        off.items[0].enabled = false;
+        let (mut p, _s, dir) = with_groups(
+            vec![text("a", 5.0), slot("g1", "empty", 1), slot("g2", "off", 1), slot("g3", "missing", 1)],
+            vec![group("empty", false, &[]), off],
+        );
+        p.update();
+        p.next();
+        assert_eq!(label(&p), "A");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn follows_edits_to_a_playing_group_member() {
+        let (mut p, store, dir) = with_groups(vec![slot("g", "fun", 1), text("b", 5.0)], vec![group("fun", false, &["x", "y"])]);
+        p.update();
+        assert_eq!(label(&p), "X · FUN");
+        store.update(|s| { s.groups[0].items[0].content = Content::Text { text: "NEW".into() }; Ok(()) }).unwrap();
+        assert!(p.update());
+        assert_eq!(label(&p), "NEW · FUN");
+        store.update(|s| { s.groups[0].items.remove(0); Ok(()) }).unwrap();
+        assert!(p.update());
+        assert_eq!(label(&p), "B", "member deleted: the cycle moves on");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

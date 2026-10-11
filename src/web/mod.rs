@@ -27,7 +27,7 @@ use crate::optimizer;
 use crate::preview;
 use crate::program::NowPlaying;
 use crate::scope::Scope;
-use crate::show::{slug, unique_id, Board, Entry, Event, Item, Show, ShowStore};
+use crate::show::{slug, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore};
 use crate::source::{Content, SvgSource, TestPattern};
 
 #[derive(Clone)]
@@ -69,6 +69,12 @@ fn router(app: App, password: String) -> Router {
         .route("/api/items/{id}", put(update_item).delete(delete_item))
         .route("/api/items/{id}/preview", get(preview_item))
         .route("/api/order", put(reorder))
+        .route("/api/groups", post(create_group))
+        .route("/api/groups/{group}", put(update_group).delete(delete_group))
+        .route("/api/groups/{group}/items", post(create_member))
+        .route("/api/groups/{group}/items/{id}", put(update_member).delete(delete_member))
+        .route("/api/groups/{group}/items/{id}/preview", get(preview_member))
+        .route("/api/groups/{group}/order", put(reorder_members))
         .route("/api/events", post(create_event))
         .route("/api/events/{id}", put(update_event).delete(delete_event))
         .route("/api/boards", post(create_board))
@@ -196,6 +202,16 @@ async fn take(State(app): State<App>, Json(content): Json<Content>) -> ApiResult
 }
 
 fn svg_response(app: &App, content: &Content) -> ApiResult<Response> {
+    // A group slot previews as the first thing it would play.
+    let content = match content {
+        Content::Group { group, .. } => {
+            let show = app.store.read();
+            let g = show.group(group).ok_or_else(|| anyhow!("no group {group:?}"))?;
+            let first = *g.playable(&show).first().ok_or_else(|| anyhow!("group {} has nothing playable yet", g.name))?;
+            g.items[first].content.clone()
+        }
+        c => c.clone(),
+    };
     let (content, t) = content.for_preview(&app.cfg.text);
     let drawing = content.build(&app.cfg, &app.store)?.drawing(t);
     let frame = optimizer::optimize(&drawing, &app.cfg.optimizer);
@@ -211,10 +227,6 @@ async fn preview_content(State(app): State<App>, Json(content): Json<Content>) -
     svg_response(&app, &content)
 }
 
-async fn preview_item(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Response> {
-    let content = app.store.read().item(&id).map(|i| i.content.clone()).ok_or_else(|| anyhow!("no item {id:?}"))?;
-    svg_response(&app, &content)
-}
 
 #[derive(Deserialize)]
 struct NewItem {
@@ -229,50 +241,70 @@ fn yes() -> bool {
     true
 }
 
-fn check_content(app: &App, content: &Content, show: &Show) -> anyhow::Result<()> {
+/// `in_group`: content for a group member, which can't itself be a group.
+fn check_content(app: &App, content: &Content, show: &Show, in_group: bool) -> anyhow::Result<()> {
+    match content {
+        // An empty group is fine to slot in; it's skipped until it has something to play.
+        Content::Group { group, .. } => {
+            if in_group {
+                bail!("a group can't contain a group");
+            }
+            if show.group(group).is_none() {
+                bail!("no group {group:?}");
+            }
+            return Ok(());
+        }
+        Content::Svg { file } if !app.store.media_path(file)?.exists() => bail!("no media file {file:?}; upload it first"),
+        Content::Pattern { name } => {
+            TestPattern::parse(name)?;
+        }
+        _ => {}
+    }
     if !content.playable(show) {
         bail!("{} refers to something that doesn't exist", content.label(show));
-    }
-    if let Content::Svg { file } = content {
-        if !app.store.media_path(file)?.exists() {
-            bail!("no media file {file:?}; upload it first");
-        }
-    }
-    if let Content::Pattern { name } = content {
-        TestPattern::parse(name)?;
     }
     Ok(())
 }
 
-async fn create_item(State(app): State<App>, Json(new): Json<NewItem>) -> ApiResult<Json<Item>> {
+/// The main playlist (`group` None) or a group's members.
+fn list_mut<'a>(show: &'a mut Show, group: Option<&str>) -> anyhow::Result<&'a mut Vec<Item>> {
+    match group {
+        None => Ok(&mut show.items),
+        Some(g) => Ok(&mut show.groups.iter_mut().find(|x| x.id == g).ok_or_else(|| anyhow!("no group {g:?}"))?.items),
+    }
+}
+
+fn add_item(app: &App, group: Option<&str>, new: NewItem) -> ApiResult<Json<Item>> {
     let item = app.store.update(|show| {
-        check_content(&app, &new.content, show)?;
+        check_content(app, &new.content, show, group.is_some())?;
         let base: String = new.content.label(show).chars().take(24).collect();
-        let id = unique_id(&base, show.items.iter().map(|i| i.id.as_str()));
+        let list = list_mut(show, group)?;
+        let id = unique_id(&base, list.iter().map(|i| i.id.as_str()));
         let item = Item { id, enabled: new.enabled, seconds: new.seconds.max(0.0), content: new.content };
-        show.items.push(item.clone());
+        list.push(item.clone());
         Ok(item)
     })?;
     Ok(Json(item))
 }
 
-async fn update_item(State(app): State<App>, Path(id): Path<String>, Json(mut item): Json<Item>) -> ApiResult<StatusCode> {
+fn replace_item(app: &App, group: Option<&str>, id: String, mut item: Item) -> ApiResult<StatusCode> {
     item.id = id.clone();
     item.seconds = item.seconds.max(0.0);
     app.store.update(|show| {
-        check_content(&app, &item.content, show)?;
-        let slot = show.items.iter_mut().find(|i| i.id == id).ok_or_else(|| anyhow!("no item {id:?}"))?;
+        check_content(app, &item.content, show, group.is_some())?;
+        let slot = list_mut(show, group)?.iter_mut().find(|i| i.id == id).ok_or_else(|| anyhow!("no item {id:?}"))?;
         *slot = item;
         Ok(())
     })?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn delete_item(State(app): State<App>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+fn remove_item(app: &App, group: Option<&str>, id: &str) -> ApiResult<StatusCode> {
     app.store.update(|show| {
-        let before = show.items.len();
-        show.items.retain(|i| i.id != id);
-        if show.items.len() == before {
+        let list = list_mut(show, group)?;
+        let before = list.len();
+        list.retain(|i| i.id != id);
+        if list.len() == before {
             bail!("no item {id:?}");
         }
         Ok(())
@@ -285,17 +317,114 @@ struct Order {
     ids: Vec<String>,
 }
 
-async fn reorder(State(app): State<App>, Json(order): Json<Order>) -> ApiResult<StatusCode> {
+fn order_items(app: &App, group: Option<&str>, order: Order) -> ApiResult<StatusCode> {
     app.store.update(|show| {
-        let mut sorted = Vec::with_capacity(show.items.len());
+        let list = list_mut(show, group)?;
+        let mut sorted = Vec::with_capacity(list.len());
         for id in &order.ids {
-            let pos = show.items.iter().position(|i| &i.id == id).ok_or_else(|| anyhow!("no item {id:?}"))?;
-            sorted.push(show.items.remove(pos));
+            let pos = list.iter().position(|i| &i.id == id).ok_or_else(|| anyhow!("no item {id:?}"))?;
+            sorted.push(list.remove(pos));
         }
-        if !show.items.is_empty() {
+        if !list.is_empty() {
             bail!("order must list every item");
         }
-        show.items = sorted;
+        *list = sorted;
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn item_preview(app: &App, group: Option<&str>, id: &str) -> ApiResult<Response> {
+    let content = {
+        let show = app.store.read();
+        let list = match group {
+            None => &show.items,
+            Some(g) => &show.group(g).ok_or_else(|| anyhow!("no group {g:?}"))?.items,
+        };
+        list.iter().find(|i| i.id == id).map(|i| i.content.clone()).ok_or_else(|| anyhow!("no item {id:?}"))?
+    };
+    svg_response(app, &content)
+}
+
+async fn create_item(State(app): State<App>, Json(new): Json<NewItem>) -> ApiResult<Json<Item>> {
+    add_item(&app, None, new)
+}
+
+async fn update_item(State(app): State<App>, Path(id): Path<String>, Json(item): Json<Item>) -> ApiResult<StatusCode> {
+    replace_item(&app, None, id, item)
+}
+
+async fn delete_item(State(app): State<App>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    remove_item(&app, None, &id)
+}
+
+async fn reorder(State(app): State<App>, Json(order): Json<Order>) -> ApiResult<StatusCode> {
+    order_items(&app, None, order)
+}
+
+async fn preview_item(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Response> {
+    item_preview(&app, None, &id)
+}
+
+async fn create_member(State(app): State<App>, Path(group): Path<String>, Json(new): Json<NewItem>) -> ApiResult<Json<Item>> {
+    add_item(&app, Some(&group), new)
+}
+
+async fn update_member(State(app): State<App>, Path((group, id)): Path<(String, String)>, Json(item): Json<Item>) -> ApiResult<StatusCode> {
+    replace_item(&app, Some(&group), id, item)
+}
+
+async fn delete_member(State(app): State<App>, Path((group, id)): Path<(String, String)>) -> ApiResult<StatusCode> {
+    remove_item(&app, Some(&group), &id)
+}
+
+async fn reorder_members(State(app): State<App>, Path(group): Path<String>, Json(order): Json<Order>) -> ApiResult<StatusCode> {
+    order_items(&app, Some(&group), order)
+}
+
+async fn preview_member(State(app): State<App>, Path((group, id)): Path<(String, String)>) -> ApiResult<Response> {
+    item_preview(&app, Some(&group), &id)
+}
+
+#[derive(Deserialize)]
+struct GroupFields {
+    name: String,
+    #[serde(default)]
+    shuffle: bool,
+}
+
+async fn create_group(State(app): State<App>, Json(f): Json<GroupFields>) -> ApiResult<Json<Group>> {
+    if f.name.trim().is_empty() {
+        return Err(anyhow!("group needs a name").into());
+    }
+    let group = app.store.update(|show| {
+        let id = unique_id(&f.name, show.groups.iter().map(|g| g.id.as_str()));
+        let g = Group { id, name: f.name.trim().to_uppercase(), shuffle: f.shuffle, items: vec![] };
+        show.groups.push(g.clone());
+        Ok(g)
+    })?;
+    Ok(Json(group))
+}
+
+/// Renames a group or changes its order; its members are edited separately.
+async fn update_group(State(app): State<App>, Path(id): Path<String>, Json(f): Json<GroupFields>) -> ApiResult<StatusCode> {
+    app.store.update(|show| {
+        let g = show.groups.iter_mut().find(|g| g.id == id).ok_or_else(|| anyhow!("no group {id:?}"))?;
+        g.name = f.name.trim().to_uppercase();
+        g.shuffle = f.shuffle;
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_group(State(app): State<App>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    app.store.update(|show| {
+        users(show, |c| matches!(c, Content::Group { group, .. } if *group == id))?;
+        let before = show.groups.len();
+        show.groups.retain(|g| g.id != id);
+        if show.groups.len() == before {
+            bail!("no group {id:?}");
+        }
         Ok(())
     })?;
     Ok(StatusCode::NO_CONTENT)
@@ -339,11 +468,14 @@ async fn update_event(State(app): State<App>, Path(id): Path<String>, Json(f): J
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Refuses to delete events/boards the playlist still uses.
+/// Refuses to delete events/boards/media/groups the playlist or a group still uses.
 fn users(show: &Show, uses: impl Fn(&Content) -> bool) -> anyhow::Result<()> {
-    let ids: Vec<&str> = show.items.iter().filter(|i| uses(&i.content)).map(|i| i.id.as_str()).collect();
-    if !ids.is_empty() {
-        bail!("still used by playlist items: {}", ids.join(", "));
+    let mut found: Vec<String> = show.items.iter().filter(|i| uses(&i.content)).map(|i| i.id.clone()).collect();
+    for g in &show.groups {
+        found.extend(g.items.iter().filter(|i| uses(&i.content)).map(|i| format!("{} (in group {})", i.id, g.name)));
+    }
+    if !found.is_empty() {
+        bail!("still used by: {}", found.join(", "));
     }
     Ok(())
 }

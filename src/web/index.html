@@ -47,6 +47,7 @@
   <section class="panel">
     <nav class="tabs" role="tablist">
       <button role="tab" data-tab="playlist" class="active">Playlist</button>
+      <button role="tab" data-tab="groups">Groups</button>
       <button role="tab" data-tab="take">Take</button>
       <button role="tab" data-tab="events">Events</button>
       <button role="tab" data-tab="boards">Boards</button>
@@ -69,6 +70,7 @@
                 <option value="leaderboard">Leaderboard</option>
                 <option value="svg">SVG drawing</option>
                 <option value="pattern">Test pattern</option>
+                <option value="group">Group (sub-playlist)</option>
               </select>
             </label>
             <div id="kind-fields"></div>
@@ -86,6 +88,18 @@
           <button type="button" id="editor-take">Take now</button>
           <button type="button" id="editor-cancel">Cancel</button>
         </div>
+      </form>
+    </div>
+
+    <div class="tab" id="tab-groups" hidden>
+      <p class="hint">A group is a sub-playlist that fills one slot in the cycle: each time round it plays
+        its next item (or a few), so extras show up less often than the main items.</p>
+      <div id="groups"></div>
+      <form class="card" id="new-group">
+        <h3>New group</h3>
+        <label>Name <input name="name" placeholder="SILLY ADS" required></label>
+        <label class="chk"><input name="shuffle" type="checkbox" checked> Shuffle (random order, no back-to-back repeats)</label>
+        <button class="accent">Add group</button>
       </form>
     </div>
 

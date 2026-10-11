@@ -23,8 +23,14 @@ cargo build --no-default-features                 # without ALSA/GPIO
 - **Boards**: leaderboards/team scores. A **leaderboard** item shows the title, then the
   ranking a page at a time (1 entry per page by default; 2 lines of small text flicker).
 
+- **Groups**: sub-playlists. A `group` item is a slot in the main cycle: each time
+  round it plays the group's next item (or `count` of them), in order or shuffled
+  (never the same twice running), then the cycle carries on. Put extras (silly ads,
+  drawings) in a group so they add variety without showing as often as status info.
+  Groups can't contain groups. The starter show's VARIETY group works this way.
+
 Content kinds: `text` (`|` or newline = new line), `marquee`, `countdown`, `leaderboard`,
-`svg` (from `show/media`), `pattern` (`ilda` is the scanner-tuning frame).
+`svg` (from `show/media`), `pattern` (`ilda` is the scanner-tuning frame), `group`.
 
 ## Web UI (DJ console)
 
@@ -36,7 +42,7 @@ Content kinds: `text` (`|` or newline = new line), `marquee`, `countdown`, `lead
   time, e.g. 25 % = 3 s after a 9 s slide. For a galvo driver or laser that runs hot. A
   held item repeats with rests too; DJ actions (next, prev, play, take) cut a rest short.
 - **Playlist**: add/edit/reorder/skip items with a live preview and its refresh rate;
-  ▶ jumps to an item. **Take**: fire quick text, a pattern, drawing, clock or board now
+  ▶ jumps to an item. **Groups**: build sub-playlists the same way, then "+ Slot in cycle". **Take**: fire quick text, a pattern, drawing, clock or board now
   (it holds until released). **Events**, **Boards** (+1/−1 buttons for scoring),
   **Media** (upload SVGs), **Setup** (ILDA pattern, live calibration).
 
@@ -54,6 +60,8 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 | `POST /api/take` | content, e.g. `{"kind": "text", "text": "QRV"}` |
 | `POST /api/control` | `{"action": "next"}`, `prev`, `release`, `{"action": "play", "id": ...}`, `{"action": "hold", "on": true}`, `{"action": "blackout", "on": true}`, `{"action": "rest", "percent": 25}` |
 | `POST /api/items`, `PUT`/`DELETE /api/items/{id}`, `PUT /api/order` | playlist |
+| `POST /api/groups` `{"name", "shuffle"}`, `PUT`/`DELETE /api/groups/{id}` | groups |
+| `POST /api/groups/{id}/items`, `PUT`/`DELETE /api/groups/{id}/items/{item}`, `PUT /api/groups/{id}/order` | a group's items |
 | `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` as `2026-10-17T09:00:00`) |
 | `POST /api/preview` | content → SVG of the optimized frame (`X-Refresh-Hz` header) |
 | `GET /ws` | binary scope points (5 bytes: x, y as i16 LE, drive u8) + JSON status |
