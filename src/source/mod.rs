@@ -11,7 +11,7 @@ mod test_pattern;
 mod text;
 
 pub use fx::{Effects, FxSource};
-pub use live::{BoardStyle, BoardView, Countdown, Leaderboard};
+pub use live::{BoardStyle, BoardView, Countdown, Leaderboard, Order};
 pub use svg::{SvgConfig, SvgSource};
 pub use test_pattern::TestPattern;
 pub use text::{Text, TextConfig};
@@ -101,12 +101,27 @@ pub enum Content {
         per_page: usize,
         #[serde(default = "default_page_seconds")]
         page_seconds: f32,
-        /// Entries per visit; the next visit continues where this one stopped (0 = all).
+        /// Entries per visit; the next visit continues where this one stopped (0 = 5).
         #[serde(default)]
         per_visit: usize,
         #[serde(default)]
         style: BoardStyle,
         /// Ticker scroll speed, default `[text] ticker_speed`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed: Option<f32>,
+        /// Best first, or by team name (each with its place).
+        #[serde(default)]
+        order: Order,
+    },
+    /// The top few places of a board, the same ones every visit.
+    Leaders {
+        board: String,
+        #[serde(default = "default_top")]
+        top: usize,
+        #[serde(default = "default_page_seconds")]
+        page_seconds: f32,
+        #[serde(default)]
+        style: BoardStyle,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed: Option<f32>,
     },
@@ -167,6 +182,10 @@ fn default_per_page() -> usize {
     1
 }
 
+fn default_top() -> usize {
+    live::DEFAULT_TOP
+}
+
 fn default_page_seconds() -> f32 {
     3.0
 }
@@ -182,7 +201,20 @@ impl Content {
 
     /// A leaderboard showing `per_visit` places a visit, everything else default.
     pub fn board(board: impl Into<String>, per_visit: usize) -> Self {
-        Self::Leaderboard { board: board.into(), per_page: 1, page_seconds: 3.0, per_visit, style: BoardStyle::Auto, speed: None }
+        Self::Leaderboard { board: board.into(), per_page: 1, page_seconds: 3.0, per_visit, style: BoardStyle::Auto, speed: None, order: Order::Rank }
+    }
+
+    /// The board's top `top` places, everything else default.
+    pub fn leaders(board: impl Into<String>, top: usize) -> Self {
+        Self::Leaders { board: board.into(), top, page_seconds: 3.0, style: BoardStyle::Auto, speed: None }
+    }
+
+    /// The board a leaderboard or leaders item shows.
+    pub fn board_id(&self) -> Option<&str> {
+        match self {
+            Self::Leaderboard { board, .. } | Self::Leaders { board, .. } => Some(board),
+            _ => None,
+        }
     }
 
     /// The text settings this content draws with: `[text]` with its own overrides.
@@ -194,7 +226,7 @@ impl Content {
                 c.height = height.unwrap_or(c.height);
                 c.speed = speed.unwrap_or(c.speed);
             }
-            Self::Leaderboard { speed, .. } => c.ticker_speed = speed.unwrap_or(c.ticker_speed),
+            Self::Leaderboard { speed, .. } | Self::Leaders { speed, .. } => c.ticker_speed = speed.unwrap_or(c.ticker_speed),
             _ => {}
         }
         c
@@ -222,11 +254,18 @@ impl Content {
                 }
                 Box::new(Countdown::new(store.clone(), event, after_text, &cfg.text))
             }
-            Self::Leaderboard { board, per_page, page_seconds, per_visit, style, .. } => {
+            Self::Leaderboard { board, per_page, page_seconds, per_visit, style, order, .. } => {
                 if store.read().board(board).is_none() {
                     bail!("no board {board:?}");
                 }
-                let view = BoardView { per_page: *per_page, page_seconds: *page_seconds, per_visit: *per_visit, style: *style };
+                let view = BoardView { per_page: *per_page, page_seconds: *page_seconds, per_visit: *per_visit, style: *style, order: *order, top: 0 };
+                Box::new(Leaderboard::new(store.clone(), board, view, &self.text_config(&cfg.text)))
+            }
+            Self::Leaders { board, top, page_seconds, style, .. } => {
+                if store.read().board(board).is_none() {
+                    bail!("no board {board:?}");
+                }
+                let view = BoardView { per_page: 1, page_seconds: *page_seconds, per_visit: 0, style: *style, order: Order::Rank, top: (*top).max(1) };
                 Box::new(Leaderboard::new(store.clone(), board, view, &self.text_config(&cfg.text)))
             }
             Self::Group { group, .. } => bail!("group {group:?} plays from the playlist; take one of its items instead"),
@@ -246,8 +285,12 @@ impl Content {
             Self::Countdown { event, .. } => {
                 format!("countdown: {}", show.event(event).map_or(event.as_str(), |e| e.name.as_str()))
             }
-            Self::Leaderboard { board, .. } => {
-                format!("board: {}", show.board(board).map_or(board.as_str(), |b| b.title.as_str()))
+            Self::Leaderboard { board, order, .. } => {
+                let by = if *order == Order::Alpha { "A-Z" } else { "by rank" };
+                format!("participants ({by}): {}", show.board(board).map_or(board.as_str(), |b| b.title.as_str()))
+            }
+            Self::Leaders { board, top, .. } => {
+                format!("top {top}: {}", show.board(board).map_or(board.as_str(), |b| b.title.as_str()))
             }
             Self::Group { group, count } => {
                 let name = show.group(group).map_or(group.as_str(), |g| g.name.as_str());
@@ -260,7 +303,7 @@ impl Content {
     pub fn playable(&self, show: &Show) -> bool {
         match self {
             Self::Countdown { event, .. } => show.event(event).is_some(),
-            Self::Leaderboard { board, .. } => show.board(board).is_some(),
+            Self::Leaderboard { board, .. } | Self::Leaders { board, .. } => show.board(board).is_some(),
             Self::Group { group, .. } => show.group(group).is_some_and(|g| !g.playable(show).is_empty()),
             _ => true,
         }
@@ -273,7 +316,9 @@ impl Content {
                 let t = self.text_config(text);
                 (self.clone(), Duration::from_secs_f32(2.0 * t.window / t.speed.max(0.01)))
             }
-            Self::Leaderboard { page_seconds, .. } => (self.clone(), Duration::from_secs_f32(page_seconds * 1.01)),
+            Self::Leaderboard { page_seconds, .. } | Self::Leaders { page_seconds, .. } => {
+                (self.clone(), Duration::from_secs_f32(page_seconds * 1.01))
+            }
             // Mostly drawn: shows what it is and that it's a trace.
             Self::Trace { seconds, .. } => (self.clone(), Duration::from_secs_f32(seconds * 0.7)),
             Self::Animation { .. } => (self.clone(), Duration::from_secs_f32(2.3)),
@@ -289,7 +334,9 @@ mod tests {
     #[test]
     fn content_json_is_tagged_and_defaults_fill_in() {
         let c: Content = serde_json::from_str(r#"{"kind":"leaderboard","board":"b"}"#).unwrap();
-        assert_eq!(c, Content::Leaderboard { board: "b".into(), per_page: 1, page_seconds: 3.0, per_visit: 0, style: BoardStyle::Auto, speed: None });
+        assert_eq!(c, Content::Leaderboard { board: "b".into(), per_page: 1, page_seconds: 3.0, per_visit: 0, style: BoardStyle::Auto, speed: None, order: Order::Rank });
+        let c: Content = serde_json::from_str(r#"{"kind":"leaders","board":"b"}"#).unwrap();
+        assert_eq!(c, Content::leaders("b", 3));
         let c: Content = serde_json::from_str(r#"{"kind":"countdown","event":"e"}"#).unwrap();
         assert_eq!(c, Content::Countdown { event: "e".into(), after_text: "COMPLETE".into() });
         assert_eq!(serde_json::to_string(&Content::text("HI")).unwrap(), r#"{"kind":"text","text":"HI"}"#, "unset looks are left out");

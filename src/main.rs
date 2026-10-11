@@ -108,7 +108,7 @@ fn main() -> Result<()> {
 fn content_spec(words: &[String]) -> Result<Content> {
     match Command::parse(&words.join(" "))? {
         Command::Take(content) => Ok(content),
-        _ => anyhow::bail!("expected content: pattern <name> | svg <file> | text <words> | marquee <words> | countdown <event> | board <id>"),
+        _ => anyhow::bail!("expected content: pattern <name> | svg <file> | text <words> | marquee <words> | countdown <event> | board <id> | leaders <id>"),
     }
 }
 

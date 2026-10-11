@@ -379,7 +379,15 @@ fn clean_content(content: &mut Content) -> anyhow::Result<()> {
             *speed = speed.map(clamp_speed);
             *y = y.map(clamp_y);
         }
-        Content::Leaderboard { speed, .. } => *speed = speed.map(clamp_speed),
+        Content::Leaderboard { speed, per_visit, per_page, .. } => {
+            *speed = speed.map(clamp_speed);
+            *per_visit = (*per_visit).min(50);
+            *per_page = (*per_page).clamp(1, 4);
+        }
+        Content::Leaders { speed, top, .. } => {
+            *speed = speed.map(clamp_speed);
+            *top = (*top).clamp(1, 10);
+        }
         Content::Pings { booth: Some(b), .. } => {
             let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
             (b.x, b.y) = (unit(b.x), unit(b.y));
@@ -704,7 +712,7 @@ async fn update_board(State(app): State<App>, Path(id): Path<String>, Json(mut b
 
 async fn delete_board(State(app): State<App>, Path(id): Path<String>) -> ApiResult<StatusCode> {
     app.store.update(|show| {
-        users(show, |c| matches!(c, Content::Leaderboard { board, .. } if *board == id))?;
+        users(show, |c| c.board_id() == Some(id.as_str()))?;
         let before = show.boards.len();
         show.boards.retain(|b| b.id != id);
         if show.boards.len() == before {

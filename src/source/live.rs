@@ -97,13 +97,31 @@ pub enum BoardStyle {
     Ticker,
 }
 
+/// The order everyone is listed in on a participants board.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Order {
+    /// Best first.
+    #[default]
+    Rank,
+    /// By team name, each with its place, so teams can find themselves.
+    Alpha,
+}
+
+/// Places per visit when none is set: a visit should be a short look, not the whole board.
+pub const DEFAULT_PER_VISIT: usize = 5;
+pub const DEFAULT_TOP: usize = 3;
+
 #[derive(Clone, Copy, Debug)]
 pub struct BoardView {
     pub per_page: usize,
     pub page_seconds: f32,
-    /// Entries per visit, continuing from the last visit next time (0 = all every time).
+    /// Entries per visit, continuing from the last visit next time (0 = DEFAULT_PER_VISIT).
     pub per_visit: usize,
     pub style: BoardStyle,
+    pub order: Order,
+    /// Only the first `top` places, every visit (a leaders board); 0 = everyone, in visits.
+    pub top: usize,
 }
 
 /// A title page, then this visit's entries: as pages, or scrolling by as a ticker.
@@ -120,7 +138,7 @@ pub struct Leaderboard {
     ticker: Option<Option<Ticker>>,
 }
 
-/// One place on a board: "40." / "TEAM TRASH(L)PANDA" / "9959" (+ the board's unit).
+/// One place on a board: "40" / "TEAM TRASH(L)PANDA" / "9959" (+ the board's unit).
 struct Place {
     rank: usize,
     name: String,
@@ -171,23 +189,28 @@ impl Ticker {
         let tcfg = TextConfig { height: cfg.height * 0.75, speed: cfg.ticker_speed, ..cfg.clone() };
         let scale = tcfg.height / CAP_HEIGHT;
         let font = StrokeFont::roman_simplex();
-        let labels: Vec<(Vec<Polyline>, f32)> = places.iter().map(|p| font.layout(&format!("{}.", p.rank))).collect();
-        // A column as wide as the widest number this visit, so "1." and "40." line up.
-        let gap = tcfg.height * 0.5;
-        let column = labels.iter().map(|(_, w)| w * scale).fold(0.0, f32::max) + gap;
+        let labels: Vec<(Vec<Polyline>, f32)> = places.iter().map(|p| font.layout(&p.rank.to_string())).collect();
+        // A column as wide as the widest number this visit, numbers flush left in it.
+        let gap = tcfg.height * 0.4;
+        let inked = |strokes: &[Polyline]| {
+            let xs = strokes.iter().flat_map(|s| &s.points).map(|q| q.x);
+            xs.clone().fold(f32::MIN, f32::max) - xs.fold(f32::MAX, f32::min)
+        };
+        let column = labels.iter().map(|(s, _)| inked(s) * scale).fold(0.0, f32::max) + gap;
         let (left, right) = (-cfg.window + column, cfg.window);
         let entries = places
             .iter()
             .zip(labels)
             .enumerate()
-            .map(|(k, (p, (strokes, width)))| {
+            .map(|(k, (p, (strokes, _)))| {
                 let y = row_y(k, slots, tcfg.height);
+                // Flush left by the ink, not the glyph box: "1" has a wide margin of its own.
+                let ink = strokes.iter().flat_map(|s| &s.points).map(|q| q.x).fold(f32::MAX, f32::min);
                 let rank = strokes
                     .into_iter()
                     .map(|mut s| {
                         for q in &mut s.points {
-                            // Right-aligned against the scrolling span.
-                            *q = Vec2::new(left - gap + (q.x - width) * scale, (q.y - CAP_HEIGHT / 2.0) * scale + y);
+                            *q = Vec2::new(-cfg.window + (q.x - ink) * scale, (q.y - CAP_HEIGHT / 2.0) * scale + y);
                         }
                         s
                     })
@@ -219,16 +242,27 @@ impl Ticker {
 
 impl Leaderboard {
     pub fn new(store: Arc<ShowStore>, board: &str, view: BoardView, cfg: &TextConfig) -> Self {
-        let view = BoardView { per_page: view.per_page.max(1), page_seconds: view.page_seconds.max(0.5), ..view };
+        let per_visit = match (view.top, view.per_visit) {
+            (0, 0) => DEFAULT_PER_VISIT,
+            (0, n) => n,
+            _ => 0,
+        };
+        let view = BoardView { per_page: view.per_page.max(1), page_seconds: view.page_seconds.max(0.5), per_visit, ..view };
+        let mut lb = Self { store, board: board.into(), view, cfg: cfg.clone(), cache: BlockCache::default(), start: 0, ticker: None };
         // Until it goes on air (previews), show the window that's coming up.
-        let start = store.peek_window(board);
-        Self { store, board: board.into(), view, cfg: cfg.clone(), cache: BlockCache::default(), start, ticker: None }
+        lb.start = lb.store.peek_window(&lb.window_key());
+        lb
+    }
+
+    /// Rank and name orders of the same board each keep their own place in the rotation.
+    fn window_key(&self) -> String {
+        format!("{}:{:?}", self.board, self.view.order)
     }
 
     /// The title line and this visit's entry lines, as shown on pages.
     pub fn lines(&self) -> (String, Vec<String>) {
         let (title, places) = self.places();
-        (title, places.iter().map(|p| format!("{}. {}  {}", p.rank, p.name, p.score)).collect())
+        (title, places.iter().map(|p| format!("{} {}  {}", p.rank, p.name, p.score)).collect())
     }
 
     fn places(&self) -> (String, Vec<Place>) {
@@ -236,7 +270,15 @@ impl Leaderboard {
         let Some(b) = show.board(&self.board) else {
             return (format!("NO BOARD {}", self.board.to_uppercase()), Vec::new());
         };
-        let ranked = b.ranked();
+        let mut ranked = b.ranked();
+        if self.view.top > 0 {
+            ranked.truncate(self.view.top);
+            let places = ranked.iter().map(|(rank, e)| Place { rank: *rank, name: e.name.clone(), score: format!("{}{}", score(e.score), b.unit) });
+            return (format!("{} LEADERS", b.title), places.collect());
+        }
+        if self.view.order == Order::Alpha {
+            ranked.sort_by_cached_key(|(_, e)| e.name.to_lowercase());
+        }
         let total = ranked.len();
         let windowed = self.view.per_visit > 0 && total > self.view.per_visit;
         let (from, to) = if windowed {
@@ -245,7 +287,16 @@ impl Leaderboard {
         } else {
             (0, total)
         };
-        let title = if windowed { format!("{} {}-{}", b.title, from + 1, to) } else { b.title.clone() };
+        let title = match self.view.order {
+            _ if !windowed => b.title.clone(),
+            Order::Rank => format!("{} {}-{}", b.title, from + 1, to),
+            // Initials of the first and last names shown: "A-F".
+            Order::Alpha => {
+                let initial = |i: usize| ranked[i].1.name.chars().next().map_or(' ', |c| c.to_ascii_uppercase());
+                let (a, z) = (initial(from), initial(to - 1));
+                if a == z { format!("{} {a}", b.title) } else { format!("{} {a}-{z}", b.title) }
+            }
+        };
         let places = ranked[from..to]
             .iter()
             .map(|(rank, e)| Place { rank: *rank, name: e.name.clone(), score: format!("{}{}", score(e.score), b.unit) })
@@ -312,7 +363,7 @@ impl Source for Leaderboard {
     fn on_air(&mut self) {
         let total = self.store.read().board(&self.board).map_or(0, |b| b.entries.len());
         if self.view.per_visit > 0 && total > self.view.per_visit {
-            self.start = self.store.next_window(&self.board, self.view.per_visit, total);
+            self.start = self.store.next_window(&self.window_key(), self.view.per_visit, total);
         }
         self.ticker = None;
     }
@@ -431,7 +482,7 @@ mod tests {
     }
 
     fn view(per_page: usize, per_visit: usize, style: BoardStyle) -> BoardView {
-        BoardView { per_page, page_seconds: 3.0, per_visit, style }
+        BoardView { per_page, page_seconds: 3.0, per_visit, style, order: Order::Rank, top: 0 }
     }
 
     #[test]
@@ -439,7 +490,7 @@ mod tests {
         let (store, dir) = board_store(&[("A", 1.0), ("B", 3.0), ("C", 2.0)]);
         let mut lb = Leaderboard::new(store.clone(), "b", view(2, 0, BoardStyle::Pages), &TextConfig::default());
         let pages = lb.pages();
-        assert_eq!(pages, [vec!["SCORES".to_string()], vec!["1. B  3 PTS".into(), "2. C  2 PTS".into()], vec!["3. A  1 PTS".into()]]);
+        assert_eq!(pages, [vec!["SCORES".to_string()], vec!["1 B  3 PTS".into(), "2 C  2 PTS".into()], vec!["3 A  1 PTS".into()]]);
         assert!(!lb.finished(Duration::from_secs(8)));
         assert!(lb.finished(Duration::from_secs(9)));
         assert!(!lb.drawing(Duration::from_secs(4)).paths.is_empty());
@@ -472,8 +523,8 @@ mod tests {
     fn long_names_scroll_as_a_ticker_that_finishes() {
         let (store, dir) = board_store(&[("TEAM TRASH(L)PANDA", 12.0), ("K0ABC", 9.0)]);
         let cfg = TextConfig::default();
-        assert!(!readable_static("1. TEAM TRASH(L)PANDA  12 PTS", &cfg));
-        assert!(readable_static("2. K0ABC  9 PTS", &cfg));
+        assert!(!readable_static("1 TEAM TRASH(L)PANDA  12 PTS", &cfg));
+        assert!(readable_static("2 K0ABC  9 PTS", &cfg));
         let mut lb = Leaderboard::new(store.clone(), "b", view(1, 0, BoardStyle::Auto), &cfg);
         lb.on_air();
         let title = lb.drawing(Duration::from_secs(1));
@@ -505,10 +556,10 @@ mod tests {
             lb.on_air();
             let (title, lines) = lb.lines();
             assert_eq!(title, format!("SCORES {}-{}", visit * 5 + 1, visit * 5 + 5));
-            assert!(lines.iter().all(|l| l.starts_with("1. TEAM ")), "{lines:?}");
+            assert!(lines.iter().all(|l| l.starts_with("1 TEAM ")), "{lines:?}");
             seen.extend(lines);
         }
-        let expected: Vec<String> = (1..=40).map(|i| format!("1. TEAM {i:02}  0 PTS")).collect();
+        let expected: Vec<String> = (1..=40).map(|i| format!("1 TEAM {i:02}  0 PTS")).collect();
         assert_eq!(seen, expected);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -530,7 +581,7 @@ mod tests {
         lb.on_air();
         let (title, lines) = lb.lines();
         assert_eq!(title, "SCORES 36-40");
-        assert_eq!(lines[4], "40. TEAM TRASH(L)PANDA 40  9959 POINTS");
+        assert_eq!(lines[4], "40 TEAM TRASH(L)PANDA 40  9959 POINTS");
         let visit = lb.duration().unwrap().as_secs_f32();
         assert!(visit < 120.0, "a visit of 5 takes {visit:.0} s");
         let quick = TextConfig { ticker_speed: cfg.ticker_speed * 1.5, ..cfg.clone() };
@@ -603,6 +654,59 @@ mod tests {
             assert!(rows.windows(2).all(|w| w[1] < w[0]), "{style:?}: each lower than the last: {rows:?}");
             assert!(rows[0] > 0.6 && rows[4] < -0.6, "{style:?}: top to bottom: {rows:?}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn leaders_show_the_top_places_every_visit() {
+        let (store, dir) = board_store(&[("A", 1.0), ("B", 5.0), ("C", 3.0), ("D", 4.0), ("E", 2.0)]);
+        let leaders = BoardView { top: 3, ..view(1, 0, BoardStyle::Pages) };
+        for _ in 0..3 {
+            let mut lb = Leaderboard::new(store.clone(), "b", leaders, &TextConfig::default());
+            lb.on_air();
+            assert_eq!(lb.lines(), ("SCORES LEADERS".to_string(), vec!["1 B  5 PTS".into(), "2 D  4 PTS".into(), "3 C  3 PTS".into()]));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Everyone by name, with their place, five a visit; the name order rotates on its own.
+    #[test]
+    fn participants_by_name_come_round_in_visits_with_their_places() {
+        let teams: Vec<(String, f64)> = (0..12).map(|i| (format!("{}TEAM", (b'L' - i as u8) as char), i as f64)).collect();
+        let named: Vec<(&str, f64)> = teams.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+        let (store, dir) = board_store(&named);
+        let alpha = BoardView { order: Order::Alpha, ..view(1, 0, BoardStyle::Pages) };
+        let mut seen = Vec::new();
+        for title in ["SCORES A-E", "SCORES F-J", "SCORES K-L"] {
+            let mut lb = Leaderboard::new(store.clone(), "b", alpha, &TextConfig::default());
+            lb.on_air();
+            let (t, lines) = lb.lines();
+            assert_eq!(t, title);
+            seen.extend(lines);
+        }
+        assert_eq!(seen[0], "1 ATEAM  11 PTS", "best team, listed first by name");
+        assert_eq!(seen[11], "12 LTEAM  0 PTS");
+        // The ranked order of the same board keeps its own rotation.
+        let mut ranked = Leaderboard::new(store.clone(), "b", view(1, 0, BoardStyle::Pages), &TextConfig::default());
+        ranked.on_air();
+        assert_eq!(ranked.lines().0, "SCORES 1-5");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// "1" and "12" start at the same x, at the left edge of the field.
+    #[test]
+    fn ticker_numbers_are_flush_left() {
+        let teams: Vec<(String, f64)> = (1..=12).map(|i| (format!("TEAM TRASH(L)PANDA {i}"), 100.0 - i as f64)).collect();
+        let named: Vec<(&str, f64)> = teams.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+        let (store, dir) = board_store(&named);
+        let cfg = TextConfig::default();
+        let mut lb = Leaderboard::new(store.clone(), "b", view(1, 12, BoardStyle::Ticker), &cfg);
+        lb.on_air();
+        lb.drawing(Duration::ZERO);
+        let Some(Some(ticker)) = &lb.ticker else { panic!("expected a ticker") };
+        let left = |k: usize| ticker.entries[k].rank.iter().flat_map(|p| &p.points).map(|p| p.x).fold(f32::MAX, f32::min);
+        assert!((left(0) - left(11)).abs() < 1e-4, "1 at {}, 12 at {}", left(0), left(11));
+        assert!((left(0) + cfg.window).abs() < 1e-4);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

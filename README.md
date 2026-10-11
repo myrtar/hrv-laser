@@ -21,18 +21,26 @@ cargo build --no-default-features                 # without ALSA/GPIO
 - **Events**: name, start, end, in **UTC** (24-hour entry: `1400`, `14:00` or `1400Z`).
   Shows saved before times were UTC hold Pi-local times; they're converted once on load. A **countdown** item shows
   `NAME / IN 1:02:03` before, `NAME LIVE / ENDS 12:34` during, and its after-text after.
-- **Boards**: leaderboards/team scores. A **leaderboard** item shows the title, then the
-  ranking. For big contests it shows **places per visit** (default 5) and the next visit
-  carries on from there (FOX HUNT 1-5, then 6-10, ...; back to the top after the last),
-  so with 40 teams everyone comes round every 8 visits. Style **auto** shows short names
+- **Boards**: leaderboards/team scores, shown two ways:
+  - **Leaders** (`leaders`) shows the title (FOX HUNT LEADERS), then the top places
+    (**top**, default 3, up to 10), the same ones every visit.
+  - **Participants rank** (`leaderboard`) shows everyone's place, **by rank** or
+    **alphabetically** (`"order": "alpha"`, each team with its place, so teams can find
+    themselves). It shows **places per visit** (default 5; 0 counts as 5) and the next visit
+    carries on from there (FOX HUNT 1-5, then 6-10, ...; alphabetically FOX HUNT A-E, F-J,
+    ...; back to the top after the last), so with 40 teams everyone comes round every 8
+    visits. The two orders keep separate rotations.
+
+  Both kinds share the following. Style **auto** shows short names
   as pages (1 per page; 2 lines of small text flicker) and switches to a **ticker** when
   a line would be too small to read still (`[text] min_height`): the visit's places
   scroll by one at a time, each place on its own row (first at the top of the field,
-  the last of the visit at the bottom), the place number fixed at the left while the team
+  the last of the visit at the bottom), the place number fixed flush left (no period, so
+  1 and 40 start at the same edge) while the team
   name and score scroll beside it; the title is at the top; fixed at the start of the visit so score updates can't make it
   jump. 5 long names take about a minute; the editor shows the visit's
   length; `[text] ticker_speed` speeds up board tickers without touching other marquees
-  (worst case, 5 places like `40. TEAM TRASH(L)PANDA 40  9959 POINTS`: about 1:36 at the
+  (worst case, 5 places like `40 TEAM TRASH(L)PANDA 40  9959 POINTS`: about 1:36 at the
   default speed). The rotation restarts from the top when the program restarts.
   Scores are whole points, 0 to 9999; anything else is refused. Ties share a rank and
   stay in sign-up order, so a sign-up rush (everyone on 0, all ranked 1) still brings
@@ -78,7 +86,7 @@ the five-sided club shield outline or a small dot, placed with the **Across** / 
 sliders (percent of the map's width from the left and height from the bottom). In the API
 it's `"booth": {"x": 0.62, "y": 0.3, "marker": "shield"}` (or `"dot"`).
 
-Content kinds: `text` (`|` or newline = new line), `marquee`, `cw`, `pings`, `countdown`, `leaderboard`,
+Content kinds: `text` (`|` or newline = new line), `marquee`, `cw`, `pings`, `countdown`, `leaders`, `leaderboard`,
 `svg` (from `show/media`), `trace` (draws an SVG slowly, then holds it), `animation`,
 `pattern` (`ilda` is the scanner-tuning frame), `group`.
 

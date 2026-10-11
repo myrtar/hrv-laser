@@ -131,7 +131,8 @@ function contentLabel(c) {
     case 'animation': return 'animation ' + c.name;
     case 'pattern': return 'pattern ' + c.name;
     case 'countdown': return 'countdown: ' + eventName(c.event);
-    case 'leaderboard': return 'board: ' + boardTitle(c.board);
+    case 'leaderboard': return `participants (${c.order === 'alpha' ? 'A-Z' : 'by rank'}): ` + boardTitle(c.board);
+    case 'leaders': return `top ${c.top || 3}: ` + boardTitle(c.board);
     case 'group': {
       const g = state.show.groups.find((x) => x.id === c.group);
       return 'group: ' + (g ? g.name : c.group) + (c.count > 1 ? ` ×${c.count}` : '');
@@ -222,7 +223,7 @@ function showRest(pct) {
 
 // ---------- playlist ----------
 
-const KIND_NAMES = { text: 'Text', marquee: 'Marquee', cw: 'CW', pings: 'Pings', countdown: 'Countdown', leaderboard: 'Leaderboard', svg: 'SVG', trace: 'Trace', animation: 'Animation', pattern: 'Pattern', group: 'Group' };
+const KIND_NAMES = { text: 'Text', marquee: 'Marquee', cw: 'CW', pings: 'Pings', countdown: 'Countdown', leaders: 'Leaders', leaderboard: 'Participants rank', svg: 'SVG', trace: 'Trace', animation: 'Animation', pattern: 'Pattern', group: 'Group' };
 
 /** API base for the main playlist (group null) or a group's members. */
 const listPath = (group) => (group ? `/api/groups/${encodeURIComponent(group)}` : '/api');
@@ -316,7 +317,7 @@ function renderGroups() {
 }
 
 // New items show for 5 s; marquees, boards, traces and groups run until they're done.
-const DEFAULT_SECONDS = { text: 5, marquee: 0, cw: 0, pings: 20, countdown: 5, leaderboard: 0, svg: 5, trace: 0, animation: 5, pattern: 5, group: 0 };
+const DEFAULT_SECONDS = { text: 5, marquee: 0, cw: 0, pings: 20, countdown: 5, leaders: 0, leaderboard: 0, svg: 5, trace: 0, animation: 5, pattern: 5, group: 0 };
 
 /** What each animation is, for the editor and Take tab. */
 const ANIMATION_NOTES = {
@@ -440,13 +441,27 @@ function kindFields(kind, c) {
         ? [h('label', {}, 'Event', h('select', { name: 'event' }, options(ev.map((e) => e.id), c.event, ev.map((e) => e.name)))),
           h('label', {}, 'Shown after it ends', h('input', { name: 'after_text', value: c.after_text || 'COMPLETE' }))]
         : [h('p', { class: 'hint' }, 'No events yet: add one on the Events tab.')];
+    case 'leaders':
+      return bd.length
+        ? [h('label', {}, 'Board', h('select', { name: 'board' }, options(bd.map((b) => b.id), c.board, bd.map((b) => b.title)))),
+          h('div', { class: 'row' },
+            h('label', {}, 'Top places', h('input', { name: 'top', type: 'number', min: 1, max: 10, value: c.top || 3 }),
+              h('small', {}, 'the same leaders every visit')),
+            h('label', {}, 'Style', h('select', { name: 'style' },
+              options(['auto', 'pages', 'ticker'], c.style || 'auto', ['Auto: scroll if names are long', 'Pages', 'Ticker (scrolls)'])))),
+          h('label', {}, 'Seconds per page', h('input', { name: 'page_seconds', type: 'number', min: 1, step: 0.5, value: c.page_seconds || 3 })),
+          speedSlider(c, true)]
+        : [h('p', { class: 'hint' }, 'No boards yet: add one on the Boards tab.')];
     case 'leaderboard':
       return bd.length
         ? [h('label', {}, 'Board', h('select', { name: 'board' }, options(bd.map((b) => b.id), c.board, bd.map((b) => b.title)))),
           h('div', { class: 'row' },
+            h('label', {}, 'Order', h('select', { name: 'order' },
+              options(['rank', 'alpha'], c.order || 'rank', ['By rank, best first', 'Alphabetical, with places']))),
             h('label', {}, 'Places per visit',
-              h('input', { name: 'per_visit', type: 'number', min: 0, max: 50, value: c.per_visit === undefined ? 5 : c.per_visit }),
-              h('small', {}, 'next visit continues; 0 = all')),
+              h('input', { name: 'per_visit', type: 'number', min: 1, max: 50, value: c.per_visit || 5 }),
+              h('small', {}, 'the next visit continues from there'))),
+          h('div', { class: 'row' },
             h('label', {}, 'Style', h('select', { name: 'style' },
               options(['auto', 'pages', 'ticker'], c.style || 'auto', ['Auto: scroll if names are long', 'Pages', 'Ticker (scrolls)'])))),
           h('div', { class: 'row' },
@@ -494,10 +509,15 @@ function collectContent() {
       const pv = Number(val('per_visit'));
       return {
         kind, board: val('board'), per_page: Number(val('per_page')) || 1, page_seconds: Number(val('page_seconds')) || 3,
-        per_visit: Number.isFinite(pv) && pv >= 0 ? pv : 5, style: val('style') || 'auto',
+        per_visit: Number.isFinite(pv) && pv >= 1 ? pv : 5, style: val('style') || 'auto', order: val('order') || 'rank',
         speed: lookValue('look_speed', state.text.ticker_speed),
       };
     }
+    case 'leaders':
+      return {
+        kind, board: val('board'), top: Number(val('top')) || 3, page_seconds: Number(val('page_seconds')) || 3,
+        style: val('style') || 'auto', speed: lookValue('look_speed', state.text.ticker_speed),
+      };
     case 'group': return { kind, group: val('group'), count: Number(val('count')) || 1 };
     default: return { kind };
   }
@@ -623,7 +643,10 @@ function renderTake() {
     chips.push(chip('📡 pings on ' + m, () => takeContent({ kind: 'pings', file: m })));
   });
   state.show.events.forEach((e) => chips.push(chip('⏱ ' + e.name, () => takeContent({ kind: 'countdown', event: e.id, after_text: 'COMPLETE' }))));
-  state.show.boards.forEach((b) => chips.push(chip('🏆 ' + b.title, () => takeContent({ kind: 'leaderboard', board: b.id, per_page: 1, page_seconds: 3, per_visit: 5, style: 'auto' }))));
+  state.show.boards.forEach((b) => {
+    chips.push(chip('🏆 top 3 ' + b.title, () => takeContent({ kind: 'leaders', board: b.id, top: 3 })));
+    chips.push(chip('📋 ' + b.title, () => takeContent({ kind: 'leaderboard', board: b.id, per_page: 1, page_seconds: 3, per_visit: 5, style: 'auto' })));
+  });
   $('#content-chips').replaceChildren(...(chips.length ? chips : [h('span', { class: 'hint' }, 'Nothing yet.')]));
 }
 
@@ -712,7 +735,8 @@ function renderBoards() {
     box.append(h('div', { class: 'card' },
       h('div', { class: 'row' },
         h('h3', { style: 'flex:1' }, b.title),
-        h('button', { onclick: () => takeContent({ kind: 'leaderboard', board: b.id, per_page: 1, page_seconds: 3, per_visit: 5, style: 'auto' }) }, 'Take'),
+        h('button', { onclick: () => takeContent({ kind: 'leaders', board: b.id, top: 3 }) }, 'Take leaders'),
+        h('button', { onclick: () => takeContent({ kind: 'leaderboard', board: b.id, per_page: 1, page_seconds: 3, per_visit: 5, style: 'auto' }) }, 'Take everyone'),
         h('button', { onclick: () => { if (confirm(`Delete board ${b.title}?`)) act(() => api('DELETE', path)); } }, 'Delete')),
       settings,
       h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Name'), h('th', {}, 'Score'), h('th', {}))),

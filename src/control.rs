@@ -67,7 +67,7 @@ pub enum Command {
 
 impl Command {
     pub const HELP: &'static str = "commands: pattern <name> | anim <name> | svg <file> | trace <file> | text <words> | marquee <words> | cw <words> | pings <file> \
-                                    | countdown <event> | board <id> | release | next | prev | play <item> \
+                                    | countdown <event> | board <id> | leaders <id> | release | next | prev | play <item> \
                                     | hold | auto | blank | unblank | rest <percent> | size <percent> | scale <s> [<sy>] | offset <x> <y> \
                                     | flip x|y | swap | keystone v|h <k> | pincushion x|y <k> | shift <us> | cal [save|revert|forget] | status | quit";
 
@@ -100,6 +100,7 @@ impl Command {
                 Self::Take(Content::Countdown { event: event.to_string(), after_text: crate::show::default_after() })
             }
             ["board", id] => Self::Take(Content::board(*id, 5)),
+            ["leaders", id] => Self::Take(Content::leaders(*id, 3)),
             ["release"] => Self::Release,
             ["next"] => Self::Next,
             ["prev"] => Self::Prev,
