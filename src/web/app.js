@@ -313,7 +313,8 @@ function renderGroups() {
   }
 }
 
-const DEFAULT_SECONDS = { text: 8, marquee: 0, countdown: 10, leaderboard: 0, svg: 10, trace: 0, animation: 15, pattern: 10, group: 0 };
+// New items show for 5 s; marquees, boards, traces and groups run until they're done.
+const DEFAULT_SECONDS = { text: 5, marquee: 0, countdown: 5, leaderboard: 0, svg: 5, trace: 0, animation: 5, pattern: 5, group: 0 };
 
 /** What each animation is, for the editor and Take tab. */
 const ANIMATION_NOTES = {

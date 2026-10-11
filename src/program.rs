@@ -16,7 +16,7 @@ use crate::show::{Item, ShowStore};
 use crate::source::{Content, FxSource, Source};
 
 /// For items with `seconds = 0` whose content never finishes on its own.
-pub const DEFAULT_SECONDS: f32 = 10.0;
+pub const DEFAULT_SECONDS: f32 = 5.0;
 /// Safety cap for content that should finish (marquee, board) but takes too long.
 const MAX_AUTO_SECONDS: f32 = 180.0;
 /// After finding nothing playable, wait this long before scanning the playlist again.

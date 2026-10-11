@@ -302,20 +302,20 @@ impl Show {
             times_utc: true,
             settings: Settings::default(),
             items: vec![
-                item("callsign", 6.0, Content::text("K0HRV")),
+                item("callsign", 5.0, Content::text("K0HRV")),
                 // One line scrolling stays ~47 Hz; as a static line it's ~29 Hz, two lines ~22 Hz.
                 item("club", 0.0, Content::marquee("HAM Radio Village")),
                 Item {
                     // Switches on like an old CRT, glitches now and then, switches off.
                     effects: Effects { crt: true, glitch: true, ..Default::default() },
-                    ..item("logo", 8.0, Content::Svg { file: "hrv-shield.svg".into() })
+                    ..item("logo", 5.0, Content::Svg { file: "hrv-shield.svg".into() })
                 },
                 item("invite", 0.0, Content::marquee("FOX HUNT AND ANTENNA BUILDING CONTEST TODAY")),
                 // One animation each time round.
                 item("animations", 0.0, Content::Group { group: "animations".into(), count: 1 }),
-                item("foxhunt-clock", 10.0, Content::Countdown { event: "foxhunt".into(), after_text: default_after() }),
+                item("foxhunt-clock", 5.0, Content::Countdown { event: "foxhunt".into(), after_text: default_after() }),
                 item("foxhunt-board", 0.0, Content::board("foxhunt", 5)),
-                item("antenna-clock", 10.0, Content::Countdown { event: "antenna".into(), after_text: default_after() }),
+                item("antenna-clock", 5.0, Content::Countdown { event: "antenna".into(), after_text: default_after() }),
                 item("antenna-board", 0.0, Content::board("antenna", 5)),
                 // One of the extras each time round.
                 item("variety", 0.0, Content::Group { group: "variety".into(), count: 1 }),
@@ -350,7 +350,7 @@ impl Show {
                     name: "VARIETY".into(),
                     shuffle: true,
                     items: vec![
-                        item("face", 8.0, Content::Svg { file: "one-line-face.svg".into() }),
+                        item("face", 5.0, Content::Svg { file: "one-line-face.svg".into() }),
                         item("73", 5.0, Content::text("73!")),
                         item("more-wire", 0.0, Content::marquee("ANTENNAS: THE ONLY HOBBY WHERE MORE WIRE IS THE ANSWER")),
                         item("tower", 0.0, Content::marquee("NOW RECRUITING: VOLUNTEER TOWER CLIMBERS")),
