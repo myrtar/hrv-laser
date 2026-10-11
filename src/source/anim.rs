@@ -474,6 +474,11 @@ fn docking(t: f32) -> Vec<Polyline> {
     const PERIOD: f32 = 15.0;
     const APPROACH: f32 = 11.5;
     const STATION: f32 = 1.25;
+    /// Ship size at the start of the approach, and the share of it left at the slot: it
+    /// shrinks steadily on top of perspective, so it seems to rush in, and arrives with a
+    /// wingspan (0.2) well inside the 0.8-wide docking slot.
+    const SHIP: f32 = 0.5;
+    const SHIP_AT_SLOT: f32 = 0.2;
     let spin = t * 0.35;
     // Slot turned a little up and right: 3D enough to read, axis close enough to the
     // camera that a ship flying down it stays on screen.
@@ -495,7 +500,8 @@ fn docking(t: f32) -> Vec<Polyline> {
             let drift = v3(-0.35, -1.15, 0.0).mul((1.0 - s).powi(2));
             let at = centre.add(axis.mul(distance)).add(drift);
             let roll = spin + (1.0 - s) * 0.45;
-            wireframe(&COBRA, |p| at.add(tilt(p.mul(0.5).rot_z(roll))), &mut edges);
+            let size = SHIP * (1.0 + (SHIP_AT_SLOT - 1.0) * s);
+            wireframe(&COBRA, |p| at.add(tilt(p.mul(size).rot_z(roll))), &mut edges);
         }
     }
     chain(edges)
