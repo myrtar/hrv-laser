@@ -12,7 +12,7 @@ use crate::font::{StrokeFont, CAP_HEIGHT};
 use crate::geom::{Drawing, Polyline, Vec2};
 
 pub const NAMES: &[&str] =
-    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom", "lightcycles"];
+    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom", "lightcycles", "rickroll"];
 
 pub fn build(name: &str) -> Result<Box<dyn Source>> {
     Ok(match name {
@@ -28,6 +28,7 @@ pub fn build(name: &str) -> Result<Box<dyn Source>> {
         "dancer" => Box::new(Scene { name: "dancer", draw: dancer }),
         "headroom" => Box::new(Scene { name: "headroom", draw: headroom }),
         "lightcycles" => Box::new(Scene { name: "lightcycles", draw: lightcycles }),
+        "rickroll" => Box::new(Scene { name: "rickroll", draw: rickroll }),
         _ => bail!("unknown animation {name:?} (expected one of {})", NAMES.join(", ")),
     })
 }
@@ -984,6 +985,172 @@ fn trim_back(pts: &mut Vec<V3>, keep: f32) {
     }
 }
 
+// ---------- rickroll ----------
+
+/// One loop of the dance; everything in it repeats exactly, so it plays seamlessly.
+const ROLL: f32 = 5.0;
+/// Seconds per beat (a touch quicker than the record, so ten beats fill the loop).
+const BEAT: f32 = 0.5;
+const SCALE: f32 = 0.9;
+
+fn smoothstep(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// A limb with width: an outline round the path through its joints, `w` either side, open
+/// at the first joint (where it goes into the body).
+fn sleeve(pts: &[Vec2], w: f32) -> Polyline {
+    let n = pts.len();
+    let normal = |i: usize| {
+        let d = |a: Vec2, b: Vec2| {
+            let e = b - a;
+            let l = (e.x * e.x + e.y * e.y).sqrt().max(1e-6);
+            v(-e.y / l, e.x / l)
+        };
+        let k = match i {
+            0 => d(pts[0], pts[1]),
+            _ if i == n - 1 => d(pts[n - 2], pts[n - 1]),
+            _ => d(pts[i - 1], pts[i]) + d(pts[i], pts[i + 1]),
+        };
+        let l = (k.x * k.x + k.y * k.y).sqrt().max(1e-6);
+        k * (w / l)
+    };
+    let mut out: Vec<Vec2> = (0..n).map(|i| pts[i] + normal(i)).collect();
+    out.extend((0..n).rev().map(|i| pts[i] - normal(i)));
+    Polyline::open(out)
+}
+
+fn ring_at(c: Vec2, rx: f32, ry: f32, n: usize) -> Polyline {
+    Polyline::closed((0..n).map(|i| c + v(rx * (TAU * i as f32 / n as f32).cos(), ry * (TAU * i as f32 / n as f32).sin())).collect())
+}
+
+/// The face and pompadour as a loop from the chin (head space: origin at the neck). Drawn
+/// from the left temple (index 12) so the hairline carries on in the same stroke.
+const HEAD_LOOP: [(f32, f32); 15] = [
+    (0.0, 0.02),
+    (0.075, 0.05),
+    (0.1, 0.11),
+    (0.105, 0.18),
+    (0.105, 0.24),
+    (0.125, 0.3),
+    (0.12, 0.36),
+    (0.07, 0.42),
+    (-0.01, 0.46),
+    (-0.09, 0.44),
+    (-0.125, 0.38),
+    (-0.12, 0.3),
+    (-0.105, 0.24),
+    (-0.105, 0.18),
+    (-0.075, 0.05),
+];
+/// Where the hair meets the forehead, swept up into the quiff.
+const HAIRLINE: [(f32, f32); 4] = [(-0.105, 0.25), (-0.02, 0.29), (0.06, 0.285), (0.105, 0.26)];
+/// Wayfarers: left lens, bridge, right lens, in one stroke.
+const SHADES: [(f32, f32); 9] = [
+    (-0.012, 0.2),
+    (-0.095, 0.21),
+    (-0.08, 0.15),
+    (-0.02, 0.155),
+    (-0.012, 0.2),
+    (0.012, 0.2),
+    (0.02, 0.155),
+    (0.08, 0.15),
+    (0.095, 0.21),
+];
+
+/// An 80s pop video homage (original drawing): a crooner with a pompadour, shades and a
+/// trench coat sings and dances in front of a stone archway, the side-to-side shuffle then
+/// the point at you, with the title along the bottom. One 5 s loop.
+fn rickroll(t: f32) -> Vec<Polyline> {
+    let u = t % ROLL;
+    let b = u / BEAT;
+    let swing = (std::f32::consts::PI * b).sin();
+    // Knees dip on every beat.
+    let dip = 0.5 - 0.5 * (TAU * b).cos();
+    // 0 for the shuffle, 1 for the point; eased between the two.
+    let point = smoothstep((u - 2.0) / 0.8) - smoothstep((u - 4.2) / 0.8);
+    let cx = 0.06 * swing * (1.0 - 0.6 * point);
+    let cy = -0.03 * dip;
+    let body = |x: f32, y: f32| v(cx + x, cy + y);
+    let mut out = Vec::new();
+
+    // The archway behind, its stones, and the ground.
+    const GROUND: f32 = -0.72;
+    const PILLAR: f32 = -0.05;
+    let (spring, r) = (0.15, 0.74);
+    let mut arch = vec![v(-r, PILLAR)];
+    arch.extend(arc(v(0.0, spring), r, 180.0, 0.0).points);
+    arch.push(v(r, PILLAR));
+    out.push(Polyline::open(arch));
+
+    // Legs below the coat, stepping side to side, and the shoes.
+    for side in [-1.0f32, 1.0] {
+        let lift = 0.04 * (-side * swing).max(0.0) * (1.0 - point);
+        let foot = v(side * 0.11 + 0.5 * cx, GROUND + lift);
+        let knee = v(side * (0.09 + 0.03 * dip) + cx, -0.34 + cy);
+        out.push(Polyline::open(vec![knee, foot, foot + v(side * 0.06, 0.0)]));
+    }
+
+    // The trench coat in one stroke: padded shoulders, a deep V at the neck, belted at the
+    // waist and open below, its hem swinging a little behind the body.
+    let flare = -0.03 * (std::f32::consts::PI * b - 0.8).sin();
+    let half = |side: f32| {
+        let s = |x: f32, y: f32| body(side * x, y);
+        [s(0.035, -0.34) + v(flare * 0.5, 0.0), s(0.24, -0.34) + v(flare, 0.0), s(0.2, -0.02), s(0.21, 0.31), s(0.06, 0.36)]
+    };
+    let mut coat = half(-1.0).to_vec();
+    coat.push(body(0.0, 0.12));
+    coat.extend(half(1.0).into_iter().rev());
+    coat.push(body(0.0, -0.02));
+    out.push(Polyline::closed(coat));
+
+    // Arms: the shuffle (fists at the waist swinging together) blending into the point
+    // (one arm up and out at you, punching on the beat, the other hand on the hip).
+    let pump = (TAU * b).sin().max(0.0);
+    for side in [-1.0f32, 1.0] {
+        let shoulder = body(side * 0.19, 0.28);
+        let shuffle = [body(side * 0.26, 0.06), body(side * 0.07 + 0.1 * swing, 0.0)];
+        let pose = if side > 0.0 {
+            let elbow = shoulder + v(0.15, 0.02 + 0.02 * pump);
+            [elbow, elbow + v(0.13, 0.12 + 0.05 * pump)]
+        } else {
+            let elbow = shoulder + v(-0.12, -0.15);
+            [elbow, body(-0.14, -0.05)]
+        };
+        // Blended as joint angles and lengths: the upper arm swings round, and the elbow's bend
+        // opens or closes (through straight, never folding back on itself).
+        let polar = |d: Vec2| (d.y.atan2(d.x), (d.x * d.x + d.y * d.y).sqrt());
+        let wrap = |a: f32| (a + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI;
+        let joints = |[e, h]: [Vec2; 2]| {
+            let ((ua, ul), (fa, fl)) = (polar(e - shoulder), polar(h - e));
+            (ua, ul, wrap(fa - ua), fl)
+        };
+        let ((ua, ul, bend, fl), (ub, ulb, bendb, flb)) = (joints(shuffle), joints(pose));
+        let mix = |a: f32, b: f32| a + (b - a) * point;
+        let upper = ua + wrap(ub - ua) * point;
+        let elbow = shoulder + v(1.0, 0.0).rotate(upper) * mix(ul, ulb);
+        let hand = elbow + v(1.0, 0.0).rotate(upper + mix(bend, bendb)) * mix(fl, flb);
+        out.push(sleeve(&[shoulder, elbow, hand], 0.04));
+    }
+
+    // The head, bobbing to the beat, singing.
+    let neck = body(0.0, 0.36);
+    let tilt = 0.07 * (std::f32::consts::PI * b + 0.5).sin();
+    let head = |p: (f32, f32)| neck + v(p.0, p.1).rotate(tilt);
+    out.push(Polyline::open(HEAD_LOOP[12..].iter().chain(&HEAD_LOOP[..=12]).chain(&HAIRLINE).map(|&p| head(p)).collect()));
+    out.push(Polyline::open(SHADES.iter().map(|&p| head(p)).collect()));
+    let open = (0.5 - 0.5 * (TAU * 4.0 * u / 2.0).cos()) * (0.6 + 0.4 * swing.abs());
+    let mouth = ring_at(v(0.0, 0.0), 0.03, 0.004 + 0.022 * open, 12);
+    out.push(Polyline::closed(mouth.points.iter().map(|&p| head((p.x, p.y + 0.075))).collect()));
+    for p in &mut out {
+        for q in &mut p.points {
+            *q = *q * SCALE;
+        }
+    }
+    out
+}
+
 // ---------- pong ----------
 
 /// Two imperfect computer players. Simulated in fixed steps so play is the same at any
@@ -1284,6 +1451,32 @@ mod tests {
             }
         }
         assert!(crashes > 0, "nobody ever crashed");
+    }
+
+    #[test]
+    fn rickroll_loops_every_five_seconds_shuffling_then_pointing() {
+        let close = |a: &[Polyline], b: &[Polyline]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.points.iter().zip(&q.points).all(|(x, y)| x.dist(*y) < 1e-3))
+        };
+        for t in [0.3f32, 1.7, 3.2, 4.9] {
+            assert!(close(&rickroll(t), &rickroll(t + ROLL)), "same picture {t} s and one loop later");
+        }
+        // Nothing jumps, not even where the loop wraps or the moves change over: sampled finely
+        // enough that the fastest real motion (the arm swinging up, ~2.5 per second) moves
+        // far less than this between samples, while a snap wouldn't shrink.
+        let step = 1.0 / 240.0;
+        for k in 0..(ROLL / step) as usize + 1 {
+            let (a, b) = (rickroll(k as f32 * step), rickroll((k + 1) as f32 * step));
+            let jump = a.iter().zip(&b).flat_map(|(p, q)| p.points.iter().zip(&q.points).map(|(x, y)| x.dist(*y))).fold(0.0, f32::max);
+            assert!(jump < 0.02, "{jump} at sample {k}");
+        }
+        // Arms are the 5th and 6th strokes, outlines round shoulder, elbow, hand and back; the
+        // pointing hand ends up high and out to the side.
+        let hand_y = |t: f32| {
+            let arm = &rickroll(t)[5].points;
+            (arm[2].y + arm[3].y) / 2.0
+        };
+        assert!(hand_y(3.5) > hand_y(1.0) + 0.2, "arm up for the point");
     }
 
     #[test]

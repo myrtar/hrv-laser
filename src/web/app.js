@@ -328,6 +328,7 @@ const ANIMATION_NOTES = {
   snow: 'static over the whole field', dancer: 'the spinning dancer illusion: which way is she turning?',
   headroom: '80s CG talking head with a stutter',
   lightcycles: 'light cycles racing on a grid until one derezzes',
+  rickroll: 'a crooner in shades and a trench coat dances under an archway (5 s loop)',
 };
 /** What the editor is working on: the item (null = new) and its list (group id, null = playlist). */
 let editing = null;
