@@ -63,7 +63,12 @@ letters per second) for marquees and board tickers. Defaults: capital height 0.4
 half-field, 1.0 field units per second ≈ 2.7 letters/s. Unchanged sliders keep following
 `laser.toml`.
 
-Content kinds: `text` (`|` or newline = new line), `marquee`, `countdown`, `leaderboard`,
+**CW** items send their text as International Morse code at a chosen speed (default
+15 WPM, standard PARIS timing): the keying signal scrolls right to left as a clean square
+wave, key down high, with each letter under its dits and dahs. One pass per showing.
+Terminal: `cw CQ CQ DE K0HRV`.
+
+Content kinds: `text` (`|` or newline = new line), `marquee`, `cw`, `countdown`, `leaderboard`,
 `svg` (from `show/media`), `trace` (draws an SVG slowly, then holds it), `animation`,
 `pattern` (`ilda` is the scanner-tuning frame), `group`.
 

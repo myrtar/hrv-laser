@@ -2,6 +2,7 @@
 //! data...) into a `Drawing` on demand; it never deals with points, timing or hardware.
 
 pub mod anim;
+pub mod cw;
 pub mod fx;
 mod live;
 mod svg;
@@ -108,6 +109,12 @@ pub enum Content {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed: Option<f32>,
     },
+    /// Text keyed as Morse code: the keying signal scrolling by, letters under it.
+    Cw {
+        text: String,
+        #[serde(default = "default_wpm")]
+        wpm: f32,
+    },
     /// An animated scene; see `anim::NAMES`.
     Animation {
         name: String,
@@ -129,6 +136,10 @@ pub enum Content {
 
 fn default_count() -> usize {
     1
+}
+
+fn default_wpm() -> f32 {
+    cw::DEFAULT_WPM
 }
 
 fn default_trace_seconds() -> f32 {
@@ -186,6 +197,7 @@ impl Content {
             Self::Pattern { name } => Box::new(TestPattern::parse(name)?),
             Self::Svg { file } => Box::new(SvgSource::load(&media_or_path(store, file), &cfg.svg)?),
             Self::Animation { name } => anim::build(name)?,
+            Self::Cw { text, wpm } => Box::new(cw::Cw::new(text, *wpm)),
             Self::Trace { file, seconds } => {
                 let svg = SvgSource::load(&media_or_path(store, file), &cfg.svg)?;
                 Box::new(anim::Trace::new(file.clone(), svg.into_drawing(), *seconds))
@@ -215,6 +227,7 @@ impl Content {
             Self::Pattern { name } => format!("pattern {name}"),
             Self::Svg { file } => file.clone(),
             Self::Animation { name } => format!("animation {name}"),
+            Self::Cw { text, wpm } => format!("CW {wpm:.0} wpm: {text}"),
             Self::Trace { file, .. } => format!("trace {file}"),
             Self::Text { text, .. } | Self::Marquee { text, .. } => text.replace('\n', " | "),
             Self::Countdown { event, .. } => {

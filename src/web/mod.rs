@@ -373,6 +373,13 @@ fn clean_content(content: &mut Content) -> anyhow::Result<()> {
             *y = y.map(clamp_y);
         }
         Content::Leaderboard { speed, .. } => *speed = speed.map(clamp_speed),
+        Content::Cw { text, wpm } => {
+            *text = clean_text(text, TEXT_MAX, false, "text")?.to_uppercase();
+            if !text.chars().any(|c| crate::source::cw::code(c).is_some()) {
+                bail!("nothing in that text can be sent in Morse");
+            }
+            *wpm = if wpm.is_finite() { wpm.clamp(*crate::source::cw::WPM_RANGE.start(), *crate::source::cw::WPM_RANGE.end()) } else { 15.0 };
+        }
         Content::Countdown { after_text, .. } => *after_text = clean_text(after_text, NAME_MAX, false, "after-text")?,
         _ => {}
     }

@@ -179,7 +179,7 @@ impl Source for Text {
 }
 
 /// Splits an open polyline into the pieces that lie within lo <= x <= hi.
-fn clip_x(points: &[Vec2], lo: f32, hi: f32) -> Vec<Vec<Vec2>> {
+pub(crate) fn clip_x(points: &[Vec2], lo: f32, hi: f32) -> Vec<Vec<Vec2>> {
     let mut out = Vec::new();
     let mut cur: Vec<Vec2> = Vec::new();
     if let [p] = points {

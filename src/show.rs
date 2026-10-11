@@ -356,6 +356,7 @@ impl Show {
                         item("more-wire", 0.0, Content::marquee("ANTENNAS: THE ONLY HOBBY WHERE MORE WIRE IS THE ANSWER")),
                         item("tower", 0.0, Content::marquee("NOW RECRUITING: VOLUNTEER TOWER CLIMBERS")),
                         item("qrv", 5.0, Content::text("QRV?")),
+                        item("cq", 0.0, Content::Cw { text: "CQ CQ DE K0HRV K".into(), wpm: 15.0 }),
                         item("spin", 6.0, Content::Pattern { name: "spin".into() }),
                     ],
                 },

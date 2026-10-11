@@ -73,7 +73,7 @@ pub(crate) fn rand01(seed: u64) -> f32 {
 }
 
 /// Text centred on `at`, caps `height` tall.
-fn label(text: &str, at: Vec2, height: f32) -> Vec<Polyline> {
+pub(crate) fn label(text: &str, at: Vec2, height: f32) -> Vec<Polyline> {
     let (strokes, width) = StrokeFont::roman_simplex().layout(text);
     let k = height / CAP_HEIGHT;
     strokes

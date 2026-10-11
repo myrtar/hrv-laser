@@ -125,6 +125,7 @@ function contentLabel(c) {
   switch (c.kind) {
     case 'text': case 'marquee': return c.text.replace(/\n/g, ' | ');
     case 'svg': return c.file;
+    case 'cw': return `CW ${c.wpm || 15} wpm: ${c.text}`;
     case 'trace': return 'trace ' + c.file;
     case 'animation': return 'animation ' + c.name;
     case 'pattern': return 'pattern ' + c.name;
@@ -220,7 +221,7 @@ function showRest(pct) {
 
 // ---------- playlist ----------
 
-const KIND_NAMES = { text: 'Text', marquee: 'Marquee', countdown: 'Countdown', leaderboard: 'Leaderboard', svg: 'SVG', trace: 'Trace', animation: 'Animation', pattern: 'Pattern', group: 'Group' };
+const KIND_NAMES = { text: 'Text', marquee: 'Marquee', cw: 'CW', countdown: 'Countdown', leaderboard: 'Leaderboard', svg: 'SVG', trace: 'Trace', animation: 'Animation', pattern: 'Pattern', group: 'Group' };
 
 /** API base for the main playlist (group null) or a group's members. */
 const listPath = (group) => (group ? `/api/groups/${encodeURIComponent(group)}` : '/api');
@@ -314,7 +315,7 @@ function renderGroups() {
 }
 
 // New items show for 5 s; marquees, boards, traces and groups run until they're done.
-const DEFAULT_SECONDS = { text: 5, marquee: 0, countdown: 5, leaderboard: 0, svg: 5, trace: 0, animation: 5, pattern: 5, group: 0 };
+const DEFAULT_SECONDS = { text: 5, marquee: 0, cw: 0, countdown: 5, leaderboard: 0, svg: 5, trace: 0, animation: 5, pattern: 5, group: 0 };
 
 /** What each animation is, for the editor and Take tab. */
 const ANIMATION_NOTES = {
@@ -401,6 +402,10 @@ function kindFields(kind, c) {
     case 'marquee':
       return [h('label', {}, 'Scrolling text', h('input', { name: 'text', required: true, value: c.text || '' })),
         heightSlider(c), speedSlider(c, false), placeSlider(c)];
+    case 'cw':
+      return [h('label', {}, 'Text to send', h('input', { name: 'text', required: true, value: c.text || '', placeholder: 'CQ CQ DE K0HRV' })),
+        h('label', {}, 'Speed (WPM)', h('input', { name: 'wpm', type: 'number', min: 5, max: 60, step: 1, value: c.wpm || 15 }),
+          h('small', {}, 'standard timing (PARIS): one dit = 1.2 / WPM seconds'))];
     case 'svg':
       return state.media.length
         ? [h('label', {}, 'Drawing', h('select', { name: 'file' }, options(state.media, c.file)))]
@@ -459,6 +464,7 @@ function collectContent() {
       };
     case 'svg': return { kind, file: val('file') };
     case 'pattern': return { kind, name: val('name') };
+    case 'cw': return { kind, text: val('text'), wpm: Number(val('wpm')) || 15 };
     case 'animation': return { kind, name: val('name') };
     case 'trace': return { kind, file: val('file'), seconds: Number(val('trace_seconds')) || 8 };
     case 'countdown': return { kind, event: val('event'), after_text: val('after_text') || 'COMPLETE' };
