@@ -151,7 +151,6 @@ async function refresh(fromTimer) {
   const json = JSON.stringify([next.show, next.media]);
   state = next;
   renderNow(next.now);
-  renderSize();
   if (json === showJson) return;
   const typing = document.activeElement && document.activeElement.closest('.panel') &&
     /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
@@ -197,6 +196,7 @@ function renderNow(np) {
   $$('#items .item').forEach((li) => li.classList.toggle('playing', li.dataset.id === np.item && !np.take));
   $$('#groups .item').forEach((li) => li.classList.toggle('playing', li.dataset.id === np.member && !np.take));
   renderCal(np.calibration);
+  renderSize(np.calibration);
   const slider = $('#rest');
   if (document.activeElement !== slider) {
     slider.value = np.rest_percent || 0;
@@ -204,10 +204,11 @@ function renderNow(np) {
   }
 }
 
-function renderSize() {
+/** Show size, part of the live calibration. */
+function renderSize(cal) {
   const slider = $('#size');
-  if (document.activeElement === slider) return;
-  const pct = Math.round(((state.show.settings && state.show.settings.scale) || 1) * 100);
+  if (!cal || document.activeElement === slider) return;
+  const pct = Math.round((cal.size || 1) * 100);
   slider.value = pct;
   $('#size-val').textContent = pct + '%';
 }
@@ -1134,6 +1135,7 @@ function wire() {
   });
 
   $('#take-ilda').onclick = () => takeContent({ kind: 'pattern', name: 'ilda' });
+  $('#take-grid-pattern').onclick = () => takeContent({ kind: 'pattern', name: 'grid' });
   const cal = $('#cal');
   cal.addEventListener('submit', (e) => {
     e.preventDefault();

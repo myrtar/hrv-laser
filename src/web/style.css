@@ -73,7 +73,6 @@ label.chk input { width: auto; margin: 0; }
 .scope-hud .warn { color: var(--warn); }
 .transport { display: flex; gap: 8px; }
 .transport button { flex: 1; min-height: 48px; }
-.rest { margin: 0; }
 .rest label + input + small { display: block; margin-bottom: 10px; }
 .slider { margin: 12px 0; }
 fieldset.fx { border: 1px solid var(--line); border-radius: 8px; margin: 4px 0 10px; padding: 8px 12px; }

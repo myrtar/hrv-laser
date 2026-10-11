@@ -192,33 +192,27 @@ pub const MAX_REST_PERCENT: f32 = 90.0;
 /// Longest single rest, however long the item before it ran.
 const MAX_REST: Duration = Duration::from_secs(60);
 
+/// Rest owed after something was on for `on`, so that rest / (on + rest) = `percent`.
+pub fn rest_after(percent: f32, on: Duration) -> Duration {
+    let p = f64::from(percent.clamp(0.0, MAX_REST_PERCENT)) / 100.0;
+    on.mul_f64(p / (1.0 - p)).min(MAX_REST)
+}
+
 /// Operating settings that should survive a restart at the venue.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Size of everything shown, about the centre (1.0 = full). Multiplies item sizes.
-    pub scale: f32,
-    /// Share of the time spent resting between playlist items: mirrors parked at centre,
-    /// laser off. For a galvo driver (or laser) that runs hot. 0 = no rest.
-    pub rest_percent: f32,
-    /// Calibration saved from the live controls. When present it replaces the config
-    /// file's `[calibration]`, so venue tuning (keystone etc.) survives a restart.
+    /// Calibration saved from the live controls (show size and rest included). When
+    /// present it replaces the config file's `[calibration]`, so venue tuning survives a
+    /// restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calibration: Option<Calibration>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self { scale: 1.0, rest_percent: 0.0, calibration: None }
-    }
-}
-
-impl Settings {
-    /// Rest owed after something was on for `on`, so that rest / (on + rest) = rest_percent.
-    pub fn rest_after(&self, on: Duration) -> Duration {
-        let p = f64::from(self.rest_percent.clamp(0.0, MAX_REST_PERCENT)) / 100.0;
-        on.mul_f64(p / (1.0 - p)).min(MAX_REST)
-    }
+    /// Show size and rest as older versions saved them, on their own as soon as they
+    /// changed. They still apply over the calibration until it's next saved or forgotten.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest_percent: Option<f32>,
 }
 
 /// A sub-playlist. A `group` item in the main cycle plays one (or a few) of these each
@@ -632,13 +626,12 @@ mod tests {
 
     #[test]
     fn rest_keeps_the_requested_share_of_time() {
-        let s = |p| Settings { rest_percent: p, ..Default::default() };
-        let secs = |p, on| s(p).rest_after(Duration::from_secs(on)).as_secs_f64();
+        let secs = |p, on| rest_after(p, Duration::from_secs(on)).as_secs_f64();
         assert_eq!(secs(0.0, 9), 0.0);
         assert!((secs(25.0, 9) - 3.0).abs() < 1e-6);
         assert!((secs(50.0, 8) - 8.0).abs() < 1e-6);
-        assert_eq!(s(100.0).rest_after(Duration::from_secs(10)), MAX_REST, "clamped to 90 % and capped");
-        assert_eq!(s(-5.0).rest_after(Duration::from_secs(10)), Duration::ZERO);
+        assert_eq!(rest_after(100.0, Duration::from_secs(10)), MAX_REST, "clamped to 90 % and capped");
+        assert_eq!(rest_after(-5.0, Duration::from_secs(10)), Duration::ZERO);
     }
 
     #[test]
@@ -649,9 +642,9 @@ mod tests {
         let small = Item { scale: 0.5, ..item.clone() };
         assert!(!serde_json::to_string(&item).unwrap().contains("effects"), "no effects, no clutter");
         assert!(serde_json::to_string(&small).unwrap().contains(r#""scale":0.5"#));
-        // A show.json from before sizes existed loads at full size.
+        // A show.json that saved rest on its own (before it moved into the calibration).
         let show: Show = serde_json::from_str(r#"{"settings":{"rest_percent":10}}"#).unwrap();
-        assert_eq!((show.settings.scale, show.settings.rest_percent), (1.0, 10.0));
+        assert_eq!((show.settings.scale, show.settings.rest_percent), (None, Some(10.0)));
     }
 
     /// A signup blitz: many requests changing the show at once. Every change must succeed,

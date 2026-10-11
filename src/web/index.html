@@ -38,14 +38,6 @@
       <button id="release" class="accent" hidden>Release take</button>
       <button id="blackout" class="danger">Blackout</button>
     </div>
-    <div class="card rest">
-      <label for="size">Show size <b id="size-val">100%</b></label>
-      <input type="range" id="size" min="10" max="100" step="5" value="100">
-      <small>Everything, about the centre. Smaller also redraws a little faster.</small>
-      <label for="rest">Rest between slides <b id="rest-val">0%</b></label>
-      <input type="range" id="rest" min="0" max="75" step="5" value="0">
-      <small id="rest-hint"></small>
-    </div>
   </section>
 
   <section class="panel">
@@ -200,10 +192,22 @@
           <button type="button" id="cal-forget">Use config file</button>
         </div>
       </div>
+      <div class="card rest">
+        <h3>Show size &amp; rest</h3>
+        <label for="size">Show size <b id="size-val">100%</b></label>
+        <input type="range" id="size" min="10" max="100" step="5" value="100">
+        <small>Everything, about the centre. Smaller also redraws a little faster.</small>
+        <label for="rest">Rest between slides <b id="rest-val">0%</b></label>
+        <input type="range" id="rest" min="0" max="75" step="5" value="0">
+        <small id="rest-hint"></small>
+      </div>
       <div class="card">
         <h3>Test pattern</h3>
         <p class="hint">Tune the scanners until the circle just touches the square and corners are sharp.</p>
-        <button id="take-ilda" class="accent">Show ILDA test pattern</button>
+        <div class="row">
+          <button type="button" id="take-ilda" class="accent">Show ILDA test pattern</button>
+          <button type="button" id="take-grid-pattern" class="accent">Show grid</button>
+        </div>
       </div>
       <div class="card" id="geometry">
         <h3>Keystone &amp; distortion</h3>

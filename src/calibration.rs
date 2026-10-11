@@ -33,6 +33,12 @@ pub struct Calibration {
     pub pincushion_x: f32,
     /// + makes the image taller towards its left and right sides; − shorter.
     pub pincushion_y: f32,
+    /// Show size: everything, about the centre (1.0 = full), times each item's own size.
+    /// Not part of the mapping above: it's applied before the path is planned.
+    pub size: f32,
+    /// Share of the time spent resting between playlist items: mirrors parked at centre,
+    /// laser off. For a galvo driver (or laser) that runs hot. 0 = no rest.
+    pub rest_percent: f32,
 }
 
 /// Each keystone axis is limited to this, and the two together to `MAX_KEYSTONE_SUM`,
@@ -55,6 +61,8 @@ impl Default for Calibration {
             keystone_h: 0.0,
             pincushion_x: 0.0,
             pincushion_y: 0.0,
+            size: 1.0,
+            rest_percent: 0.0,
         }
     }
 }
@@ -145,6 +153,9 @@ impl Calibration {
             };
             self.set_distortion(d, v);
         }
+        let size = crate::show::SHOW_SCALE;
+        self.size = if self.size.is_finite() { self.size.clamp(*size.start(), *size.end()) } else { 1.0 };
+        self.rest_percent = if self.rest_percent.is_finite() { self.rest_percent.clamp(0.0, crate::show::MAX_REST_PERCENT) } else { 0.0 };
         self
     }
 
@@ -169,7 +180,9 @@ impl fmt::Display for Calibration {
         writeln!(f, "keystone_v = {:.3}", self.keystone_v)?;
         writeln!(f, "keystone_h = {:.3}", self.keystone_h)?;
         writeln!(f, "pincushion_x = {:.3}", self.pincushion_x)?;
-        write!(f, "pincushion_y = {:.3}", self.pincushion_y)
+        writeln!(f, "pincushion_y = {:.3}", self.pincushion_y)?;
+        writeln!(f, "size = {:.2}", self.size)?;
+        write!(f, "rest_percent = {:.0}", self.rest_percent)
     }
 }
 

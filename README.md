@@ -120,21 +120,21 @@ shapes (a cuboctahedron station, a Cobra-style trader), not the game's data.
   and pincushion applied, and the mirror range dashed. Shows points per frame and refresh
   rate (amber under 30 Hz = visible flicker).
 - **Transport**: Prev / Hold / Next, **Blackout** (laser off, mirrors parked), Release take.
-- **Size**: show size (10–100 %, deck slider, `size <pct>`, API `{"action": "size",
-  "percent": 70}`, saved with the show) × each item's own size (10–200 %, in the item
+- **Size**: show size (10–100 %, Setup tab slider, `size <pct>`, API `{"action": "size",
+  "percent": 70}`, part of the calibration) × each item's own size (10–200 %, in the item
   editor). In a group, the slot's size multiplies its members'. Takes use the show size.
   Size is applied before the path is planned, so smaller draws less ink and redraws a bit
   faster, but only a bit (the HRV shield: 16 Hz at 100 %, 21 Hz at 60 %), since the
   pauses and jumps between strokes don't shrink. Over 100 % content can run off the
   field; the editor preview warns.
-- **Rest between slides** (0–75 % in the UI, `rest <pct>` in the terminal, saved with the
-  show): after each item the mirrors park at centre with the laser off, for a share of the
+- **Rest between slides** (0–75 % on the Setup tab, `rest <pct>` in the terminal, part of
+  the calibration): after each item the mirrors park at centre with the laser off, for a share of the
   time, e.g. 25 % = 3 s after a 9 s slide. For a galvo driver or laser that runs hot. A
   held item repeats with rests too; DJ actions (next, prev, play, take) cut a rest short.
 - **Playlist**: add/edit/reorder/skip items with a live preview and its refresh rate;
   ▶ jumps to an item. **Groups**: build sub-playlists the same way, then "+ Slot in cycle". **Take**: fire quick text, a pattern, drawing, clock or board now
   (it holds until released). **Events**, **Boards** (+1/−1 buttons for scoring),
-  **Media** (upload SVGs), **Setup** (ILDA pattern, live calibration).
+  **Media** (upload SVGs), **Setup** (show size and rest, ILDA pattern and grid, live calibration).
 
 - **Backup**: *Download backup* saves the whole show (playlist, groups, events, boards and
   scores, settings, and the SVGs) as one `.json` file. *Snapshots* keep named copies on the
@@ -306,7 +306,8 @@ stays inside the scan field. Web: Setup tab sliders apply live; terminal:
 
 ### Keeping calibration
 
-All calibration (scale, offset, flips, keystone, pincushion) is adjusted live. To keep it:
+All calibration (scale, offset, flips, keystone, pincushion, and the show size and rest
+between slides) is adjusted live. To keep it:
 
 - **Save calibration** (Setup tab, `cal save`, API `{"action": "calibration", "op": "save"}`)
   stores it in `show/show.json`. Every start then uses it, *instead of* the config
@@ -314,7 +315,10 @@ All calibration (scale, offset, flips, keystone, pincushion) is adjusted live. T
 - **Revert** (`cal revert`) drops unsaved changes. **Use config file** (`cal forget`)
   deletes the saved copy so the config's `[calibration]` applies again.
 - The Setup tab shows **Unsaved changes** whenever the live values differ from what a
-  restart would load. `cal` prints the current values as a `[calibration]` block.
+  restart would load. `cal` prints the current values as a `[calibration]` block
+  (`size = 0.80`, `rest_percent = 25` included), ready to paste into the config file.
+- Shows saved by v0.2.0 and earlier kept size and rest on their own; those values still
+  apply until the calibration is next saved, which folds them in.
 
 ## Scan budget
 

@@ -127,6 +127,9 @@ pub struct Program {
     /// Per group: the next position (in order) or the last one played (shuffle).
     rotation: HashMap<String, usize>,
     rng: u64,
+    /// Show size and rest, from the live calibration (the engine keeps them in step).
+    size: f32,
+    rest_percent: f32,
 }
 
 fn xorshift(state: &mut u64) -> u64 {
@@ -151,6 +154,8 @@ impl Program {
             rest: None,
             rotation: HashMap::new(),
             rng: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1,
+            size: 1.0,
+            rest_percent: 0.0,
         }
     }
 
@@ -187,7 +192,7 @@ impl Program {
         }
         // The item has had its time: rest if the hardware needs it, then move on
         // (or, when holding, show the same item again).
-        let rest = self.store.read().settings.rest_after(p.elapsed());
+        let rest = crate::show::rest_after(self.rest_percent, p.elapsed());
         if rest >= MIN_REST {
             self.rest = Some(Rest { until: Instant::now() + rest, repeat: self.hold });
             return true;
@@ -205,19 +210,26 @@ impl Program {
         if self.blackout || (self.rest.is_some() && self.take.is_none()) {
             return None;
         }
-        let show_scale = self.store.read().settings.scale;
+        let show_scale = self.size;
         let p = self.take.as_mut().or(self.current.as_mut())?;
         let item_scale = p.item.as_ref().map_or(1.0, |i| i.scale) * p.visit.as_ref().map_or(1.0, |v| v.scale);
         let t = p.elapsed();
         Some((p.source.as_mut(), t, show_scale * item_scale))
     }
 
-    /// Show-wide size, saved with the show.
+    /// Takes show size and rest from a (sanitized) calibration.
+    pub fn follow(&mut self, cal: &crate::calibration::Calibration) {
+        self.size = cal.size;
+        self.rest_percent = cal.rest_percent;
+    }
+
+    /// Show-wide size (part of the calibration).
     pub fn set_scale(&mut self, scale: f32) -> Result<(), String> {
         if !crate::show::SHOW_SCALE.contains(&scale) {
             return Err(format!("size must be {:.0} to {:.0} %", crate::show::SHOW_SCALE.start() * 100.0, crate::show::SHOW_SCALE.end() * 100.0));
         }
-        self.store.update(|s| { s.settings.scale = scale; Ok(()) }).map_err(|e| format!("{e:#}"))
+        self.size = scale;
+        Ok(())
     }
 
     // DJ actions put something on now, cutting any rest short.
@@ -266,12 +278,13 @@ impl Program {
         Ok(())
     }
 
-    /// Saved with the show, so it survives a restart.
+    /// Part of the calibration.
     pub fn set_rest_percent(&mut self, percent: f32) -> Result<(), String> {
         if !(0.0..=crate::show::MAX_REST_PERCENT).contains(&percent) {
             return Err(format!("rest must be 0 to {} %", crate::show::MAX_REST_PERCENT));
         }
-        self.store.update(|s| { s.settings.rest_percent = percent; Ok(()) }).map_err(|e| format!("{e:#}"))
+        self.rest_percent = percent;
+        Ok(())
     }
 
     /// Ends a take; the playlist moves on to its next item.
@@ -326,7 +339,7 @@ impl Program {
                 None => self.current.as_ref().and_then(Playing::remaining),
             },
             resting: resting.map(|r| r.until.saturating_duration_since(Instant::now()).as_secs_f32()),
-            rest_percent: self.store.read().settings.rest_percent,
+            rest_percent: self.rest_percent,
             next,
             ..Default::default()
         }

@@ -36,10 +36,19 @@ pub struct Engine {
 /// The calibration a start (or revert) uses: the one saved with the show if there is
 /// one, otherwise the config file's.
 pub fn stored_calibration(cfg: &Config, store: &ShowStore) -> (Calibration, &'static str) {
-    match store.read().settings.calibration.clone() {
-        Some(c) => (c.sanitized(), "show"),
-        None => (cfg.calibration.clone().sanitized(), "config"),
+    let show = store.read();
+    let (mut cal, source) = match show.settings.calibration.clone() {
+        Some(c) => (c, "show"),
+        None => (cfg.calibration.clone(), "config"),
+    };
+    // Show size and rest as older versions saved them, until the calibration is saved.
+    if let Some(size) = show.settings.scale {
+        cal.size = size;
     }
+    if let Some(rest) = show.settings.rest_percent {
+        cal.rest_percent = rest;
+    }
+    (cal.sanitized(), source)
 }
 
 impl Engine {
@@ -49,9 +58,11 @@ impl Engine {
         if source == "show" {
             eprintln!("calibration: saved with the show (overrides [calibration] in the config; `cal forget` to use the config's)");
         }
+        let mut program = Program::new(store.clone(), cfg.clone());
+        program.follow(&cal);
         Self {
             streamer,
-            program: Program::new(store.clone(), cfg.clone()),
+            program,
             store,
             cal,
             tick: Duration::from_secs_f32(1.0 / cfg.output.fps),
@@ -105,8 +116,16 @@ impl Engine {
             Command::Play(id) => report(self.program.play(&id)),
             Command::Hold(h) => self.program.set_hold(h),
             Command::Blackout(b) => self.program.set_blackout(b),
-            Command::Rest(p) => report(self.program.set_rest_percent(p)),
-            Command::Size(percent) => report(self.program.set_scale(percent / 100.0)),
+            Command::Rest(p) => {
+                if self.program.set_rest_percent(p).map_err(|e| eprintln!("{e}")).is_ok() {
+                    self.cal.rest_percent = p;
+                }
+            }
+            Command::Size(percent) => {
+                if self.program.set_scale(percent / 100.0).map_err(|e| eprintln!("{e}")).is_ok() {
+                    self.cal.size = percent / 100.0;
+                }
+            }
             Command::Scale(x, y) => {
                 self.cal.scale_x = x;
                 self.cal.scale_y = y;
@@ -124,7 +143,10 @@ impl Engine {
                     eprintln!("{} limited to {used:.3}", which.name());
                 }
             }
-            Command::Calibration(op) => report(self.calibration(op)),
+            Command::Calibration(op) => {
+                report(self.calibration(op));
+                self.program.follow(&self.cal);
+            }
             Command::Shift(us) => {
                 if self.streamer.set_laser_shift(us) {
                     eprintln!("laser shift {us} µs (put shift_us = {us} under [laser_pin] to keep it)");
@@ -173,7 +195,12 @@ impl Engine {
             CalOp::Print => eprintln!("{}", self.cal),
             CalOp::Save => {
                 let cal = self.cal.clone();
-                self.store.update(|s| { s.settings.calibration = Some(cal); Ok(()) }).map_err(err)?;
+                self.store
+                    .update(|s| {
+                        s.settings = crate::show::Settings { calibration: Some(cal), ..Default::default() };
+                        Ok(())
+                    })
+                    .map_err(err)?;
                 eprintln!("calibration saved with the show");
             }
             CalOp::Revert => {
@@ -181,7 +208,7 @@ impl Engine {
                 eprintln!("calibration reverted");
             }
             CalOp::Forget => {
-                self.store.update(|s| { s.settings.calibration = None; Ok(()) }).map_err(err)?;
+                self.store.update(|s| { s.settings = Default::default(); Ok(()) }).map_err(err)?;
                 self.cal = self.cfg.calibration.clone().sanitized();
                 eprintln!("saved calibration removed; using the config file's");
             }
@@ -261,6 +288,30 @@ mod tests {
         // Out-of-range values saved by hand are clamped on load.
         reopened.update(|s| { s.settings.calibration = Some(Calibration { keystone_h: 3.0, ..Default::default() }); Ok(()) }).unwrap();
         assert_eq!(stored_calibration(&cfg, &reopened).0.keystone_h, crate::calibration::MAX_KEYSTONE);
+        reopened.update(|s| { s.settings.calibration = Some(Calibration { size: 7.0, rest_percent: -3.0, ..Default::default() }); Ok(()) }).unwrap();
+        let clamped = stored_calibration(&cfg, &reopened).0;
+        assert_eq!((clamped.size, clamped.rest_percent), (1.0, 0.0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn size_and_rest_saved_the_old_way_apply_until_the_calibration_is_saved() {
+        let dir = std::env::temp_dir().join(format!("hrv-engine-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("show.json"), r#"{"settings":{"scale":0.6,"rest_percent":20}}"#).unwrap();
+        let store = ShowStore::open(&dir).unwrap();
+        let mut cfg = Config::default();
+        cfg.calibration.size = 0.9;
+        let (cal, source) = stored_calibration(&cfg, &store);
+        assert_eq!((cal.size, cal.rest_percent, source), (0.6, 20.0, "config"), "old values win over the config's");
+
+        // Saving folds them into the calibration and drops the old copies.
+        store.update(|s| { s.settings = crate::show::Settings { calibration: Some(cal.clone()), ..Default::default() }; Ok(()) }).unwrap();
+        let json = std::fs::read_to_string(dir.join("show.json")).unwrap();
+        assert!(json.contains(r#""size": 0.6"#) || json.contains(r#""size":0.6"#), "{json}");
+        assert!(!json.contains(r#""scale""#), "{json}");
+        assert_eq!(stored_calibration(&cfg, &store), (cal, "show"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

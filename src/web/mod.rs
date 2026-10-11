@@ -261,7 +261,7 @@ fn svg_response(app: &App, content: &Content, item_scale: f32, effects: &Effects
         c => c.clone(),
     };
     let (content, t) = content.for_preview(&app.cfg.text);
-    let scale = item_scale * app.store.read().settings.scale;
+    let scale = item_scale * app.now.lock().unwrap_or_else(|e| e.into_inner()).calibration.size;
     let mut src = content.build(&app.cfg, &app.store)?;
     if !effects.is_none() {
         src = Box::new(FxSource::open_ended(src, effects.clone()));
