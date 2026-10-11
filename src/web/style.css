@@ -67,6 +67,7 @@ label.chk input { width: auto; margin: 0; }
 .transport { display: flex; gap: 8px; }
 .transport button { flex: 1; min-height: 48px; }
 .rest { margin: 0; }
+.rest label + input + small { display: block; margin-bottom: 10px; }
 .slider { margin: 12px 0; }
 .cal-store { position: sticky; top: 64px; z-index: 2; }
 .cal-state { flex: 1; min-width: 160px; }

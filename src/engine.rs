@@ -25,6 +25,8 @@ pub struct Engine {
     tick: Duration,
     /// Last drawing sent, so unchanged frames aren't re-optimized and re-sent.
     last: Option<Drawing>,
+    /// Size the last frame was drawn at; a change re-renders static content too.
+    last_scale: f32,
     frame_points: usize,
     dirty: bool,
     now_playing: Arc<Mutex<NowPlaying>>,
@@ -54,6 +56,7 @@ impl Engine {
             tick: Duration::from_secs_f32(1.0 / cfg.output.fps),
             cfg,
             last: None,
+            last_scale: 1.0,
             frame_points: 0,
             dirty: true,
             now_playing,
@@ -101,6 +104,7 @@ impl Engine {
             Command::Hold(h) => self.program.set_hold(h),
             Command::Blackout(b) => self.program.set_blackout(b),
             Command::Rest(p) => report(self.program.set_rest_percent(p)),
+            Command::Size(percent) => report(self.program.set_scale(percent / 100.0)),
             Command::Scale(x, y) => {
                 self.cal.scale_x = x;
                 self.cal.scale_y = y;
@@ -138,11 +142,15 @@ impl Engine {
             self.dirty = true;
         }
         let drawing = match self.program.active() {
-            Some((src, t)) => {
+            Some((src, t, scale)) => {
+                if scale != self.last_scale {
+                    self.last_scale = scale;
+                    self.dirty = true;
+                }
                 if src.is_static() && !self.dirty {
                     return;
                 }
-                src.drawing(t)
+                src.drawing(t).scaled(scale)
             }
             None => Drawing::default(),
         };

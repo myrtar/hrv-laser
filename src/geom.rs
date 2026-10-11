@@ -90,3 +90,15 @@ impl Polyline {
 pub struct Drawing {
     pub paths: Vec<Polyline>,
 }
+
+impl Drawing {
+    /// Scaled about the centre of the field.
+    pub fn scaled(mut self, k: f32) -> Self {
+        if k != 1.0 {
+            for p in self.paths.iter_mut().flat_map(|p| &mut p.points) {
+                *p = *p * k;
+            }
+        }
+        self
+    }
+}

@@ -97,6 +97,8 @@ struct Visit {
     group: String,
     name: String,
     left: usize,
+    /// The slot item's size, applied on top of each member's.
+    scale: f32,
 }
 
 /// A cool-down between items: output parked and dark until `until`.
@@ -197,13 +199,24 @@ impl Program {
     }
 
     /// The source to draw and how long it has been on, or None for blackout/nothing.
-    pub fn active(&mut self) -> Option<(&mut dyn Source, Duration)> {
+    /// Also the size to draw it at: show size × item size (× group slot size).
+    pub fn active(&mut self) -> Option<(&mut dyn Source, Duration, f32)> {
         if self.blackout || (self.rest.is_some() && self.take.is_none()) {
             return None;
         }
+        let show_scale = self.store.read().settings.scale;
         let p = self.take.as_mut().or(self.current.as_mut())?;
+        let item_scale = p.item.as_ref().map_or(1.0, |i| i.scale) * p.visit.as_ref().map_or(1.0, |v| v.scale);
         let t = p.elapsed();
-        Some((p.source.as_mut(), t))
+        Some((p.source.as_mut(), t, show_scale * item_scale))
+    }
+
+    /// Show-wide size, saved with the show.
+    pub fn set_scale(&mut self, scale: f32) -> Result<(), String> {
+        if !crate::show::SHOW_SCALE.contains(&scale) {
+            return Err(format!("size must be {:.0} to {:.0} %", crate::show::SHOW_SCALE.start() * 100.0, crate::show::SHOW_SCALE.end() * 100.0));
+        }
+        self.store.update(|s| { s.settings.scale = scale; Ok(()) }).map_err(|e| format!("{e:#}"))
     }
 
     // DJ actions put something on now, cutting any rest short.
@@ -325,18 +338,18 @@ impl Program {
     /// Starts a main-playlist item; a group slot starts a visit to its group.
     fn start_slot(&mut self, item: Item) -> anyhow::Result<Playing> {
         match &item.content {
-            Content::Group { group, count } => self.start_visit(item.id.clone(), group, count.max(&1) - 1),
+            Content::Group { group, count } => self.start_visit(item.id.clone(), group, count.max(&1) - 1, item.scale),
             _ => self.start(item),
         }
     }
 
     /// Plays the group's next member under `slot`, with `left` more to come this visit.
-    fn start_visit(&mut self, slot: String, group: &str, left: usize) -> anyhow::Result<Playing> {
+    fn start_visit(&mut self, slot: String, group: &str, left: usize, scale: f32) -> anyhow::Result<Playing> {
         let (member, name) = self.pick(group).ok_or_else(|| anyhow::anyhow!("group {group:?} has nothing playable"))?;
         let mut p = self.start(member)?;
         p.label = format!("{} · {name}", p.label);
         p.slot = Some(slot);
-        p.visit = Some(Visit { group: group.into(), name, left });
+        p.visit = Some(Visit { group: group.into(), name, left, scale });
         Ok(p)
     }
 
@@ -366,7 +379,7 @@ impl Program {
     fn advance(&mut self) -> bool {
         let visit = self.current.as_ref().and_then(|p| Some((p.slot.clone()?, p.visit.clone()?)));
         if let Some((slot, v)) = visit.filter(|(_, v)| v.left > 0) {
-            if let Ok(p) = self.start_visit(slot, &v.group, v.left - 1) {
+            if let Ok(p) = self.start_visit(slot, &v.group, v.left - 1, v.scale) {
                 self.current = Some(p);
                 return true;
             }
@@ -416,7 +429,7 @@ impl Program {
             return false;
         };
         let (Some(slot), Some(item)) = (cur.slot.clone(), cur.item.clone()) else { return false };
-        let (visit, started) = (cur.visit.clone(), cur.started);
+        let (mut visit, started) = (cur.visit.clone(), cur.started);
         // The slot must still be in the playlist and enabled; a group member must still be
         // in its group and enabled.
         let (pos, slot_ok, latest) = {
@@ -432,6 +445,14 @@ impl Program {
         };
         if let Some(p) = pos {
             self.index = Some(p);
+            // A resized group slot applies to the member already on.
+            if let (Some(v), Some(c)) = (visit.as_mut(), self.current.as_mut()) {
+                let slot_scale = self.store.read().items[p].scale;
+                v.scale = slot_scale;
+                if let Some(cv) = c.visit.as_mut() {
+                    cv.scale = slot_scale;
+                }
+            }
         }
         if !slot_ok {
             return self.step(1);
@@ -484,7 +505,7 @@ mod tests {
     }
 
     fn slot(id: &str, group: &str, count: usize) -> Item {
-        Item { id: id.into(), enabled: true, seconds: 0.0, content: Content::Group { group: group.into(), count } }
+        Item { id: id.into(), enabled: true, seconds: 0.0, scale: 1.0, content: Content::Group { group: group.into(), count } }
     }
 
     /// What's on, by its text: "A", or "X · FUN" for a group member.
@@ -493,7 +514,7 @@ mod tests {
     }
 
     fn text(id: &str, seconds: f32) -> Item {
-        Item { id: id.into(), enabled: true, seconds, content: Content::Text { text: id.to_uppercase() } }
+        Item { id: id.into(), enabled: true, seconds, scale: 1.0, content: Content::Text { text: id.to_uppercase() } }
     }
 
     fn on(p: &Program) -> Option<String> {
@@ -504,7 +525,7 @@ mod tests {
     fn cycles_skips_disabled_and_unplayable_and_wraps() {
         let mut off = text("b", 1.0);
         off.enabled = false;
-        let orphan = Item { id: "c".into(), enabled: true, seconds: 1.0, content: Content::Countdown { event: "gone".into(), after_text: "X".into() } };
+        let orphan = Item { id: "c".into(), enabled: true, seconds: 1.0, scale: 1.0, content: Content::Countdown { event: "gone".into(), after_text: "X".into() } };
         let (mut p, _store, dir) = program(vec![text("a", 1.0), off, orphan, text("d", 1.0)]);
         assert!(p.update());
         assert_eq!(on(&p).as_deref(), Some("a"));
@@ -667,6 +688,33 @@ mod tests {
         store.update(|s| { s.groups[0].items.remove(0); Ok(()) }).unwrap();
         assert!(p.update());
         assert_eq!(label(&p), "B", "member deleted: the cycle moves on");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn size_multiplies_show_slot_and_member() {
+        let (mut p, store, dir) = with_groups(vec![slot("g", "fun", 1), text("b", 5.0)], vec![group("fun", false, &["x"])]);
+        store
+            .update(|s| {
+                s.items[0].scale = 0.5;
+                s.items[1].scale = 1.5;
+                s.groups[0].items[0].scale = 0.8;
+                Ok(())
+            })
+            .unwrap();
+        p.update();
+        assert!((p.active().unwrap().2 - 0.4).abs() < 1e-6, "slot 0.5 × member 0.8");
+        p.set_scale(0.5).unwrap();
+        assert!((p.active().unwrap().2 - 0.2).abs() < 1e-6, "× show 0.5");
+        store.update(|s| { s.items[0].scale = 1.0; Ok(()) }).unwrap();
+        p.update();
+        assert!((p.active().unwrap().2 - 0.4).abs() < 1e-6, "resized slot applies to the member on air");
+        p.next();
+        assert!((p.active().unwrap().2 - 0.75).abs() < 1e-6, "b: 1.5 × 0.5");
+        p.take(Content::Pattern { name: "ilda".into() }).unwrap();
+        assert!((p.active().unwrap().2 - 0.5).abs() < 1e-6, "takes use the show size only");
+        assert!(p.set_scale(1.5).is_err());
+        assert!(p.set_scale(0.05).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -10,7 +10,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -27,7 +27,7 @@ use crate::optimizer;
 use crate::preview;
 use crate::program::NowPlaying;
 use crate::scope::Scope;
-use crate::show::{slug, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore};
+use crate::show::{slug, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore, ITEM_SCALE};
 use crate::source::{anim, Content, SvgSource, TestPattern};
 
 #[derive(Clone)]
@@ -157,6 +157,7 @@ enum Control {
     Hold { on: bool },
     Blackout { on: bool },
     Rest { percent: f32 },
+    Size { percent: f32 },
     Scale { x: f32, y: f32 },
     Offset { x: f32, y: f32 },
     Flip { axis: Axis },
@@ -182,6 +183,13 @@ async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<St
             }
             Command::Rest(percent)
         }
+        Control::Size { percent } => {
+            let range = crate::show::SHOW_SCALE;
+            if !range.contains(&(percent / 100.0)) {
+                return Err(anyhow!("size must be {:.0} to {:.0} %", range.start() * 100.0, range.end() * 100.0).into());
+            }
+            Command::Size(percent)
+        }
         Control::Scale { x, y } => Command::Scale(x, y),
         Control::Offset { x, y } => Command::Offset(x, y),
         Control::Flip { axis } => Command::Flip(axis),
@@ -203,7 +211,8 @@ async fn take(State(app): State<App>, Json(content): Json<Content>) -> ApiResult
     send(&app, Command::Take(content))
 }
 
-fn svg_response(app: &App, content: &Content) -> ApiResult<Response> {
+/// Previews at the size the item will be drawn: its own size × the show's.
+fn svg_response(app: &App, content: &Content, item_scale: f32) -> ApiResult<Response> {
     // A group slot previews as the first thing it would play.
     let content = match content {
         Content::Group { group, .. } => {
@@ -215,18 +224,31 @@ fn svg_response(app: &App, content: &Content) -> ApiResult<Response> {
         c => c.clone(),
     };
     let (content, t) = content.for_preview(&app.cfg.text);
-    let drawing = content.build(&app.cfg, &app.store)?.drawing(t);
+    let scale = item_scale * app.store.read().settings.scale;
+    let drawing = content.build(&app.cfg, &app.store)?.drawing(t).scaled(scale);
     let frame = optimizer::optimize(&drawing, &app.cfg.optimizer);
     let refresh = app.cfg.output.pps as f32 / frame.len().max(1) as f32;
+    // Over 100 % some content runs off the field and is flattened at the edge.
+    let clipped = frame.iter().any(|p| p.pos.x.abs() > 1.0 || p.pos.y.abs() > 1.0);
     Ok((
-        [(header::CONTENT_TYPE, "image/svg+xml".to_string()), (header::HeaderName::from_static("x-refresh-hz"), format!("{refresh:.0}"))],
+        [
+            (header::CONTENT_TYPE, "image/svg+xml".to_string()),
+            (header::HeaderName::from_static("x-refresh-hz"), format!("{refresh:.0}")),
+            (header::HeaderName::from_static("x-clipped"), clipped.to_string()),
+        ],
         preview::frame_to_svg(&frame),
     )
         .into_response())
 }
 
-async fn preview_content(State(app): State<App>, Json(content): Json<Content>) -> ApiResult<Response> {
-    svg_response(&app, &content)
+#[derive(Deserialize)]
+struct PreviewQuery {
+    /// Item size for an unsaved item being edited; default 1.
+    scale: Option<f32>,
+}
+
+async fn preview_content(State(app): State<App>, Query(q): Query<PreviewQuery>, Json(content): Json<Content>) -> ApiResult<Response> {
+    svg_response(&app, &content, q.scale.unwrap_or(1.0).clamp(*ITEM_SCALE.start(), *ITEM_SCALE.end()))
 }
 
 
@@ -236,11 +258,22 @@ struct NewItem {
     enabled: bool,
     #[serde(default)]
     seconds: f32,
+    #[serde(default = "one")]
+    scale: f32,
     content: Content,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+/// Sizes outside the range are clamped rather than refused: a slider can't do harm.
+fn item_scale(s: f32) -> f32 {
+    if s.is_finite() { s.clamp(*ITEM_SCALE.start(), *ITEM_SCALE.end()) } else { 1.0 }
 }
 
 /// `in_group`: content for a group member, which can't itself be a group.
@@ -287,7 +320,7 @@ fn add_item(app: &App, group: Option<&str>, new: NewItem) -> ApiResult<Json<Item
         let base: String = new.content.label(show).chars().take(24).collect();
         let list = list_mut(show, group)?;
         let id = unique_id(&base, list.iter().map(|i| i.id.as_str()));
-        let item = Item { id, enabled: new.enabled, seconds: new.seconds.max(0.0), content: new.content };
+        let item = Item { id, enabled: new.enabled, seconds: new.seconds.max(0.0), scale: item_scale(new.scale), content: new.content };
         list.push(item.clone());
         Ok(item)
     })?;
@@ -297,6 +330,7 @@ fn add_item(app: &App, group: Option<&str>, new: NewItem) -> ApiResult<Json<Item
 fn replace_item(app: &App, group: Option<&str>, id: String, mut item: Item) -> ApiResult<StatusCode> {
     item.id = id.clone();
     item.seconds = item.seconds.max(0.0);
+    item.scale = item_scale(item.scale);
     app.store.update(|show| {
         check_content(app, &item.content, show, group.is_some())?;
         let slot = list_mut(show, group)?.iter_mut().find(|i| i.id == id).ok_or_else(|| anyhow!("no item {id:?}"))?;
@@ -348,9 +382,9 @@ fn item_preview(app: &App, group: Option<&str>, id: &str) -> ApiResult<Response>
             None => &show.items,
             Some(g) => &show.group(g).ok_or_else(|| anyhow!("no group {g:?}"))?.items,
         };
-        list.iter().find(|i| i.id == id).map(|i| i.content.clone()).ok_or_else(|| anyhow!("no item {id:?}"))?
+        list.iter().find(|i| i.id == id).map(|i| (i.content.clone(), i.scale)).ok_or_else(|| anyhow!("no item {id:?}"))?
     };
-    svg_response(app, &content)
+    svg_response(app, &content.0, content.1)
 }
 
 async fn create_item(State(app): State<App>, Json(new): Json<NewItem>) -> ApiResult<Json<Item>> {

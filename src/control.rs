@@ -47,6 +47,8 @@ pub enum Command {
     Blackout(bool),
     /// Percent of the time to rest (parked, dark) between items, to let hardware cool.
     Rest(f32),
+    /// Show-wide size, percent.
+    Size(f32),
     /// Per-axis scale; one value sets both.
     Scale(f32, f32),
     Offset(f32, f32),
@@ -64,7 +66,7 @@ pub enum Command {
 impl Command {
     pub const HELP: &'static str = "commands: pattern <name> | anim <name> | svg <file> | trace <file> | text <words> | marquee <words> \
                                     | countdown <event> | board <id> | release | next | prev | play <item> \
-                                    | hold | auto | blank | unblank | rest <percent> | scale <s> [<sy>] | offset <x> <y> \
+                                    | hold | auto | blank | unblank | rest <percent> | size <percent> | scale <s> [<sy>] | offset <x> <y> \
                                     | flip x|y | swap | keystone v|h <k> | pincushion x|y <k> | shift <us> | cal [save|revert|forget] | status | quit";
 
     pub fn parse(line: &str) -> Result<Self> {
@@ -103,6 +105,7 @@ impl Command {
             ["blank" | "blackout"] => Self::Blackout(true),
             ["unblank"] => Self::Blackout(false),
             ["rest", p] => Self::Rest(num(p.trim_end_matches('%'))?),
+            ["size", p] => Self::Size(num(p.trim_end_matches('%'))?),
             ["scale", s] => Self::Scale(num(s)?, num(s)?),
             ["scale", sx, sy] => Self::Scale(num(sx)?, num(sy)?),
             ["offset", x, y] => Self::Offset(num(x)?, num(y)?),
@@ -199,5 +202,6 @@ mod tests {
         assert_eq!(Command::parse("release").unwrap(), Command::Release);
         assert_eq!(Command::parse("rest 25%").unwrap(), Command::Rest(25.0));
         assert_eq!(Command::parse("rest 0").unwrap(), Command::Rest(0.0));
+        assert_eq!(Command::parse("size 80%").unwrap(), Command::Size(80.0));
     }
 }

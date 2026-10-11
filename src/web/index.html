@@ -38,6 +38,9 @@
       <button id="blackout" class="danger">Blackout</button>
     </div>
     <div class="card rest">
+      <label for="size">Show size <b id="size-val">100%</b></label>
+      <input type="range" id="size" min="10" max="100" step="5" value="100">
+      <small>Everything, about the centre. Smaller also redraws a little faster.</small>
       <label for="rest">Rest between slides <b id="rest-val">0%</b></label>
       <input type="range" id="rest" min="0" max="75" step="5" value="0">
       <small id="rest-hint"></small>
@@ -76,8 +79,12 @@
               </select>
             </label>
             <div id="kind-fields"></div>
-            <label>Seconds on screen <input name="seconds" type="number" min="0" step="0.5" value="8">
-              <small>0 = until done (marquee pass, all board pages)</small></label>
+            <div class="row">
+              <label>Seconds on screen <input name="seconds" type="number" min="0" step="0.5" value="8">
+                <small>0 = until done</small></label>
+              <label>Size % <input name="size" type="number" min="10" max="200" step="5" value="100">
+                <small>of its natural size</small></label>
+            </div>
             <label class="chk"><input name="enabled" type="checkbox" checked> In the cycle</label>
           </div>
           <div class="preview-box">

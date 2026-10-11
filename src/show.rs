@@ -22,12 +22,30 @@ pub struct Item {
     /// Seconds on screen; 0 = until the content is done (a marquee pass, all board pages).
     #[serde(default)]
     pub seconds: f32,
+    /// Size relative to the content's natural size, about the centre (1.0 = as is). Applied
+    /// before the path is planned, so smaller draws less ink and redraws a little faster
+    /// (the per-stroke pauses and jumps don't shrink).
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub scale: f32,
     pub content: Content,
 }
 
 fn yes() -> bool {
     true
 }
+
+fn one() -> f32 {
+    1.0
+}
+
+fn is_one(v: &f32) -> bool {
+    *v == 1.0
+}
+
+/// Per-item size range. Above 1.0 content can run off the field (it's flattened at the edge).
+pub const ITEM_SCALE: std::ops::RangeInclusive<f32> = 0.1..=2.0;
+/// Show-wide size range.
+pub const SHOW_SCALE: std::ops::RangeInclusive<f32> = 0.1..=1.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {
@@ -122,9 +140,11 @@ pub const MAX_REST_PERCENT: f32 = 90.0;
 const MAX_REST: Duration = Duration::from_secs(60);
 
 /// Operating settings that should survive a restart at the venue.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Size of everything shown, about the centre (1.0 = full). Multiplies item sizes.
+    pub scale: f32,
     /// Share of the time spent resting between playlist items: mirrors parked at centre,
     /// laser off. For a galvo driver (or laser) that runs hot. 0 = no rest.
     pub rest_percent: f32,
@@ -132,6 +152,12 @@ pub struct Settings {
     /// file's `[calibration]`, so venue tuning (keystone etc.) survives a restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calibration: Option<Calibration>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { scale: 1.0, rest_percent: 0.0, calibration: None }
+    }
 }
 
 impl Settings {
@@ -199,7 +225,7 @@ impl Show {
     fn demo() -> Self {
         let now = Local::now().naive_local();
         let at = |hours: i64| (now + chrono::Duration::hours(hours)).with_nanosecond_zero();
-        let item = |id: &str, seconds: f32, content: Content| Item { id: id.into(), enabled: true, seconds, content };
+        let item = |id: &str, seconds: f32, content: Content| Item { id: id.into(), enabled: true, seconds, scale: 1.0, content };
         let teams = |scores: [f64; 3]| -> Vec<Entry> {
             ["TEAM A", "TEAM B", "TEAM C"].iter().zip(scores).map(|(n, score)| Entry { name: (*n).into(), score }).collect()
         };
@@ -402,6 +428,18 @@ mod tests {
         assert!((secs(50.0, 8) - 8.0).abs() < 1e-6);
         assert_eq!(s(100.0).rest_after(Duration::from_secs(10)), MAX_REST, "clamped to 90 % and capped");
         assert_eq!(s(-5.0).rest_after(Duration::from_secs(10)), Duration::ZERO);
+    }
+
+    #[test]
+    fn sizes_default_to_full_and_are_omitted_from_json_when_full() {
+        let item: Item = serde_json::from_str(r#"{"id":"a","content":{"kind":"text","text":"A"}}"#).unwrap();
+        assert_eq!(item.scale, 1.0);
+        assert!(!serde_json::to_string(&item).unwrap().contains("scale"));
+        let small = Item { scale: 0.5, ..item };
+        assert!(serde_json::to_string(&small).unwrap().contains(r#""scale":0.5"#));
+        // A show.json from before sizes existed loads at full size.
+        let show: Show = serde_json::from_str(r#"{"settings":{"rest_percent":10}}"#).unwrap();
+        assert_eq!((show.settings.scale, show.settings.rest_percent), (1.0, 10.0));
     }
 
     #[test]

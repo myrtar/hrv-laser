@@ -53,6 +53,13 @@ The starter show's shuffled ANIMATIONS group plays one each time round, includin
 - **Live scope**: the exact points going to the DAC, after calibration, as they're sent.
   Shows points per frame and refresh rate (amber under 30 Hz = visible flicker).
 - **Transport**: Prev / Hold / Next, **Blackout** (laser off, mirrors parked), Release take.
+- **Size**: show size (10–100 %, deck slider, `size <pct>`, API `{"action": "size",
+  "percent": 70}`, saved with the show) × each item's own size (10–200 %, in the item
+  editor). In a group, the slot's size multiplies its members'. Takes use the show size.
+  Size is applied before the path is planned, so smaller draws less ink and redraws a bit
+  faster, but only a bit (the HRV shield: 16 Hz at 100 %, 21 Hz at 60 %), since the
+  pauses and jumps between strokes don't shrink. Over 100 % content can run off the
+  field; the editor preview warns.
 - **Rest between slides** (0–75 % in the UI, `rest <pct>` in the terminal, saved with the
   show): after each item the mirrors park at centre with the laser off, for a share of the
   time, e.g. 25 % = 3 s after a 9 s slide. For a galvo driver or laser that runs hot. A
@@ -194,7 +201,7 @@ resampled from `pps` to the card rate. Things to know:
 
 1. **Helios DAC backend** (USB, ILDA levels, has a blanking channel) once the galvo checks out on a sound card.
 2. **Calibration extras**: rotation, keystone, safety clip zone.
-3. **Show extras**: ILDA (.ild) file import (the official ILDA test frame), transitions, per-item scale.
+3. **Show extras**: ILDA (.ild) file import (the official ILDA test frame), transitions, per-item position.
 4. **Pi extras**: RT priority / CPU isolation for the output thread.
 
 ## Keystone and distortion
