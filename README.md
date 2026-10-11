@@ -50,8 +50,11 @@ The starter show's shuffled ANIMATIONS group plays one each time round, includin
 
 ## Web UI (DJ console)
 
-- **Live scope**: the exact points going to the DAC, after calibration, as they're sent.
-  Shows points per frame and refresh rate (amber under 30 Hz = visible flicker).
+- **Live scope**: the points as they're sent, in two views. Normally **on the wall**: the
+  content as the audience sees it, rectified (calibration taken out). On the **Setup**
+  tab, **to the mirrors**: exactly what the DAC gets, with scale, offset, flips, keystone
+  and pincushion applied, and the mirror range dashed. Shows points per frame and refresh
+  rate (amber under 30 Hz = visible flicker).
 - **Transport**: Prev / Hold / Next, **Blackout** (laser off, mirrors parked), Release take.
 - **Size**: show size (10–100 %, deck slider, `size <pct>`, API `{"action": "size",
   "percent": 70}`, saved with the show) × each item's own size (10–200 %, in the item
@@ -87,7 +90,7 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 | `POST /api/groups/{id}/items`, `PUT`/`DELETE /api/groups/{id}/items/{item}`, `PUT /api/groups/{id}/order` | a group's items |
 | `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` as `2026-10-17T09:00:00`) |
 | `POST /api/preview` | content → SVG of the optimized frame (`X-Refresh-Hz` header) |
-| `GET /ws` | binary scope points (5 bytes: x, y as i16 LE, drive u8) + JSON status |
+| `GET /ws` | binary scope points (5 bytes: x, y as i16 LE, drive u8) + JSON status; send text `dac` or `floor` to pick the view |
 
 ```
 curl -u dj:PASSWORD -H 'Content-Type: application/json' \
@@ -129,7 +132,7 @@ about bit depth or hardware. Bit depth is a single number applied in `dac::quant
 | `font` | Hershey single-stroke font (data + NOTICE in `assets/hershey`) |
 | `optimizer` | Stroke ordering (nearest-neighbour + 2-opt), resample to max step, blanked eased travel, dwell |
 | `frame` | `LaserPoint`, `Frame` — one entry per DAC sample |
-| `output` | Real-time thread: never stops scanning, blanked transition between frames, parks beam on exit |
+| `output` | Real-time thread: never stops scanning, applies calibration per point, blanked transition between frames, parks beam on exit |
 | `laser` | Intensity → drive: `ttl` (on/off) or `analog` (dimmable, with lasing threshold) |
 | `gate` | Laser on/off on a GPIO pin, timed against DAC latency; off on exit, watchdog off on stall |
 | `calibration` | Content space → scan field: swap, flip, scale, offset, then keystone (perspective) and pincushion correction; all live-adjustable |

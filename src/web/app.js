@@ -630,7 +630,29 @@ function wireGeometry() {
 
 // ---------- scope ----------
 
-const scope = { canvas: null, ctx: null, queue: [], last: null, showBlank: false };
+const scope = { canvas: null, ctx: null, queue: [], last: null, showBlank: false, view: 'floor', socket: null };
+
+const VIEW_LABELS = {
+  floor: ['On the wall', 'What the audience sees: the content, rectified (calibration taken out).'],
+  dac: ['To the mirrors (calibrated)', 'Exactly what the DAC gets: scale, offset, flips, keystone and pincushion applied. Dashed box = mirror range.'],
+};
+
+/** 'floor' everywhere except the Setup tab, which shows the calibrated DAC output. */
+function setScopeView(view) {
+  if (view === scope.view) return;
+  scope.view = view;
+  scope.queue = [];
+  scope.last = null;
+  if (scope.ctx) {
+    scope.ctx.fillStyle = '#020403';
+    scope.ctx.fillRect(0, 0, scope.canvas.width, scope.canvas.height);
+  }
+  const label = $('#scope-view');
+  label.textContent = VIEW_LABELS[view][0];
+  label.title = VIEW_LABELS[view][1];
+  label.className = 'scope-label ' + view;
+  if (scope.socket && scope.socket.readyState === WebSocket.OPEN) scope.socket.send(view);
+}
 
 function setupScope() {
   const c = $('#scope');
@@ -663,6 +685,13 @@ function drawScope() {
   ctx.globalCompositeOperation = 'source-over';
   ctx.fillStyle = 'rgba(2, 4, 3, 0.25)';
   ctx.fillRect(0, 0, w, ht);
+  if (scope.view === 'dac') {
+    ctx.setLineDash([4, 6]);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(255, 176, 32, 0.35)';
+    ctx.strokeRect(0.5, 0.5, w - 1, ht - 1);
+    ctx.setLineDash([]);
+  }
 
   const q = scope.queue;
   scope.queue = [];
@@ -698,7 +727,11 @@ function drawScope() {
 function connect() {
   const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => $('#conn').classList.add('ok');
+  scope.socket = ws;
+  ws.onopen = () => {
+    $('#conn').classList.add('ok');
+    ws.send(scope.view);
+  };
   ws.onmessage = (m) => {
     if (typeof m.data === 'string') renderNow(JSON.parse(m.data));
     else onPoints(m.data);
@@ -716,6 +749,7 @@ function wire() {
   $$('.tabs button').forEach((b) => b.addEventListener('click', () => {
     $$('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
     $$('.tab').forEach((t) => { t.hidden = t.id !== 'tab-' + b.dataset.tab; });
+    setScopeView(b.dataset.tab === 'setup' ? 'dac' : 'floor');
   }));
 
   $('#prev').onclick = () => control('prev');
@@ -817,6 +851,7 @@ function wire() {
 wire();
 wireGeometry();
 setupScope();
+$('#scope-view').title = VIEW_LABELS.floor[1];
 connect();
 refresh().catch((e) => toast(e.message));
 setInterval(() => refresh(true).catch(() => {}), 5000);

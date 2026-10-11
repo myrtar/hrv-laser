@@ -26,7 +26,7 @@ use crate::control::{Axis, CalOp, Command};
 use crate::optimizer;
 use crate::preview;
 use crate::program::NowPlaying;
-use crate::scope::Scope;
+use crate::scope::{Scope, View};
 use crate::show::{slug, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore, ITEM_SCALE};
 use crate::source::{anim, Content, SvgSource, TestPattern};
 
@@ -659,16 +659,18 @@ async fn ws(ws: WebSocketUpgrade, State(app): State<App>) -> Response {
 }
 
 /// Scope points every 33 ms (binary, see `scope::ScopePoint`), status every ~250 ms (JSON).
+/// The browser picks the view by sending the text "dac" (Setup tab) or "floor" (default).
 async fn stream(mut socket: WebSocket, app: App) {
     const MAX_POINTS: usize = 4000;
     let mut cursor = 0;
+    let mut view = View::Floor;
     let mut tick = tokio::time::interval(Duration::from_millis(33));
     let mut n: u32 = 0;
     loop {
         tokio::select! {
             _ = tick.tick() => {
                 let mut buf = Vec::new();
-                app.scope.read_since(&mut cursor, MAX_POINTS, &mut buf);
+                app.scope.read_since(&mut cursor, MAX_POINTS, view, &mut buf);
                 if !buf.is_empty() && socket.send(Message::Binary(buf.into())).await.is_err() {
                     break;
                 }
@@ -683,6 +685,11 @@ async fn stream(mut socket: WebSocket, app: App) {
             }
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(Message::Text(t))) => match t.as_str() {
+                    "dac" => view = View::Dac,
+                    "floor" => view = View::Floor,
+                    _ => {}
+                },
                 _ => {}
             }
         }

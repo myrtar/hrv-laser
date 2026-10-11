@@ -4,12 +4,13 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 
+use crate::calibration::Calibration;
 use crate::dac::{quantize, Dac};
 use crate::frame::{Frame, LaserPoint};
 use crate::gate::LaserGate;
@@ -30,6 +31,7 @@ pub struct Streamer {
     frames: Sender<Arc<Frame>>,
     stop: Arc<AtomicBool>,
     stats: Arc<StreamStats>,
+    calibration: Arc<Mutex<Calibration>>,
     laser_shift: Option<Arc<AtomicI64>>,
     handle: Option<JoinHandle<Result<()>>>,
 }
@@ -50,14 +52,24 @@ impl Streamer {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(StreamStats::default());
+        let calibration = Arc::new(Mutex::new(Calibration::default()));
         let laser_shift = gate.as_ref().map(LaserGate::shift_handle);
         let handle = std::thread::Builder::new().name("laser-output".into()).spawn({
-            let (stop, stats) = (stop.clone(), stats.clone());
-            move || run(dac, gate, scope, rx, stop, stats, opt, laser, pps, chunk.max(1))
+            let (stop, stats, cal) = (stop.clone(), stats.clone(), calibration.clone());
+            move || run(dac, gate, scope, rx, stop, stats, cal, opt, laser, pps, chunk.max(1))
         })?;
-        Ok(Self { frames: tx, stop, stats, laser_shift, handle: Some(handle) })
+        Ok(Self { frames: tx, stop, stats, calibration, laser_shift, handle: Some(handle) })
     }
 
+    /// Calibration for the points sent from now on (takes effect within one chunk).
+    pub fn set_calibration(&self, cal: &Calibration) {
+        let mut c = self.calibration.lock().unwrap_or_else(|e| e.into_inner());
+        if *c != *cal {
+            *c = cal.clone();
+        }
+    }
+
+    /// Frames are in content space; calibration is applied as they're sent.
     pub fn submit(&self, frame: Frame) {
         if !frame.is_empty() {
             let _ = self.frames.send(Arc::new(frame));
@@ -96,6 +108,7 @@ fn run(
     rx: Receiver<Arc<Frame>>,
     stop: Arc<AtomicBool>,
     stats: Arc<StreamStats>,
+    calibration: Arc<Mutex<Calibration>>,
     opt: OptimizerConfig,
     laser: LaserConfig,
     pps: u32,
@@ -117,11 +130,14 @@ fn run(
     let mut current: Arc<Frame> = Arc::new(optimizer::blank_frame(&opt));
     let mut idx = 0;
     let mut transition: VecDeque<LaserPoint> = VecDeque::new();
+    // Content position (for transitions between frames) and where the mirrors are.
     let mut last_pos = Vec2::ZERO;
+    let mut last_dac = Vec2::ZERO;
     let mut buf = Vec::with_capacity(chunk);
 
     while !stop.load(Ordering::Relaxed) {
         buf.clear();
+        let cal = calibration.lock().unwrap_or_else(|e| e.into_inner()).clone();
         while buf.len() < chunk {
             let p = match transition.pop_front() {
                 Some(p) => p,
@@ -141,10 +157,11 @@ fn run(
                 }
             };
             last_pos = p.pos;
-            let d = driven(&p);
+            let d = driven(&LaserPoint { pos: cal.apply(p.pos), ..p });
+            last_dac = d.pos;
             buf.push(quantize(&d, bits));
             if scope.is_some() {
-                tapped.push(ScopePoint::new(d.pos.x, d.pos.y, d.intensity));
+                tapped.push(ScopePoint::new(d.pos, p.pos, d.intensity));
             }
         }
         if let Some(s) = &scope {
@@ -154,7 +171,8 @@ fn run(
         stats.points.fetch_add(buf.len() as u64, Ordering::Relaxed);
     }
 
-    let mut park: Vec<_> = optimizer::travel(last_pos, Vec2::ZERO, &opt)
+    // Park the mirrors themselves at centre (in DAC space, not calibrated content space).
+    let mut park: Vec<_> = optimizer::travel(last_dac, Vec2::ZERO, &opt)
         .iter()
         .map(to_dac)
         .collect();

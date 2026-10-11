@@ -45,6 +45,7 @@ pub fn stored_calibration(cfg: &Config, store: &ShowStore) -> (Calibration, &'st
 impl Engine {
     pub fn new(streamer: Streamer, cfg: Config, store: Arc<ShowStore>, now_playing: Arc<Mutex<NowPlaying>>) -> Self {
         let (cal, source) = stored_calibration(&cfg, &store);
+        streamer.set_calibration(&cal);
         if source == "show" {
             eprintln!("calibration: saved with the show (overrides [calibration] in the config; `cal forget` to use the config's)");
         }
@@ -135,6 +136,7 @@ impl Engine {
         }
         // Any command may change what's drawn or how; re-render on the next tick.
         self.dirty = true;
+        self.streamer.set_calibration(&self.cal);
     }
 
     fn render(&mut self) {
@@ -157,8 +159,7 @@ impl Engine {
         if !self.dirty && self.last.as_ref() == Some(&drawing) {
             return;
         }
-        let mut frame = optimizer::optimize(&drawing, &self.cfg.optimizer);
-        self.cal.apply_frame(&mut frame);
+        let frame = optimizer::optimize(&drawing, &self.cfg.optimizer);
         self.frame_points = frame.len();
         self.streamer.submit(frame);
         self.last = Some(drawing);
