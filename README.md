@@ -18,7 +18,8 @@ cargo build --no-default-features                 # without ALSA/GPIO
 
 - **Items**: the cycle. Each is some content plus how long it stays up (`seconds`; 0 =
   until done: one marquee pass, all leaderboard pages) and whether it's in the cycle.
-- **Events**: name, start, end (the Pi's local time). A **countdown** item shows
+- **Events**: name, start, end, in **UTC** (24-hour entry: `1400`, `14:00` or `1400Z`).
+  Shows saved before times were UTC hold Pi-local times; they're converted once on load. A **countdown** item shows
   `NAME / IN 1:02:03` before, `NAME LIVE / ENDS 12:34` during, and its after-text after.
 - **Boards**: leaderboards/team scores. A **leaderboard** item shows the title, then the
   ranking. For big contests it shows **places per visit** (default 5) and the next visit
@@ -109,7 +110,7 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 | `POST /api/items`, `PUT`/`DELETE /api/items/{id}`, `PUT /api/order` | playlist |
 | `POST /api/groups` `{"name", "shuffle"}`, `PUT`/`DELETE /api/groups/{id}` | groups |
 | `POST /api/groups/{id}/items`, `PUT`/`DELETE /api/groups/{id}/items/{item}`, `PUT /api/groups/{id}/order` | a group's items |
-| `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` as `2026-10-17T09:00:00`) |
+| `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` in UTC, e.g. `2026-10-17T14:00:00`) |
 | `POST /api/preview` | content → SVG of the optimized frame (`X-Refresh-Hz` header) |
 | `GET /ws` | binary scope points (5 bytes: x, y as i16 LE, drive u8) + JSON status; send text `dac` or `floor` to pick the view |
 

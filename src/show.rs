@@ -8,7 +8,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use chrono::{Local, NaiveDateTime};
+use chrono::{Local, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::calibration::Calibration;
@@ -51,7 +51,7 @@ pub const SHOW_SCALE: std::ops::RangeInclusive<f32> = 0.1..=1.0;
 pub struct Event {
     pub id: String,
     pub name: String,
-    /// Local time, as the Pi's clock sees it.
+    /// UTC (as radio operators keep time), whatever the Pi's time zone.
     pub start: NaiveDateTime,
     pub end: NaiveDateTime,
 }
@@ -78,7 +78,7 @@ impl Event {
     }
 
     pub fn phase_now(&self) -> (Phase, Duration) {
-        self.phase(Local::now().naive_local())
+        self.phase(Utc::now().naive_utc())
     }
 }
 
@@ -245,6 +245,10 @@ impl Group {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Show {
+    /// Event times are UTC. Shows saved before that held Pi-local times; they're converted
+    /// once on load.
+    #[serde(default)]
+    pub times_utc: bool,
     #[serde(default)]
     pub settings: Settings,
     #[serde(default)]
@@ -258,6 +262,18 @@ pub struct Show {
 }
 
 impl Show {
+    /// One-time upgrade: event times entered as Pi-local time become UTC.
+    fn local_times_to_utc(&mut self) {
+        let utc = |t: NaiveDateTime| Local.from_local_datetime(&t).earliest().map_or(t, |d| d.naive_utc());
+        for e in &mut self.events {
+            (e.start, e.end) = (utc(e.start), utc(e.end));
+        }
+        if !self.events.is_empty() {
+            eprintln!("converted {} event(s) from local time to UTC", self.events.len());
+        }
+        self.times_utc = true;
+    }
+
     pub fn event(&self, id: &str) -> Option<&Event> {
         self.events.iter().find(|e| e.id == id)
     }
@@ -273,13 +289,14 @@ impl Show {
     /// The club's starter show, so a fresh install has something to play and edit.
     /// Event times and team scores are placeholders to replace on the day.
     fn demo() -> Self {
-        let now = Local::now().naive_local();
+        let now = Utc::now().naive_utc();
         let at = |hours: i64| (now + chrono::Duration::hours(hours)).with_nanosecond_zero();
         let item = |id: &str, seconds: f32, content: Content| Item { id: id.into(), enabled: true, seconds, scale: 1.0, content };
         let teams = |scores: [f64; 3]| -> Vec<Entry> {
             ["TEAM A", "TEAM B", "TEAM C"].iter().zip(scores).map(|(n, score)| Entry { name: (*n).into(), score }).collect()
         };
         Show {
+            times_utc: true,
             settings: Settings::default(),
             items: vec![
                 item("callsign", 6.0, Content::text("K0HRV")),
@@ -405,7 +422,11 @@ impl ShowStore {
         let path = dir.join("show.json");
         let show = if path.exists() {
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?
+            let mut show: Show = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+            if !show.times_utc {
+                show.local_times_to_utc();
+            }
+            show
         } else {
             for (name, svg) in [
                 ("hrv-shield.svg", include_str!("../examples/hrv-shield.svg")),
@@ -594,6 +615,20 @@ mod tests {
         let back: Show = serde_json::from_str(&serde_json::to_string_pretty(&show).unwrap()).unwrap();
         assert_eq!(back, show);
         assert_eq!(back.boards[0].ranked().len(), 4);
+    }
+
+    #[test]
+    fn old_local_event_times_become_utc_once() {
+        let local: NaiveDateTime = "2026-10-17T09:00:00".parse().unwrap();
+        let json = r#"{"events":[{"id":"e","name":"E","start":"2026-10-17T09:00:00","end":"2026-10-17T10:00:00"}]}"#;
+        let mut show: Show = serde_json::from_str(json).unwrap();
+        assert!(!show.times_utc);
+        show.local_times_to_utc();
+        let expected = Local.from_local_datetime(&local).earliest().unwrap().naive_utc();
+        assert_eq!(show.events[0].start, expected);
+        assert!(show.times_utc);
+        let saved: Show = serde_json::from_str(&serde_json::to_string(&show).unwrap()).unwrap();
+        assert!(saved.times_utc, "converted only once");
     }
 
     #[test]

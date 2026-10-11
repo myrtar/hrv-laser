@@ -65,9 +65,39 @@ function debounce(fn, ms) {
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
 }
 
-/** Server times are local "YYYY-MM-DDTHH:MM:SS"; inputs use "YYYY-MM-DDTHH:MM". */
-const toInput = (t) => (t || '').slice(0, 16);
-const fromInput = (v) => (v.length === 16 ? v + ':00' : v);
+// ---- event times: UTC, 24-hour ----
+
+/** "1400", "14:00", "1400Z" (any case) -> "14:00"; anything else -> null. */
+function parseUtcTime(v) {
+  const m = (v || '').trim().toUpperCase().replace(/Z$/, '').match(/^([01]?\d|2[0-3]):?([0-5]\d)$/);
+  return m ? `${m[1].padStart(2, '0')}:${m[2]}` : null;
+}
+
+/** Date + time inputs for one end of an event; server times are UTC "YYYY-MM-DDTHH:MM:SS". */
+function utcFields(which, label, value) {
+  const time = h('input', {
+    name: which + '_time', required: true, placeholder: '1400', inputmode: 'numeric', autocomplete: 'off',
+    title: '24-hour UTC: 1400, 14:00 or 1400Z', value: (value || '').slice(11, 16),
+  });
+  time.addEventListener('blur', () => { const t = parseUtcTime(time.value); if (t) time.value = t; });
+  return [
+    h('label', {}, `${label} date (UTC)`, h('input', { name: which + '_date', type: 'date', required: true, value: (value || '').slice(0, 10) })),
+    h('label', {}, `${label} time (UTC, 24 h)`, time),
+  ];
+}
+
+/** The form's UTC time for `which` ("start" / "end"), as the server wants it. */
+function utcValue(form, which) {
+  const date = form.elements[which + '_date'].value;
+  const time = parseUtcTime(form.elements[which + '_time'].value);
+  if (!date || !time) throw new Error('Event times are UTC, 24-hour: e.g. 1400, 14:00 or 1400Z');
+  return `${date}T${time}:00`;
+}
+
+function showUtcNow() {
+  const el = $('#utc-now');
+  if (el) el.textContent = new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+}
 
 function fmtSecs(s) {
   s = Math.max(0, Math.round(s));
@@ -518,9 +548,8 @@ function renderEvents() {
   state.show.events.forEach((e) => {
     const form = h('form', { class: 'card' },
       h('label', {}, 'Name', h('input', { name: 'name', value: e.name, required: true })),
-      h('div', { class: 'row' },
-        h('label', {}, 'Starts', h('input', { name: 'start', type: 'datetime-local', value: toInput(e.start), required: true })),
-        h('label', {}, 'Ends', h('input', { name: 'end', type: 'datetime-local', value: toInput(e.end), required: true }))),
+      h('div', { class: 'row' }, ...utcFields('start', 'Starts', e.start)),
+      h('div', { class: 'row' }, ...utcFields('end', 'Ends', e.end)),
       h('div', { class: 'row' },
         h('button', { class: 'accent' }, 'Save'),
         h('button', { type: 'button', onclick: () => takeContent({ kind: 'countdown', event: e.id, after_text: 'COMPLETE' }) }, 'Take clock'),
@@ -531,7 +560,7 @@ function renderEvents() {
     form.addEventListener('submit', (ev) => {
       ev.preventDefault();
       act(() => api('PUT', `/api/events/${encodeURIComponent(e.id)}`,
-        { name: form.elements.name.value, start: fromInput(form.start.value), end: fromInput(form.end.value) }), 'Saved');
+        { name: form.elements.name.value, start: utcValue(form, 'start'), end: utcValue(form, 'end') }), 'Saved');
     });
     box.append(form);
   });
@@ -881,10 +910,14 @@ function wire() {
   $('#quick-text').addEventListener('keydown', (e) => { if (e.key === 'Enter') quick('text'); });
 
   const ne = $('#new-event');
+  $('[data-when="start"]', ne).replaceChildren(...utcFields('start', 'Starts'));
+  $('[data-when="end"]', ne).replaceChildren(...utcFields('end', 'Ends'));
+  showUtcNow();
+  setInterval(showUtcNow, 1000);
   ne.addEventListener('submit', (e) => {
     e.preventDefault();
     act(async () => {
-      await api('POST', '/api/events', { name: ne.elements.name.value, start: fromInput(ne.start.value), end: fromInput(ne.end.value) });
+      await api('POST', '/api/events', { name: ne.elements.name.value, start: utcValue(ne, 'start'), end: utcValue(ne, 'end') });
       ne.reset();
     }, 'Event added');
   });

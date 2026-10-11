@@ -138,13 +138,12 @@
 
     <div class="tab" id="tab-events" hidden>
       <div id="events"></div>
+      <p class="hint">Times are UTC, 24-hour (1400, 14:00 or 1400Z). Now: <b id="utc-now"></b></p>
       <form class="card" id="new-event">
         <h3>New event</h3>
         <label>Name <input name="name" placeholder="FOX HUNT" required></label>
-        <div class="row">
-          <label>Starts <input name="start" type="datetime-local" required></label>
-          <label>Ends <input name="end" type="datetime-local" required></label>
-        </div>
+        <div class="row" data-when="start"></div>
+        <div class="row" data-when="end"></div>
         <button class="accent">Add event</button>
       </form>
     </div>

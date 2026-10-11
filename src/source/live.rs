@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn countdown_follows_event_phase() {
         let (store, dir) = store();
-        let now = chrono::Local::now().naive_local();
+        let now = chrono::Utc::now().naive_utc();
         let set = |start: i64, end: i64| {
             store
                 .update(|s| {
