@@ -11,7 +11,7 @@ use super::Source;
 use crate::font::{StrokeFont, CAP_HEIGHT};
 use crate::geom::{Drawing, Polyline, Vec2};
 
-pub const NAMES: &[&str] = &["tower", "rain", "pong", "static", "scanlines", "lissajous", "spectrum"];
+pub const NAMES: &[&str] = &["tower", "rain", "pong", "static", "scanlines", "lissajous", "spectrum", "docking"];
 
 pub fn build(name: &str) -> Result<Box<dyn Source>> {
     Ok(match name {
@@ -22,6 +22,7 @@ pub fn build(name: &str) -> Result<Box<dyn Source>> {
         "scanlines" => Box::new(Scene { name: "scanlines", draw: scanlines }),
         "lissajous" => Box::new(Scene { name: "lissajous", draw: lissajous }),
         "spectrum" => Box::new(Scene { name: "spectrum", draw: spectrum }),
+        "docking" => Box::new(Scene { name: "docking", draw: docking }),
         _ => bail!("unknown animation {name:?} (expected one of {})", NAMES.join(", ")),
     })
 }
@@ -254,6 +255,250 @@ fn spectrum(t: f32) -> Vec<Polyline> {
         Polyline::open(vec![v(LEFT - 0.04, 0.6), v(LEFT - 0.04, FLOOR - 0.06), v(RIGHT + 0.04, FLOOR - 0.06)]),
         Polyline::open(trace),
     ]
+}
+
+// ---------- docking ----------
+
+/// A point in 3D: x right, y up, z away from the viewer.
+#[derive(Clone, Copy, Debug)]
+struct V3 {
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+const fn v3(x: f32, y: f32, z: f32) -> V3 {
+    V3 { x, y, z }
+}
+
+impl V3 {
+    fn add(self, o: V3) -> V3 {
+        v3(self.x + o.x, self.y + o.y, self.z + o.z)
+    }
+    fn sub(self, o: V3) -> V3 {
+        v3(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+    fn mul(self, k: f32) -> V3 {
+        v3(self.x * k, self.y * k, self.z * k)
+    }
+    fn dot(self, o: V3) -> f32 {
+        self.x * o.x + self.y * o.y + self.z * o.z
+    }
+    fn rot_x(self, a: f32) -> V3 {
+        let (s, c) = a.sin_cos();
+        v3(self.x, self.y * c - self.z * s, self.y * s + self.z * c)
+    }
+    fn rot_y(self, a: f32) -> V3 {
+        let (s, c) = a.sin_cos();
+        v3(self.x * c + self.z * s, self.y, -self.x * s + self.z * c)
+    }
+    fn rot_z(self, a: f32) -> V3 {
+        let (s, c) = a.sin_cos();
+        v3(self.x * c - self.y * s, self.x * s + self.y * c, self.z)
+    }
+}
+
+/// A closed wireframe solid. Faces list vertex indices around each face; edges come from
+/// the faces. `details` are extra outlines drawn on a face (docking slot, engine vents).
+struct Mesh {
+    verts: &'static [V3],
+    faces: &'static [&'static [usize]],
+    details: &'static [(usize, &'static [V3])],
+}
+
+/// The Coriolis station: a cuboctahedron, docking slot on the -z square face.
+const CORIOLIS: Mesh = Mesh {
+    verts: &[
+        v3(1.0, 1.0, 0.0),
+        v3(1.0, -1.0, 0.0),
+        v3(-1.0, 1.0, 0.0),
+        v3(-1.0, -1.0, 0.0),
+        v3(1.0, 0.0, 1.0),
+        v3(1.0, 0.0, -1.0),
+        v3(-1.0, 0.0, 1.0),
+        v3(-1.0, 0.0, -1.0),
+        v3(0.0, 1.0, 1.0),
+        v3(0.0, 1.0, -1.0),
+        v3(0.0, -1.0, 1.0),
+        v3(0.0, -1.0, -1.0),
+    ],
+    faces: &[
+        &[0, 4, 1, 5],
+        &[2, 6, 3, 7],
+        &[0, 8, 2, 9],
+        &[1, 10, 3, 11],
+        &[4, 8, 6, 10],
+        &[5, 9, 7, 11], // docking face
+        &[0, 4, 8],
+        &[0, 5, 9],
+        &[1, 4, 10],
+        &[1, 5, 11],
+        &[2, 6, 8],
+        &[2, 7, 9],
+        &[3, 6, 10],
+        &[3, 7, 11],
+    ],
+    details: &[(5, &[v3(-0.32, -0.09, -1.0), v3(0.32, -0.09, -1.0), v3(0.32, 0.09, -1.0), v3(-0.32, 0.09, -1.0)])],
+};
+
+/// A Cobra Mk III-style trader: wide flat wedge, dorsal ridge, swept wingtips, nose at +z.
+/// (An original model of the silhouette, not the game's ship data.)
+const COBRA: Mesh = Mesh {
+    verts: &[
+        v3(-0.25, 0.0, 0.6),   // 0 nose, left
+        v3(0.25, 0.0, 0.6),    // 1 nose, right
+        v3(0.0, 0.18, 0.15),   // 2 ridge, front
+        v3(-1.0, -0.02, -0.1), // 3 wingtip, left
+        v3(1.0, -0.02, -0.1),  // 4 wingtip, right
+        v3(-0.65, 0.12, -0.35), // 5 rear, upper left
+        v3(0.65, 0.12, -0.35), // 6 rear, upper right
+        v3(0.0, 0.18, -0.35),  // 7 rear, ridge
+        v3(-0.3, -0.16, -0.35), // 8 rear, lower left
+        v3(0.3, -0.16, -0.35), // 9 rear, lower right
+        v3(-0.95, -0.04, -0.35), // 10 rear, outer left
+        v3(0.95, -0.04, -0.35), // 11 rear, outer right
+    ],
+    faces: &[
+        &[0, 1, 2],
+        &[0, 2, 7, 5],
+        &[1, 6, 7, 2],
+        &[0, 5, 3],
+        &[1, 4, 6],
+        &[10, 5, 7, 6, 11, 9, 8], // rear
+        &[3, 5, 10],
+        &[4, 11, 6],
+        &[0, 8, 9, 1],
+        &[0, 3, 10, 8],
+        &[1, 9, 11, 4],
+    ],
+    details: &[
+        (5, &[v3(-0.32, -0.07, -0.35), v3(-0.1, -0.07, -0.35), v3(-0.1, 0.06, -0.35), v3(-0.32, 0.06, -0.35)]),
+        (5, &[v3(0.1, -0.07, -0.35), v3(0.32, -0.07, -0.35), v3(0.32, 0.06, -0.35), v3(0.1, 0.06, -0.35)]),
+    ],
+};
+
+/// Perspective: focal length (field units at distance 1), and the near clip distance.
+const FOCAL: f32 = 1.6;
+const NEAR: f32 = 0.6;
+
+fn project(p: V3) -> Option<Vec2> {
+    let s = v(FOCAL * p.x / p.z, FOCAL * p.y / p.z);
+    (p.z > NEAR && s.x.abs() <= 0.98 && s.y.abs() <= 0.98).then_some(s)
+}
+
+/// Screen-space edges of a mesh placed by `place`, with hidden lines removed: an edge is
+/// drawn when either face it borders faces the camera (at the origin).
+fn wireframe(mesh: &Mesh, place: impl Fn(V3) -> V3, out: &mut Vec<(Vec2, Vec2)>) {
+    let world: Vec<V3> = mesh.verts.iter().map(|&p| place(p)).collect();
+    let centroid = world.iter().fold(v3(0.0, 0.0, 0.0), |a, &p| a.add(p)).mul(1.0 / world.len() as f32);
+    let facing: Vec<bool> = mesh
+        .faces
+        .iter()
+        .map(|f| {
+            let pts: Vec<V3> = f.iter().map(|&i| world[i]).collect();
+            let centre = pts.iter().fold(v3(0.0, 0.0, 0.0), |a, &p| a.add(p)).mul(1.0 / pts.len() as f32);
+            // Newell's normal, turned to point out of the solid.
+            let mut n = v3(0.0, 0.0, 0.0);
+            for (k, a) in pts.iter().enumerate() {
+                let b = pts[(k + 1) % pts.len()];
+                n = n.add(v3((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x), (a.x - b.x) * (a.y + b.y)));
+            }
+            if n.dot(centre.sub(centroid)) < 0.0 {
+                n = n.mul(-1.0);
+            }
+            n.dot(centre.mul(-1.0)) > 0.0
+        })
+        .collect();
+    let mut drawn = std::collections::HashSet::new();
+    let edge = |a: V3, b: V3, out: &mut Vec<(Vec2, Vec2)>| {
+        if let (Some(pa), Some(pb)) = (project(a), project(b)) {
+            out.push((pa, pb));
+        }
+    };
+    for (f, face) in mesh.faces.iter().enumerate() {
+        if !facing[f] {
+            continue;
+        }
+        for k in 0..face.len() {
+            let (i, j) = (face[k], face[(k + 1) % face.len()]);
+            if drawn.insert((i.min(j), i.max(j))) {
+                edge(world[i], world[j], out);
+            }
+        }
+    }
+    for &(f, outline) in mesh.details {
+        if facing[f] {
+            for k in 0..outline.len() {
+                edge(place(outline[k]), place(outline[(k + 1) % outline.len()]), out);
+            }
+        }
+    }
+}
+
+/// Joins edges that share endpoints into as few strokes as possible: each stroke costs
+/// dwell and a blanked jump, a corner within one costs much less.
+fn chain(edges: Vec<(Vec2, Vec2)>) -> Vec<Polyline> {
+    let key = |p: Vec2| (p.x.to_bits(), p.y.to_bits());
+    let mut at: std::collections::HashMap<(u32, u32), Vec<usize>> = std::collections::HashMap::new();
+    for (i, (a, b)) in edges.iter().enumerate() {
+        at.entry(key(*a)).or_default().push(i);
+        at.entry(key(*b)).or_default().push(i);
+    }
+    let mut used = vec![false; edges.len()];
+    // Start at odd-degree vertices first: that's where open chains have to end.
+    let mut starts: Vec<usize> = (0..edges.len()).collect();
+    starts.sort_by_key(|&i| at[&key(edges[i].0)].len() % 2 == 0);
+    let mut out = Vec::new();
+    for first in starts {
+        if used[first] {
+            continue;
+        }
+        used[first] = true;
+        let (a, b) = edges[first];
+        let mut pts = vec![a, b];
+        let mut here = b;
+        while let Some(&next) = at[&key(here)].iter().find(|&&i| !used[i]) {
+            used[next] = true;
+            let (p, q) = edges[next];
+            here = if key(p) == key(here) { q } else { p };
+            pts.push(here);
+        }
+        out.push(Polyline::open(pts));
+    }
+    out
+}
+
+/// A Cobra flies in, matches the station's spin and slips into the docking slot; then the
+/// station turns alone for a while and the next ship comes in.
+fn docking(t: f32) -> Vec<Polyline> {
+    const PERIOD: f32 = 15.0;
+    const APPROACH: f32 = 11.5;
+    const STATION: f32 = 1.25;
+    let spin = t * 0.35;
+    // Slot turned a little up and right: 3D enough to read, axis close enough to the
+    // camera that a ship flying down it stays on screen.
+    let tilt = |p: V3| p.rot_x(0.15).rot_y(-0.22);
+    let centre = v3(0.0, 0.0, 6.0);
+    let mut edges = Vec::new();
+    wireframe(&CORIOLIS, |p| centre.add(tilt(p.mul(STATION).rot_z(spin))), &mut edges);
+
+    let u = t % PERIOD;
+    if u < APPROACH {
+        // From near the camera down the docking axis, slowing all the way in; drifting
+        // up onto the axis from below (so we look down on its back) and banking to match
+        // the station's spin. It reaches the slot just as the approach ends.
+        let s = 1.0 - (1.0 - u / APPROACH).powi(2);
+        let axis = tilt(v3(0.0, 0.0, -1.0));
+        let distance = 4.3 + (1.1 - 4.3) * s;
+        // Past the slot (the docking face is STATION from the centre) it's inside.
+        if distance > STATION * 0.97 {
+            let drift = v3(-0.35, -1.15, 0.0).mul((1.0 - s).powi(2));
+            let at = centre.add(axis.mul(distance)).add(drift);
+            let roll = spin + (1.0 - s) * 0.45;
+            wireframe(&COBRA, |p| at.add(tilt(p.mul(0.5).rot_z(roll))), &mut edges);
+        }
+    }
+    chain(edges)
 }
 
 // ---------- pong ----------
@@ -492,6 +737,21 @@ mod tests {
             let b = src.drawing(Duration::from_secs_f32(1.7));
             assert_ne!(a, b, "{name} is frozen");
         }
+    }
+
+    #[test]
+    fn docking_hides_back_faces_and_the_cobra_comes_and_goes() {
+        // Hidden lines removed: the station shows fewer than all 24 edges (+ slot).
+        let mut station = Vec::new();
+        wireframe(&CORIOLIS, |p| v3(0.0, 0.0, 6.0).add(p.mul(1.25)), &mut station);
+        assert!(station.len() < 24, "{} edges", station.len());
+        let ink = |t: f32| -> usize { docking(t).iter().map(|p| p.points.len()).sum() };
+        assert!(ink(2.0) > ink(14.0), "ship in view during the approach, gone after docking");
+        // Chaining: far fewer strokes than edges.
+        let mut all = Vec::new();
+        wireframe(&CORIOLIS, |p| v3(0.0, 0.0, 6.0).add(p.mul(1.25)), &mut all);
+        let n = all.len();
+        assert!(chain(all).len() * 2 <= n, "edges joined into strokes");
     }
 
     #[test]

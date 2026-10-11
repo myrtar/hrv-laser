@@ -57,9 +57,11 @@ Animations (each kept under ~800 points a frame, 25–55 Hz at 20K pps):
 | `scanlines` | rolling CRT scanlines that tear now and then |
 | `lissajous` | the 3:2 oscilloscope figure, turning |
 | `spectrum` | spectrum analyzer: noise floor, two carriers, a frequency hopper |
+| `docking` | Elite-style: a Cobra matches a spinning Coriolis station's roll and docks; hidden lines removed (15 s) |
 
 The starter show's shuffled ANIMATIONS group plays one each time round, including a
-`trace` of the club shield.
+`trace` of the club shield. The docking models are original wireframes of the classic
+shapes (a cuboctahedron station, a Cobra-style trader), not the game's data.
 
 ## Web UI (DJ console)
 

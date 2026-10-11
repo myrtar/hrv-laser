@@ -287,6 +287,7 @@ const ANIMATION_NOTES = {
   tower: 'radio tower with rippling waves', rain: 'digital rain', pong: 'computer vs computer pong',
   static: 'TV full of static', scanlines: 'rolling CRT scanlines with glitches',
   lissajous: 'turning oscilloscope figure', spectrum: 'spectrum analyzer with a frequency hopper',
+  docking: 'Cobra docking at a spinning Coriolis station',
 };
 /** What the editor is working on: the item (null = new) and its list (group id, null = playlist). */
 let editing = null;

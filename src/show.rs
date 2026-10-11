@@ -309,6 +309,7 @@ impl Show {
                         item("scanlines", 10.0, Content::Animation { name: "scanlines".into() }),
                         item("lissajous", 12.0, Content::Animation { name: "lissajous".into() }),
                         item("spectrum", 12.0, Content::Animation { name: "spectrum".into() }),
+                        item("docking", 15.0, Content::Animation { name: "docking".into() }),
                         item("shield-trace", 0.0, Content::Trace { file: "hrv-shield.svg".into(), seconds: 10.0 }),
                     ],
                 },
