@@ -822,18 +822,23 @@ fn outside((a, b): (Vec2, Vec2), polys: &[&[Vec2]]) -> Vec<Polyline> {
 const ARENA_X: i32 = 3;
 const ARENA_Z: (i32, i32) = (1, 12);
 /// Cells per second.
-const CYCLE_SPEED: f32 = 3.0;
-/// A new race this often.
-const ROUND: f32 = 16.0;
+const CYCLE_SPEED: f32 = 6.0;
+/// A new race this often (at this speed one rider is usually boxed in well before).
+const ROUND: f32 = 10.0;
 /// Height of the light walls.
 const WALL: f32 = 0.35;
 /// Cells of wall behind each bike (the oldest fade from view).
 const TRAIL: usize = 12;
 const DEREZ: f32 = 1.2;
 
-/// Camera high above and behind the arena, looking down at its middle.
+/// Camera high above and behind the arena, off to one side, looking down at its middle.
+/// Off-centre so no wall ever runs straight away from the camera (riders keep to whole
+/// grid lines; the camera sits between them): such a wall would collapse onto one screen
+/// line and the bike would vanish into it.
 fn arena_view(p: V3) -> V3 {
-    v3(p.x, p.y - 4.0, p.z + 3.0).rot_x(-0.4)
+    const CAMERA: V3 = v3(-2.5, 4.0, -3.0);
+    // Turned to face the arena's middle (0, 0, 6.5), then tipped down to it.
+    p.sub(CAMERA).rot_y(-0.257).rot_x(-0.387)
 }
 
 /// Draws a 3D line through the camera, split where it leaves the field.
@@ -854,7 +859,7 @@ fn line3(pts: &[V3], out: &mut Vec<Polyline>) {
             let p = w[0].add(w[1].sub(w[0]).mul(k as f32 / steps as f32));
             // Projected, then enlarged and lifted so the arena fills the field.
             let c = arena_view(p);
-            let s = (c.z > NEAR).then(|| v(FOCAL * c.x / c.z * 1.3, FOCAL * c.y / c.z * 1.3 + 0.25));
+            let s = (c.z > NEAR).then(|| v(FOCAL * c.x / c.z * 1.1, FOCAL * c.y / c.z * 1.1 + 0.18));
             match s.filter(|s| s.x.abs() <= 0.98 && s.y.abs() <= 0.98) {
                 Some(s) => run.push(s),
                 None => flush(&mut run, out),
@@ -953,9 +958,12 @@ fn lightcycles(t: f32) -> Vec<Polyline> {
         let mut wall: Vec<V3> = base.iter().map(|p| p.add(v3(0.0, WALL, 0.0))).collect();
         wall.push(head);
         line3(&wall, &mut out);
-        // The bike: a wedge at the head of its wall.
-        let back = head.sub(v3(r.dir.0 as f32, 0.0, r.dir.1 as f32).mul(0.6));
-        line3(&[head.add(v3(0.0, 0.12, 0.0)), back.add(v3(0.0, 0.45, 0.0)), back, head.add(v3(0.0, 0.12, 0.0))], &mut out);
+        // The bike: an arrowhead with width, so it shows from any angle, even head-on.
+        let ahead = v3(r.dir.0 as f32, 0.0, r.dir.1 as f32);
+        let side = v3(-ahead.z, 0.0, ahead.x).mul(0.22);
+        let back = head.sub(ahead.mul(0.6)).add(v3(0.0, 0.3, 0.0));
+        let tip = head.add(v3(0.0, 0.12, 0.0));
+        line3(&[tip, back.add(side), back.sub(side), tip], &mut out);
     }
     out
 }
