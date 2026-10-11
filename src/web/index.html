@@ -20,12 +20,14 @@
 
 <main class="layout">
   <section class="deck">
-    <div class="scope-wrap">
-      <canvas id="scope" aria-label="Live view of what the galvos are drawing"></canvas>
-      <span class="scope-label" id="scope-view" title="">On the wall</span>
-      <div class="scope-hud">
-        <span id="refresh"></span>
-        <label class="chk"><input type="checkbox" id="show-blank"> blanked moves</label>
+    <div class="scope-slot">
+      <div class="scope-wrap">
+        <canvas id="scope" aria-label="Live view of what the galvos are drawing"></canvas>
+        <span class="scope-label" id="scope-view" title="">On the wall</span>
+        <div class="scope-hud">
+          <span id="refresh"></span>
+          <label class="chk"><input type="checkbox" id="show-blank"> blanked moves</label>
+        </div>
       </div>
     </div>
 
@@ -116,6 +118,10 @@
     <div class="tab" id="tab-groups" hidden>
       <p class="hint">A group is a sub-playlist that fills one slot in the cycle: each time round it plays
         its next item (or a few), so extras show up less often than the main items.</p>
+      <div class="row group-tools">
+        <button type="button" id="groups-fold">Collapse all</button>
+        <button type="button" id="groups-unfold">Expand all</button>
+      </div>
       <div id="groups"></div>
       <form class="card" id="new-group">
         <h3>New group</h3>

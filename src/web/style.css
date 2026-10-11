@@ -62,9 +62,22 @@ label.chk input { width: auto; margin: 0; }
 .meta, .next { color: var(--muted); font-size: 13px; white-space: nowrap; }
 
 .layout { display: grid; grid-template-columns: minmax(300px, 520px) 1fr; gap: 16px; padding: 16px; }
-@media (max-width: 860px) { .layout { grid-template-columns: 1fr; padding: 12px; } .next { display: none; } }
+@media (max-width: 860px) {
+  .layout { grid-template-columns: 1fr; padding: 12px; }
+  .next { display: none; }
+  /* Room to scroll the last rows clear of the floating scope. */
+  .panel { padding-bottom: 240px; }
+}
 
 .deck { display: flex; flex-direction: column; gap: 10px; }
+/* Two columns: the deck (scope and transport) stays in view however far the lists scroll. */
+@media (min-width: 861px) {
+  .deck { position: sticky; top: calc(var(--bar-h, 56px) + 16px); align-self: start; max-height: calc(100vh - var(--bar-h, 56px) - 32px); overflow-y: auto; }
+}
+.scope-slot { aspect-ratio: 1; }
+/* Scrolled past it: a small scope floats in the corner. */
+.scope-wrap.pip { position: fixed; right: 12px; bottom: 12px; width: min(42vw, 220px); z-index: 6; cursor: pointer; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6); }
+.scope-wrap.pip .scope-hud label { display: none; }
 .scope-wrap { position: relative; aspect-ratio: 1; background: #020403; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 #scope { width: 100%; height: 100%; display: block; }
 .scope-label { position: absolute; left: 10px; top: 8px; font-size: 12px; color: var(--muted); }
@@ -80,7 +93,7 @@ fieldset.fx legend { color: var(--muted); font-size: 13px; padding: 0 4px; }
 label.look span { display: flex; justify-content: space-between; }
 label.look b { color: var(--text); font-weight: 500; }
 label.look input[type=range] { padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
-.cal-store { position: sticky; top: 64px; z-index: 2; }
+.cal-store { position: sticky; top: calc(var(--bar-h, 56px) + 8px); z-index: 2; }
 .cal-state { flex: 1; min-width: 160px; }
 .cal-state b { display: block; }
 .cal-state b.dirty { color: var(--warn); }
@@ -101,9 +114,20 @@ label.look input[type=range] { padding: 0; border: 0; background: transparent; a
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.item { display: grid; grid-template-columns: 64px 1fr auto; gap: 12px; align-items: center; padding: 8px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.item { display: grid; grid-template-columns: auto 64px 1fr auto; gap: 12px; align-items: center; padding: 8px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
 .item.playing { border-color: var(--beam); box-shadow: 0 0 0 1px var(--beam) inset; }
 .item.off { opacity: 0.5; }
+.item.dragging { opacity: 0.85; border-color: var(--accent); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5); position: relative; z-index: 3; }
+.grip { touch-action: none; cursor: grab; min-height: 44px; padding: 0 6px; font-size: 20px; line-height: 1; background: transparent; border: 0; color: var(--muted); }
+.grip:hover, .grip:focus-visible { color: var(--text); }
+.dragging .grip { cursor: grabbing; }
+.group-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 0; background: transparent; border: 0; color: inherit; text-align: left; cursor: pointer; }
+.group-head h3 { flex: 1; margin: 0; }
+.group-head .chev { display: inline-block; transition: transform 0.15s; color: var(--muted); }
+.group-card.collapsed .chev { transform: rotate(-90deg); }
+.group-card.collapsed > :not(.group-head) { display: none; }
+.group-card > .group-head + * { margin-top: 10px; }
+.group-tools { margin-bottom: 12px; }
 .group-card .items { margin: 10px 0; }
 .group-card .item { background: #151a18; }
 .item img, .thumb { width: 64px; height: 64px; border-radius: 6px; background: #020403; display: block; }

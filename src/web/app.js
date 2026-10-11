@@ -110,6 +110,10 @@ function fmtSecs(s) {
 let state = { show: { items: [], events: [], boards: [], groups: [] }, now: null, patterns: [], animations: [], media: [], text: { height: 0.4, speed: 1, ticker_speed: 1 } };
 let showJson = '';
 let thumbVersion = 0;
+/** True while a row is being dragged: re-rendering the lists then would drop it. */
+let dragging = false;
+/** Row whose grip gets the focus back after the lists re-render (keyboard reordering). */
+let regrip = null;
 
 function eventName(id) {
   const e = state.show.events.find((x) => x.id === id);
@@ -151,7 +155,7 @@ async function refresh(fromTimer) {
   const json = JSON.stringify([next.show, next.media]);
   state = next;
   renderNow(next.now);
-  if (json === showJson) return;
+  if (json === showJson || dragging) return;
   const typing = document.activeElement && document.activeElement.closest('.panel') &&
     /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
   if (fromTimer && typing) return;
@@ -229,20 +233,71 @@ const KIND_NAMES = { text: 'Text', marquee: 'Marquee', cw: 'CW', pings: 'Pings',
 /** API base for the main playlist (group null) or a group's members. */
 const listPath = (group) => (group ? `/api/groups/${encodeURIComponent(group)}` : '/api');
 
-/** Item rows with play/take, reorder, skip, edit and delete. Used for the playlist and for groups. */
+const rowIds = (list) => [...list.children].map((r) => r.dataset.id).filter(Boolean);
+
+/** Drags a row by its grip to a new place in its list, scrolling the page near the top
+ *  and bottom edges; saves the order on release. Pointer events, so touch works too. */
+function dragRow(ev, li, save) {
+  if (ev.button !== 0) return;
+  ev.preventDefault();
+  const grip = ev.currentTarget;
+  const list = li.parentElement;
+  const before = rowIds(list).join();
+  grip.setPointerCapture(ev.pointerId);
+  dragging = true;
+  li.classList.add('dragging');
+  let y = ev.clientY;
+  const place = () => {
+    const rows = [...list.children].filter((r) => r !== li && r.dataset.id);
+    const next = rows.find((r) => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; });
+    if (next) { if (li.nextElementSibling !== next) list.insertBefore(li, next); } else if (list.lastElementChild !== li) list.append(li);
+  };
+  const top = $('.bar').getBoundingClientRect().bottom;
+  const scroller = setInterval(() => {
+    const step = y < top + 50 ? -14 : y > window.innerHeight - 50 ? 14 : 0;
+    if (step) { window.scrollBy(0, step); place(); }
+  }, 16);
+  const done = new AbortController();
+  grip.addEventListener('pointermove', (e) => { y = e.clientY; place(); }, { signal: done.signal });
+  const end = () => {
+    done.abort();
+    clearInterval(scroller);
+    li.classList.remove('dragging');
+    dragging = false;
+    if (rowIds(list).join() !== before) save(rowIds(list));
+  };
+  grip.addEventListener('pointerup', end, { signal: done.signal });
+  grip.addEventListener('pointercancel', end, { signal: done.signal });
+}
+
+/** Item rows with a drag grip, play/take, skip, edit and delete. Used for the playlist and for groups. */
 function renderList(list, items, group) {
   list.replaceChildren();
   const base = listPath(group);
+  // If saving fails, the next refresh puts the rows back where the server has them.
+  const save = (ids) => act(() => api('PUT', `${base}/order`, { ids }).catch((e) => { showJson = ''; throw e; }));
   items.forEach((item, i) => {
     const path = `${base}/items/${encodeURIComponent(item.id)}`;
-    const move = (d) => act(() => {
-      const ids = items.map((x) => x.id);
-      [ids[i], ids[i + d]] = [ids[i + d], ids[i]];
-      return api('PUT', `${base}/order`, { ids });
-    });
+    const li = h('li', { class: 'item' + (item.enabled ? '' : ' off'), 'data-id': item.id });
+    const grip = h('button', {
+      class: 'grip',
+      title: 'Drag to reorder (or focus and use ↑ ↓)',
+      'aria-label': 'Reorder',
+      onpointerdown: (ev) => dragRow(ev, li, save),
+      onkeydown: (ev) => {
+        const d = ev.key === 'ArrowUp' ? -1 : ev.key === 'ArrowDown' ? 1 : 0;
+        if (!d || i + d < 0 || i + d >= items.length) return;
+        ev.preventDefault();
+        const ids = items.map((x) => x.id);
+        [ids[i], ids[i + d]] = [ids[i + d], ids[i]];
+        regrip = item.id;
+        save(ids);
+      },
+    }, '⠿');
     const secs = item.seconds > 0 ? `${item.seconds}s` : item.content.kind === 'group' ? 'per its items' : 'until done';
     const size = item.scale !== undefined && item.scale !== 1 ? ` · ${Math.round(item.scale * 100)}%` : '';
-    list.append(h('li', { class: 'item' + (item.enabled ? '' : ' off'), 'data-id': item.id },
+    list.append(li);
+    li.append(grip,
       h('img', { src: `${path}/preview?v=${thumbVersion}`, alt: '', loading: 'lazy' }),
       h('div', { class: 'what' },
         h('b', {}, contentLabel(item.content)),
@@ -254,8 +309,6 @@ function renderList(list, items, group) {
             onclick: () => takeContent(item.effects ? Object.assign({}, item.content, { effects: item.effects }) : item.content),
           }, '▶')
           : h('button', { title: 'Play now', onclick: () => control('play', { id: item.id }) }, '▶'),
-        h('button', { title: 'Move up', disabled: i === 0, onclick: () => move(-1) }, '↑'),
-        h('button', { title: 'Move down', disabled: i === items.length - 1, onclick: () => move(1) }, '↓'),
         h('button', {
           title: item.enabled ? 'Skip it' : 'Put it back',
           onclick: () => act(() => api('PUT', path, Object.assign({}, item, { enabled: !item.enabled }))),
@@ -264,7 +317,11 @@ function renderList(list, items, group) {
         h('button', {
           title: 'Delete',
           onclick: () => { if (confirm('Delete this item?')) act(() => api('DELETE', path)); },
-        }, '✕'))));
+        }, '✕')));
+    if (regrip === item.id) {
+      regrip = null;
+      grip.focus();
+    }
   });
   if (!items.length) {
     list.append(h('li', { class: 'hint' }, group ? 'Empty: add something for this group to play.' : 'The playlist is empty. Add an item to start the cycle.'));
@@ -274,6 +331,18 @@ function renderList(list, items, group) {
 
 function renderItems() {
   renderList($('#items'), state.show.items, null);
+}
+
+/** Groups folded up on this browser, remembered across reloads. */
+const collapsed = new Set((() => {
+  try { return JSON.parse(localStorage.getItem('hrv.collapsed') || '[]'); } catch (e) { return []; }
+})());
+
+function setCollapsed(card, fold) {
+  card.classList.toggle('collapsed', fold);
+  $('.group-head', card).setAttribute('aria-expanded', String(!fold));
+  if (fold) collapsed.add(card.dataset.group); else collapsed.delete(card.dataset.group);
+  try { localStorage.setItem('hrv.collapsed', JSON.stringify([...collapsed])); } catch (e) { /* private window: not remembered */ }
 }
 
 function renderGroups() {
@@ -295,11 +364,18 @@ function renderGroups() {
       act(() => api('PUT', path, { name: settings.elements.name.value, shuffle: settings.shuffle.checked }), 'Saved');
     });
     const list = h('ol', { class: 'items' });
-    renderList(list, g.items, g.id);
-    const card = h('div', { class: 'card group-card', 'data-group': g.id },
-      h('div', { class: 'row' },
-        h('h3', { style: 'flex:1' }, g.name),
-        h('small', {}, slots ? `in the cycle ${slots}×` : 'not in the cycle yet')),
+    const card = h('div', { class: 'card group-card' + (collapsed.has(g.id) ? ' collapsed' : ''), 'data-group': g.id });
+    const n = g.items.length;
+    card.append(
+      h('button', {
+        type: 'button',
+        class: 'group-head',
+        'aria-expanded': String(!collapsed.has(g.id)),
+        onclick: () => setCollapsed(card, !card.classList.contains('collapsed')),
+      },
+        h('span', { class: 'chev' }, '▾'),
+        h('h3', {}, g.name),
+        h('small', {}, `${n} item${n === 1 ? '' : 's'} · ${slots ? `in the cycle ${slots}×` : 'not in the cycle yet'}`)),
       settings,
       list,
       h('div', { class: 'row' },
@@ -309,6 +385,7 @@ function renderGroups() {
         }, '+ Slot in cycle'),
         h('button', { onclick: () => { if (confirm(`Delete group ${g.name}?`)) act(() => api('DELETE', path)); } }, 'Delete group')));
     box.append(card);
+    renderList(list, g.items, g.id);
   });
   if (parked) {
     const card = editingGroup && box.querySelector(`[data-group="${CSS.escape(editingGroup)}"]`);
@@ -599,6 +676,7 @@ function openEditor(item, group) {
   const f = $('#editor');
   // Edit in place: in the playlist tab, or inside the group's card.
   const home = editingGroup ? $(`#groups [data-group="${CSS.escape(editingGroup)}"]`) : $('#tab-playlist');
+  if (editingGroup && home.classList.contains('collapsed')) setCollapsed(home, false);
   home.append(f);
   // Groups can't contain groups.
   const groupOpt = $('option[value="group"]', f);
@@ -955,6 +1033,17 @@ function setupScope() {
   };
   new ResizeObserver(fit).observe(c);
   fit();
+  // Sticky things sit under the header bar, whose height changes as it wraps.
+  const bar = $('.bar');
+  new ResizeObserver(() => document.documentElement.style.setProperty('--bar-h', bar.offsetHeight + 'px')).observe(bar);
+  // Scrolled out of sight (one-column layout, or a short window): the scope floats in the
+  // corner instead; tap it to go back up.
+  const wrap = $('.scope-wrap');
+  new IntersectionObserver(([e]) => wrap.classList.toggle('pip', e.intersectionRatio < 0.35),
+    { threshold: [0, 0.35, 1] }).observe($('.scope-slot'));
+  wrap.addEventListener('click', (e) => {
+    if (wrap.classList.contains('pip') && !e.target.closest('label')) $('.scope-slot').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
   $('#show-blank').addEventListener('change', (e) => { scope.showBlank = e.target.checked; });
   requestAnimationFrame(drawScope);
 }
@@ -1133,6 +1222,9 @@ function wire() {
       up.reset();
     }, 'Uploaded');
   });
+
+  $('#groups-fold').onclick = () => $$('#groups .group-card').forEach((c) => setCollapsed(c, true));
+  $('#groups-unfold').onclick = () => $$('#groups .group-card').forEach((c) => setCollapsed(c, false));
 
   $('#take-ilda').onclick = () => takeContent({ kind: 'pattern', name: 'ilda' });
   $('#take-grid-pattern').onclick = () => takeContent({ kind: 'pattern', name: 'grid' });

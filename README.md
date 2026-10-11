@@ -117,7 +117,10 @@ shapes (a cuboctahedron station, a Cobra-style trader), not the game's data.
 - **Live scope**: the points as they're sent, in two views. Normally **on the wall**: the
   content as the audience sees it, rectified (calibration taken out). On the **Setup**
   tab, **to the mirrors**: exactly what the DAC gets, with scale, offset, flips, keystone
-  and pincushion applied, and the mirror range dashed. Shows points per frame and refresh
+  and pincushion applied, and the mirror range dashed. It stays in view while the lists
+  scroll: on a wide screen the whole left column (scope and transport) is pinned; on a
+  phone, once you scroll past it, a small scope floats in the corner (tap it to go back
+  up). Shows points per frame and refresh
   rate (amber under 30 Hz = visible flicker).
 - **Transport**: Prev / Hold / Next, **Blackout** (laser off, mirrors parked), Release take.
 - **Size**: show size (10–100 %, Setup tab slider, `size <pct>`, API `{"action": "size",
@@ -132,7 +135,10 @@ shapes (a cuboctahedron station, a Cobra-style trader), not the game's data.
   time, e.g. 25 % = 3 s after a 9 s slide. For a galvo driver or laser that runs hot. A
   held item repeats with rests too; DJ actions (next, prev, play, take) cut a rest short.
 - **Playlist**: add/edit/reorder/skip items with a live preview and its refresh rate;
-  ▶ jumps to an item. **Groups**: build sub-playlists the same way, then "+ Slot in cycle". **Take**: fire quick text, a pattern, drawing, clock or board now
+  ▶ jumps to an item. Reorder by dragging a row's ⠿ grip (mouse or touch; the page
+  scrolls near the edges), or focus the grip and press ↑/↓. **Groups**: build
+  sub-playlists the same way, then "+ Slot in cycle"; click a group's title to fold it
+  away (remembered in that browser), or Collapse all / Expand all. **Take**: fire quick text, a pattern, drawing, clock or board now
   (it holds until released). **Events**, **Boards** (+1/−1 buttons for scoring),
   **Media** (upload SVGs), **Setup** (show size and rest, ILDA pattern and grid, live calibration).
 
