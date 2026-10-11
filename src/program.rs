@@ -51,6 +51,8 @@ pub struct NowPlaying {
     /// Seconds of rest left, while resting between items.
     pub resting: Option<f32>,
     pub rest_percent: f32,
+    /// Laser pin timing in effect, µs; None without a laser pin.
+    pub laser_shift_us: Option<i64>,
 }
 
 struct Playing {

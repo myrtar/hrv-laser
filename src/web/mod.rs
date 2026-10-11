@@ -200,6 +200,8 @@ enum Control {
     Distort { which: Distortion, value: f32 },
     /// `{"action": "calibration", "op": "save"}` (or revert, forget)
     Calibration { op: CalOp },
+    /// Laser pin timing, `{"action": "shift", "us": -500}`
+    Shift { us: i64 },
 }
 
 async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<StatusCode> {
@@ -230,6 +232,13 @@ async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<St
         Control::Swap => Command::Swap,
         Control::Distort { which, value } => Command::Distort(which, value),
         Control::Calibration { op } => Command::Calibration(op),
+        Control::Shift { us } => {
+            let max = crate::calibration::MAX_LASER_SHIFT_US;
+            if !(-max..=max).contains(&us) {
+                return Err(anyhow!("laser timing must be within ±{max} µs").into());
+            }
+            Command::Shift(us)
+        }
     };
     send(&app, cmd)
 }

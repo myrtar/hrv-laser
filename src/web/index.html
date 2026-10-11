@@ -215,6 +215,22 @@
           <button type="button" id="take-grid-pattern" class="accent">Show grid</button>
         </div>
       </div>
+      <div class="card" id="laser-timing">
+        <h3>Laser timing</h3>
+        <p class="hint" id="shift-none" hidden>No laser pin is set up (<code>[laser_pin]</code> in the config), so there's nothing to time.</p>
+        <div id="shift-controls">
+          <p class="hint">Lines the laser's on/off up with the mirrors. Show the dots, then: lines trailing <i>out of</i> a
+            stroke into the jump after it (starts missing) → move left, earlier; lines leading <i>into</i> a stroke
+            from the jump before it (ends cut short) → move right, later.</p>
+          <div class="row"><button type="button" id="take-dots" class="accent">Show dots</button></div>
+          <div class="slider">
+            <label>Laser shift <b id="shift-val">0 µs</b></label>
+            <input type="range" id="shift" min="-3000" max="3000" step="25" value="0">
+            <small>− earlier, + later. Saved with the calibration.</small>
+          </div>
+          <label>Exact, µs <input type="number" id="shift-num" step="1" min="-50000" max="50000"></label>
+        </div>
+      </div>
       <div class="card" id="geometry">
         <h3>Keystone &amp; distortion</h3>
         <p class="hint">Show the grid, then adjust until its lines are straight, parallel and evenly spaced on the surface.</p>

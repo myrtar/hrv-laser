@@ -256,14 +256,19 @@ On the Pi (`cd hrv-laser`):
 - The laser pin goes low on `quit`, Ctrl-C, `kill`, and SSH disconnect, and the watchdog
   turns it off if output stalls. A hard kill (`kill -9`, power loss of the Pi but not the
   laser supply) can leave it on: `pinctrl 12 dl` turns it off by hand.
-- **Laser timing** (`shift_us`, or live with `shift <us>`; `status` shows the current value
-  and the DAC latency it's measured against). Find which way it's off:
+- **Laser timing**: the Setup tab's Laser timing slider (with a Show dots button), `shift <us>`
+  in the terminal, or API `{"action": "shift", "us": -500}`; `status` shows the current
+  value. It's part of the calibration (Save calibration keeps it, as `laser_shift_us`);
+  until one is saved, `shift_us` under `[laser_pin]` applies. It lines the GPIO laser pin
+  up with the mirror signal from the sound card, so it's needed whatever laser hangs on the
+  pin; with the Helios DAC, blanking travels in the same stream and it goes away. Find which
+  way it's off:
   - **Laser late** — starts of strokes missing, lit lines trailing *out of* a stroke into
     the jump that follows → make it more negative (`shift -500`, `shift -1000`, …).
   - **Laser early** — ends of strokes cut short, lit lines leading *into* a stroke from
     the jump before it → make it more positive.
   `pattern dots` (two circles, two jumps per frame) shows it clearly. When it's clean,
-  put the value in `pi.toml`; redeploys keep configs already on the Pi.
+  Save calibration.
 
 ## Hardware: IQaudio DAC+ (PCM5122)
 
@@ -312,8 +317,8 @@ stays inside the scan field. Web: Setup tab sliders apply live; terminal:
 
 ### Keeping calibration
 
-All calibration (scale, offset, flips, keystone, pincushion, and the show size and rest
-between slides) is adjusted live. To keep it:
+All calibration (scale, offset, flips, keystone, pincushion, the show size and rest
+between slides, and laser timing) is adjusted live. To keep it:
 
 - **Save calibration** (Setup tab, `cal save`, API `{"action": "calibration", "op": "save"}`)
   stores it in `show/show.json`. Every start then uses it, *instead of* the config

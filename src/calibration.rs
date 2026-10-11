@@ -39,6 +39,10 @@ pub struct Calibration {
     /// Share of the time spent resting between playlist items: mirrors parked at centre,
     /// laser off. For a galvo driver (or laser) that runs hot. 0 = no rest.
     pub rest_percent: f32,
+    /// Laser pin timing against the mirrors, µs (+ = later); None = `shift_us` from the
+    /// config's `[laser_pin]`. Only matters with a laser pin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub laser_shift_us: Option<i64>,
 }
 
 /// Each keystone axis is limited to this, and the two together to `MAX_KEYSTONE_SUM`,
@@ -46,6 +50,8 @@ pub struct Calibration {
 pub const MAX_KEYSTONE: f32 = 0.4;
 const MAX_KEYSTONE_SUM: f32 = 0.6;
 pub const MAX_PINCUSHION: f32 = 0.3;
+/// Laser timing limit either way, µs: well past any sound card's latency.
+pub const MAX_LASER_SHIFT_US: i64 = 50_000;
 
 impl Default for Calibration {
     fn default() -> Self {
@@ -63,6 +69,7 @@ impl Default for Calibration {
             pincushion_y: 0.0,
             size: 1.0,
             rest_percent: 0.0,
+            laser_shift_us: None,
         }
     }
 }
@@ -156,6 +163,7 @@ impl Calibration {
         let size = crate::show::SHOW_SCALE;
         self.size = if self.size.is_finite() { self.size.clamp(*size.start(), *size.end()) } else { 1.0 };
         self.rest_percent = if self.rest_percent.is_finite() { self.rest_percent.clamp(0.0, crate::show::MAX_REST_PERCENT) } else { 0.0 };
+        self.laser_shift_us = self.laser_shift_us.map(|us| us.clamp(-MAX_LASER_SHIFT_US, MAX_LASER_SHIFT_US));
         self
     }
 
@@ -182,13 +190,28 @@ impl fmt::Display for Calibration {
         writeln!(f, "pincushion_x = {:.3}", self.pincushion_x)?;
         writeln!(f, "pincushion_y = {:.3}", self.pincushion_y)?;
         writeln!(f, "size = {:.2}", self.size)?;
-        write!(f, "rest_percent = {:.0}", self.rest_percent)
+        write!(f, "rest_percent = {:.0}", self.rest_percent)?;
+        if let Some(us) = self.laser_shift_us {
+            write!(f, "\nlaser_shift_us = {us}")?;
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn laser_timing_is_optional_clamped_and_printed_only_when_set() {
+        let old: Calibration = serde_json::from_str(r#"{"scale_x": 0.5}"#).unwrap();
+        assert_eq!(old.laser_shift_us, None, "a calibration from before uses the config's");
+        assert!(!old.to_string().contains("laser_shift_us"));
+        assert!(!serde_json::to_string(&old).unwrap().contains("laser_shift_us"));
+        let set = Calibration { laser_shift_us: Some(-900_000), ..Default::default() }.sanitized();
+        assert_eq!(set.laser_shift_us, Some(-MAX_LASER_SHIFT_US));
+        assert!(set.to_string().ends_with(&format!("laser_shift_us = -{MAX_LASER_SHIFT_US}")));
+    }
 
     #[test]
     fn default_is_identity() {

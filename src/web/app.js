@@ -201,11 +201,24 @@ function renderNow(np) {
   $$('#groups .item').forEach((li) => li.classList.toggle('playing', li.dataset.id === np.member && !np.take));
   renderCal(np.calibration);
   renderSize(np.calibration);
+  renderShift(np.laser_shift_us);
   const slider = $('#rest');
   if (document.activeElement !== slider) {
     slider.value = np.rest_percent || 0;
     showRest(np.rest_percent || 0);
   }
+}
+
+/** Laser pin timing in effect (null: no laser pin, so nothing to adjust). */
+function renderShift(us) {
+  const none = us === null || us === undefined;
+  $('#shift-none').hidden = !none;
+  $('#shift-controls').hidden = none;
+  if (none) return;
+  const slider = $('#shift'), num = $('#shift-num');
+  if (document.activeElement !== slider && !slider.dragging) slider.value = us;
+  if (document.activeElement !== num) num.value = us;
+  $('#shift-val').textContent = (us > 0 ? '+' : '') + us + ' µs';
 }
 
 /** Show size, part of the live calibration. */
@@ -994,6 +1007,17 @@ function wireGeometry() {
     input.addEventListener('change', () => { s.dragging = false; live(); input.blur(); });
   });
   $('#take-grid').onclick = () => takeContent({ kind: 'pattern', name: 'grid' });
+  const shift = (us) => api('POST', '/api/control', { action: 'shift', us: Math.round(us) }).catch((e) => toast(e.message));
+  const slider = $('#shift');
+  const live = throttle(() => shift(Number(slider.value)), 80);
+  slider.addEventListener('input', () => {
+    slider.dragging = true;
+    $('#shift-val').textContent = (slider.value > 0 ? '+' : '') + slider.value + ' µs';
+    live();
+  });
+  slider.addEventListener('change', () => { slider.dragging = false; live(); slider.blur(); });
+  $('#shift-num').addEventListener('change', (e) => { shift(Number(e.target.value) || 0); e.target.blur(); });
+  $('#take-dots').onclick = () => takeContent({ kind: 'pattern', name: 'dots' });
   const calOp = (op, msg) => act(() => api('POST', '/api/control', { action: 'calibration', op }), msg);
   $('#cal-save').onclick = () => calOp('save', 'Calibration saved');
   $('#cal-revert').onclick = () => calOp('revert', 'Reverted');

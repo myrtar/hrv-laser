@@ -60,7 +60,7 @@ impl Engine {
         }
         let mut program = Program::new(store.clone(), cfg.clone());
         program.follow(&cal);
-        Self {
+        let engine = Self {
             streamer,
             program,
             store,
@@ -72,7 +72,9 @@ impl Engine {
             frame_points: 0,
             dirty: true,
             now_playing,
-        }
+        };
+        engine.apply_laser_shift();
+        engine
     }
 
     pub fn run(mut self, commands: Receiver<Command>) -> Result<()> {
@@ -148,8 +150,11 @@ impl Engine {
                 self.program.follow(&self.cal);
             }
             Command::Shift(us) => {
-                if self.streamer.set_laser_shift(us) {
-                    eprintln!("laser shift {us} µs (put shift_us = {us} under [laser_pin] to keep it)");
+                if self.streamer.laser_shift().is_some() {
+                    let max = crate::calibration::MAX_LASER_SHIFT_US;
+                    let us = us.clamp(-max, max);
+                    self.cal.laser_shift_us = Some(us);
+                    eprintln!("laser shift {us} µs (`cal save` to keep it)");
                 } else {
                     eprintln!("no laser pin configured ([laser_pin] in the config)");
                 }
@@ -160,6 +165,13 @@ impl Engine {
         // Any command may change what's drawn or how; re-render on the next tick.
         self.dirty = true;
         self.streamer.set_calibration(&self.cal);
+        self.apply_laser_shift();
+    }
+
+    /// The calibration's laser timing, or the config's when it has none.
+    fn apply_laser_shift(&self) {
+        let config = self.cfg.laser_pin.as_ref().map_or(0, |p| p.shift_us);
+        self.streamer.set_laser_shift(self.cal.laser_shift_us.unwrap_or(config));
     }
 
     fn render(&mut self) {
@@ -224,6 +236,7 @@ impl Engine {
         np.calibration_source = source;
         np.calibration_saved = stored == self.cal;
         np.calibration = self.cal.clone();
+        np.laser_shift_us = self.streamer.laser_shift();
         *self.now_playing.lock().unwrap_or_else(|e| e.into_inner()) = np;
     }
 
