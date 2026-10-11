@@ -236,14 +236,15 @@ const listPath = (group) => (group ? `/api/groups/${encodeURIComponent(group)}` 
 const rowIds = (list) => [...list.children].map((r) => r.dataset.id).filter(Boolean);
 
 /** Drags a row by its grip to a new place in its list, scrolling the page near the top
- *  and bottom edges; saves the order on release. Pointer events, so touch works too. */
+ *  and bottom edges; saves the order on release. Pointer events, so touch works too.
+ *  Listens on the window, not the grip: moving the row in the page drops any pointer
+ *  capture the grip had, and its events would stop after the first slot. */
 function dragRow(ev, li, save) {
   if (ev.button !== 0) return;
   ev.preventDefault();
-  const grip = ev.currentTarget;
   const list = li.parentElement;
   const before = rowIds(list).join();
-  grip.setPointerCapture(ev.pointerId);
+  const pointer = ev.pointerId;
   dragging = true;
   li.classList.add('dragging');
   let y = ev.clientY;
@@ -258,16 +259,24 @@ function dragRow(ev, li, save) {
     if (step) { window.scrollBy(0, step); place(); }
   }, 16);
   const done = new AbortController();
-  grip.addEventListener('pointermove', (e) => { y = e.clientY; place(); }, { signal: done.signal });
-  const end = () => {
+  window.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== pointer) return;
+    e.preventDefault();
+    y = e.clientY;
+    place();
+  }, { signal: done.signal, passive: false });
+  const end = (e) => {
+    if (e.pointerId !== undefined && e.pointerId !== pointer) return;
     done.abort();
     clearInterval(scroller);
     li.classList.remove('dragging');
     dragging = false;
     if (rowIds(list).join() !== before) save(rowIds(list));
   };
-  grip.addEventListener('pointerup', end, { signal: done.signal });
-  grip.addEventListener('pointercancel', end, { signal: done.signal });
+  window.addEventListener('pointerup', end, { signal: done.signal });
+  window.addEventListener('pointercancel', end, { signal: done.signal });
+  // Released outside the window (or the tab lost focus): drop it where it is.
+  window.addEventListener('blur', end, { signal: done.signal });
 }
 
 /** Item rows with a drag grip, play/take, skip, edit and delete. Used for the playlist and for groups. */
