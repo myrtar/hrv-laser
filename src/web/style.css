@@ -45,6 +45,7 @@ label.chk input { width: auto; margin: 0; }
   padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
 }
 .brand { font-weight: 700; letter-spacing: 0.04em; display: flex; align-items: center; gap: 8px; }
+.build { font-weight: 400; letter-spacing: 0; color: var(--muted); font-size: 11px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
 .dot.ok { background: var(--beam); box-shadow: 0 0 8px var(--beam); }
 .onair { display: flex; align-items: baseline; gap: 10px; flex: 1; min-width: 0; }

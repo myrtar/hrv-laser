@@ -74,6 +74,13 @@ enum Cmd {
     },
 }
 
+/// Which build this is: set by `scripts/pi-deploy.sh` (git commit and time), else the
+/// crate version. Shown at startup and in the web UI, so a stale process is obvious.
+pub const BUILD: &str = match option_env!("HRV_BUILD") {
+    Some(b) => b,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let mut cfg = Config::load(&cli.config)?;
@@ -122,6 +129,7 @@ fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
         #[cfg(not(feature = "gpio"))]
         Some(_) => anyhow::bail!("built without GPIO support (enable the `gpio` feature)"),
     };
+    eprintln!("hrv-laser build {BUILD}");
     eprintln!("output: {} dac, {}-bit, {} pps, laser {:?}", dac.name(), dac.bits(), o.pps, cfg.laser);
     if let Some(pin) = &cfg.laser_pin {
         eprintln!("laser pin: GPIO{}, shift {} µs, watchdog {} ms", pin.gpio, pin.shift_us, pin.watchdog_ms);

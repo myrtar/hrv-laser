@@ -111,6 +111,10 @@ function contentLabel(c) {
 /** Re-fetches the show. From the timer it leaves the page alone while someone is typing. */
 async function refresh(fromTimer) {
   const next = await api('GET', '/api/state');
+  if (next.build && next.build !== document.body.dataset.build && !refresh.warned) {
+    refresh.warned = true;
+    toast(`The laser is running build ${next.build}; this page is from ${document.body.dataset.build}. Reload the page.`);
+  }
   const json = JSON.stringify([next.show, next.media]);
   state = next;
   renderNow(next.now);

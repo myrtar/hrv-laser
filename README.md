@@ -180,6 +180,10 @@ On the Pi (`cd hrv-laser`):
 - **Start at boot**: `sudo cp scripts/hrv-laser@.service /etc/systemd/system/ && sudo systemctl enable --now hrv-laser@<user>`
   (logs: `journalctl -u hrv-laser@<user> -f`). Then the DJ only needs the web UI.
 - Deploys never touch `show/` (playlist, scores, uploads) or configs already on the Pi.
+  Each deploy stamps a build (git commit + time); the web UI header and the startup log
+  show which build is running, and the UI asks you to reload a page from an older one.
+  The deploy restarts the show service if it's running (or prints the command, if sudo
+  needs a password); until then the old program keeps running.
 - Galvo X/Y come from the 3.5 mm jack (`plughw:CARD=Headphones`), laser on/off from
   GPIO 12 (`[laser_pin]`). The user needs to be in the `gpio` and `audio` groups (default user is).
 - The laser pin goes low on `quit`, Ctrl-C, `kill`, and SSH disconnect, and the watchdog

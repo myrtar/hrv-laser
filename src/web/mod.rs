@@ -60,7 +60,7 @@ pub fn spawn(app: App, bind: &str, password: String) -> anyhow::Result<SocketAdd
 
 fn router(app: App, password: String) -> Router {
     Router::new()
-        .route("/", get(|| async { asset("text/html; charset=utf-8", include_str!("index.html")) }))
+        .route("/", get(|| async { page() }))
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_str!("app.js")) }))
         .route("/style.css", get(|| async { asset("text/css; charset=utf-8", include_str!("style.css")) }))
         .route("/ws", get(ws))
@@ -89,6 +89,13 @@ fn router(app: App, password: String) -> Router {
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(Arc::new(password), guard))
         .with_state(app)
+}
+
+/// The page, stamped with this build so the UI can tell when it's out of date.
+fn page() -> Response {
+    static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let html = PAGE.get_or_init(|| include_str!("index.html").replace("{{BUILD}}", crate::BUILD));
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], html.as_str()).into_response()
 }
 
 fn asset(content_type: &'static str, body: &'static str) -> Response {
@@ -145,6 +152,7 @@ type ApiResult<T> = Result<T, ApiError>;
 
 #[derive(Serialize)]
 struct StateView {
+    build: &'static str,
     show: Show,
     now: NowPlaying,
     patterns: &'static [&'static str],
@@ -154,6 +162,7 @@ struct StateView {
 
 async fn state(State(app): State<App>) -> ApiResult<Json<StateView>> {
     Ok(Json(StateView {
+        build: crate::BUILD,
         show: app.store.read().clone(),
         now: app.now.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         patterns: TestPattern::NAMES,
