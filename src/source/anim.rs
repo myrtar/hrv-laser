@@ -12,7 +12,7 @@ use crate::font::{StrokeFont, CAP_HEIGHT};
 use crate::geom::{Drawing, Polyline, Vec2};
 
 pub const NAMES: &[&str] =
-    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom"];
+    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom", "lightcycles"];
 
 pub fn build(name: &str) -> Result<Box<dyn Source>> {
     Ok(match name {
@@ -27,6 +27,7 @@ pub fn build(name: &str) -> Result<Box<dyn Source>> {
         "docking" => Box::new(Scene { name: "docking", draw: docking }),
         "dancer" => Box::new(Scene { name: "dancer", draw: dancer }),
         "headroom" => Box::new(Scene { name: "headroom", draw: headroom }),
+        "lightcycles" => Box::new(Scene { name: "lightcycles", draw: lightcycles }),
         _ => bail!("unknown animation {name:?} (expected one of {})", NAMES.join(", ")),
     })
 }
@@ -815,6 +816,166 @@ fn outside((a, b): (Vec2, Vec2), polys: &[&[Vec2]]) -> Vec<Polyline> {
     out.into_iter().map(|p| Polyline::open(vec![p.points[0], *p.points.last().unwrap()])).collect()
 }
 
+// ---------- light cycles ----------
+
+/// Arena cells: x from -ARENA_X to ARENA_X, z (away from the viewer) over ARENA_Z.
+const ARENA_X: i32 = 3;
+const ARENA_Z: (i32, i32) = (1, 12);
+/// Cells per second.
+const CYCLE_SPEED: f32 = 3.0;
+/// A new race this often.
+const ROUND: f32 = 16.0;
+/// Height of the light walls.
+const WALL: f32 = 0.35;
+/// Cells of wall behind each bike (the oldest fade from view).
+const TRAIL: usize = 12;
+const DEREZ: f32 = 1.2;
+
+/// Camera high above and behind the arena, looking down at its middle.
+fn arena_view(p: V3) -> V3 {
+    v3(p.x, p.y - 4.0, p.z + 3.0).rot_x(-0.4)
+}
+
+/// Draws a 3D line through the camera, split where it leaves the field.
+fn line3(pts: &[V3], out: &mut Vec<Polyline>) {
+    let mut run: Vec<Vec2> = Vec::new();
+    let flush = |run: &mut Vec<Vec2>, out: &mut Vec<Polyline>| {
+        if run.len() > 1 {
+            out.push(Polyline::open(std::mem::take(run)));
+        }
+        run.clear();
+    };
+    for w in pts.windows(2) {
+        let steps = (w[0].sub(w[1]).dot(w[0].sub(w[1])).sqrt() / 0.5).ceil().max(1.0) as usize;
+        for k in 0..=steps {
+            if k == 0 && !run.is_empty() {
+                continue;
+            }
+            let p = w[0].add(w[1].sub(w[0]).mul(k as f32 / steps as f32));
+            // Projected, then enlarged and lifted so the arena fills the field.
+            let c = arena_view(p);
+            let s = (c.z > NEAR).then(|| v(FOCAL * c.x / c.z * 1.3, FOCAL * c.y / c.z * 1.3 + 0.25));
+            match s.filter(|s| s.x.abs() <= 0.98 && s.y.abs() <= 0.98) {
+                Some(s) => run.push(s),
+                None => flush(&mut run, out),
+            }
+        }
+    }
+    flush(&mut run, out);
+}
+
+struct Rider {
+    at: (i32, i32),
+    dir: (i32, i32),
+    /// Cells where it turned, oldest first, starting with where it set off.
+    path: Vec<(i32, i32)>,
+    crashed: Option<f32>,
+}
+
+/// Light cycles: two riders on a glowing grid, turning at right angles and leaving walls of
+/// light, until one has nowhere to go and derezzes. A new race every 16 s.
+fn lightcycles(t: f32) -> Vec<Polyline> {
+    let round = (t / ROUND) as u64;
+    let u = t % ROUND;
+    let inside = |c: (i32, i32)| c.0.abs() <= ARENA_X && c.1 >= ARENA_Z.0 && c.1 <= ARENA_Z.1;
+    let mut taken = std::collections::HashSet::new();
+    let mut riders = [
+        Rider { at: (-2, 2), dir: (0, 1), path: vec![(-2, 2)], crashed: None },
+        Rider { at: (2, 11), dir: (0, -1), path: vec![(2, 11)], crashed: None },
+    ];
+    for r in &riders {
+        taken.insert(r.at);
+    }
+    let steps = (u * CYCLE_SPEED) as u64;
+    for step in 0..steps {
+        for (i, r) in riders.iter_mut().enumerate() {
+            if r.crashed.is_some() {
+                continue;
+            }
+            let ahead = |d: (i32, i32)| (r.at.0 + d.0, r.at.1 + d.1);
+            let (left, right) = ((-r.dir.1, r.dir.0), (r.dir.1, -r.dir.0));
+            let safe = |d: (i32, i32)| inside(ahead(d)) && !taken.contains(&ahead(d));
+            let seed = round * 1_000_000 + step * 10 + i as u64;
+            let turns: Vec<(i32, i32)> = [left, right].into_iter().filter(|&d| safe(d)).collect();
+            let dir = if safe(r.dir) && (rand01(seed) < 0.78 || turns.is_empty()) {
+                r.dir
+            } else if !turns.is_empty() {
+                turns[(rand01(seed + 5) * turns.len() as f32) as usize % turns.len()]
+            } else {
+                r.crashed = Some(step as f32 / CYCLE_SPEED);
+                continue;
+            };
+            if dir != r.dir {
+                r.path.push(r.at);
+            }
+            r.dir = dir;
+            r.at = ahead(dir);
+            taken.insert(r.at);
+        }
+    }
+
+    let mut out = Vec::new();
+    // The grid floor: sparse, since every line costs scan time.
+    for x in (-ARENA_X..=ARENA_X).step_by(3) {
+        line3(&[v3(x as f32, 0.0, ARENA_Z.0 as f32), v3(x as f32, 0.0, ARENA_Z.1 as f32)], &mut out);
+    }
+    for z in (ARENA_Z.0..=ARENA_Z.1).step_by(5) {
+        line3(&[v3(-ARENA_X as f32, 0.0, z as f32), v3(ARENA_X as f32, 0.0, z as f32)], &mut out);
+    }
+    let frac = u * CYCLE_SPEED - steps as f32;
+    for r in &riders {
+        let cell = |c: (i32, i32)| v3(c.0 as f32, 0.0, c.1 as f32);
+        if let Some(when) = r.crashed {
+            // Derez: rays bursting out from where it hit, then gone, wall and all.
+            let age = u - when;
+            if age < DEREZ {
+                let c = cell(r.at).add(v3(0.0, 0.2, 0.0));
+                let reach = 0.3 + age * 1.6;
+                for k in 0..8 {
+                    let a = TAU * k as f32 / 8.0;
+                    let d = v3(a.cos(), 0.6 * (a * 2.0).sin(), a.sin());
+                    line3(&[c.add(d.mul(reach * 0.6)), c.add(d.mul(reach))], &mut out);
+                }
+            }
+            continue;
+        }
+        // Wall from the newest TRAIL cells of the path to the bike: its glowing top edge,
+        // down to the floor at the bike.
+        let next = (r.at.0 + r.dir.0, r.at.1 + r.dir.1);
+        let head = if inside(next) && !taken.contains(&next) {
+            cell(r.at).add(v3(r.dir.0 as f32, 0.0, r.dir.1 as f32).mul(frac))
+        } else {
+            cell(r.at)
+        };
+        let mut base: Vec<V3> = r.path.iter().map(|&c| cell(c)).collect();
+        base.push(head);
+        trim_back(&mut base, TRAIL as f32);
+        let mut wall: Vec<V3> = base.iter().map(|p| p.add(v3(0.0, WALL, 0.0))).collect();
+        wall.push(head);
+        line3(&wall, &mut out);
+        // The bike: a wedge at the head of its wall.
+        let back = head.sub(v3(r.dir.0 as f32, 0.0, r.dir.1 as f32).mul(0.6));
+        line3(&[head.add(v3(0.0, 0.12, 0.0)), back.add(v3(0.0, 0.45, 0.0)), back, head.add(v3(0.0, 0.12, 0.0))], &mut out);
+    }
+    out
+}
+
+/// Shortens a path from its start so it's at most `keep` long.
+fn trim_back(pts: &mut Vec<V3>, keep: f32) {
+    let mut total = 0.0;
+    for i in (1..pts.len()).rev() {
+        let seg = pts[i].sub(pts[i - 1]);
+        let len = seg.dot(seg).sqrt();
+        if total + len >= keep {
+            let cut = pts[i].sub(seg.mul((keep - total) / len));
+            pts.drain(..i);
+            pts.insert(0, cut);
+            return;
+        }
+        total += len;
+    }
+}
+
 // ---------- pong ----------
 
 /// Two imperfect computer players. Simulated in fixed steps so play is the same at any
@@ -1098,6 +1259,23 @@ mod tests {
         for p in headroom(1.0).iter().skip(8).flat_map(|p| p.points.iter()) {
             assert!(!point_in(&outline, *p), "background behind the head");
         }
+    }
+
+    #[test]
+    fn light_cycles_race_turn_and_someone_derezzes() {
+        // Over many rounds: riders turn, and at least sometimes one crashes.
+        let mut crashes = 0;
+        for round in 0..20 {
+            let start = round as f32 * ROUND;
+            let ink = |t: f32| -> usize { lightcycles(start + t).iter().map(|p| p.points.len()).sum() };
+            let late = ink(ROUND - 0.1);
+            let early = ink(1.0);
+            assert!(early > 0);
+            if late < early {
+                crashes += 1;
+            }
+        }
+        assert!(crashes > 0, "nobody ever crashed");
     }
 
     #[test]

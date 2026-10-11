@@ -82,6 +82,7 @@ Animations (each kept under ~800 points a frame, 25–55 Hz at 20K pps):
 | `dancer` | the spinning dancer illusion: a silhouette turning with no depth cues, so either direction fits |
 | `headroom` | an 80s CG talking-head homage: angular head, shades, talking grin, the stutter, a sweeping background |
 | `snow` | static over the whole field (`static` has the TV around it) |
+| `lightcycles` | TRON homage: two light cycles race on a perspective grid, walls of light behind them, until one is boxed in and derezzes; a new race every 16 s |
 
 The starter show's shuffled ANIMATIONS group plays one each time round, including a
 `trace` of the club shield. The docking models are original wireframes of the classic

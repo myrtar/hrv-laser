@@ -337,6 +337,7 @@ impl Show {
                         item("dancer", 15.0, Content::Animation { name: "dancer".into() }),
                         item("headroom", 15.0, Content::Animation { name: "headroom".into() }),
                         item("snow", 6.0, Content::Animation { name: "snow".into() }),
+                        item("lightcycles", 16.0, Content::Animation { name: "lightcycles".into() }),
                         item("shield-trace", 0.0, Content::Trace { file: "hrv-shield.svg".into(), seconds: 10.0 }),
                         Item {
                             // Just the beam, crawling slowly round the shield.
