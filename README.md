@@ -30,7 +30,23 @@ cargo build --no-default-features                 # without ALSA/GPIO
   Groups can't contain groups. The starter show's VARIETY group works this way.
 
 Content kinds: `text` (`|` or newline = new line), `marquee`, `countdown`, `leaderboard`,
-`svg` (from `show/media`), `pattern` (`ilda` is the scanner-tuning frame), `group`.
+`svg` (from `show/media`), `trace` (draws an SVG slowly, then holds it), `animation`,
+`pattern` (`ilda` is the scanner-tuning frame), `group`.
+
+Animations (each kept under ~800 points a frame, 25–55 Hz at 20K pps):
+
+| | |
+|---|---|
+| `tower` | lattice radio tower, concentric waves rippling from the top |
+| `rain` | digital rain: falling hex glyphs with dashed trails |
+| `pong` | computer vs computer, imperfect enough to miss; scores to 9 |
+| `static` | a TV with rabbit ears full of snow |
+| `scanlines` | rolling CRT scanlines that tear now and then |
+| `lissajous` | the 3:2 oscilloscope figure, turning |
+| `spectrum` | spectrum analyzer: noise floor, two carriers, a frequency hopper |
+
+The starter show's shuffled ANIMATIONS group plays one each time round, including a
+`trace` of the club shield.
 
 ## Web UI (DJ console)
 
@@ -78,7 +94,8 @@ galvo from a PC sound card (wiring notes inside), `pi.toml` for the Raspberry Pi
 Content (same words on the command line and live): `pattern <name>`, `svg <file>`,
 `text <words>` (static, centred, shrunk to fit), `marquee <words>` (scrolls right to left).
 Test patterns: `ilda grid square circle star dots spin xline yline hold`.
-The terminal takes the same commands as the web UI: content words take it,
+The terminal takes the same commands as the web UI: content words take it
+(`anim pong`, `trace hrv-shield.svg`, ...),
 `release next prev play <item> hold auto blank unblank rest <pct>`, plus `scale <s> [<sy>]`,
 `offset <x> <y>`, `flip x|y`, `swap`, `keystone v|h <k>`, `pincushion x|y <k>`, `shift <us>` (laser timing), `cal` (prints
 `[calibration]` TOML; `cal save|revert|forget`), `status`, `quit`.
@@ -101,7 +118,7 @@ about bit depth or hardware. Bit depth is a single number applied in `dac::quant
 | `web` | axum server: embedded UI (`index.html`, `app.js`, `style.css`), JSON API, `/ws` |
 | `scope` | Ring buffer tapping the output stream for the live view |
 | `geom` | `Vec2`, `Polyline`, `Drawing` — device-independent strokes |
-| `source` | `Source` trait + `Content`; test patterns, `svg`, `text` (multi-line block, marquee), `live` (countdown, leaderboard) |
+| `source` | `Source` trait + `Content`; test patterns, `svg`, `text` (multi-line block, marquee), `live` (countdown, leaderboard), `anim` (animations, trace) |
 | `font` | Hershey single-stroke font (data + NOTICE in `assets/hershey`) |
 | `optimizer` | Stroke ordering (nearest-neighbour + 2-opt), resample to max step, blanked eased travel, dwell |
 | `frame` | `LaserPoint`, `Frame` — one entry per DAC sample |

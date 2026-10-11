@@ -62,7 +62,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const HELP: &'static str = "commands: pattern <name> | svg <file> | text <words> | marquee <words> \
+    pub const HELP: &'static str = "commands: pattern <name> | anim <name> | svg <file> | trace <file> | text <words> | marquee <words> \
                                     | countdown <event> | board <id> | release | next | prev | play <item> \
                                     | hold | auto | blank | unblank | rest <percent> | scale <s> [<sy>] | offset <x> <y> \
                                     | flip x|y | swap | keystone v|h <k> | pincushion x|y <k> | shift <us> | cal [save|revert|forget] | status | quit";
@@ -77,6 +77,7 @@ impl Command {
                 "svg" => Some(Content::Svg { file: rest }),
                 "text" => Some(Content::Text { text: rest }),
                 "marquee" => Some(Content::Marquee { text: rest }),
+                "trace" => Some(Content::Trace { file: rest, seconds: 8.0 }),
                 _ => None,
             };
             if let Some(c) = content {
@@ -88,6 +89,7 @@ impl Command {
         let num = |s: &str| s.parse::<f32>().map_err(|_| anyhow!("not a number: {s:?}"));
         Ok(match words.as_slice() {
             ["pattern", name] => Self::Take(Content::Pattern { name: name.to_string() }),
+            ["anim", name] => Self::Take(Content::Animation { name: name.to_string() }),
             ["countdown", event] => {
                 Self::Take(Content::Countdown { event: event.to_string(), after_text: crate::show::default_after() })
             }
@@ -181,6 +183,8 @@ mod tests {
         );
         assert_eq!(Command::parse("svg my drawing.svg").unwrap(), Command::Take(Content::Svg { file: "my drawing.svg".into() }));
         assert_eq!(Command::parse("pattern ilda").unwrap(), Command::Take(Content::Pattern { name: "ilda".into() }));
+        assert_eq!(Command::parse("anim pong").unwrap(), Command::Take(Content::Animation { name: "pong".into() }));
+        assert_eq!(Command::parse("trace hrv-shield.svg").unwrap(), Command::Take(Content::Trace { file: "hrv-shield.svg".into(), seconds: 8.0 }));
         assert!(matches!(Command::parse("board foxhunt").unwrap(), Command::Take(Content::Leaderboard { .. })));
         assert!(Command::parse("text").is_err());
     }

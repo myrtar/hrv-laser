@@ -49,6 +49,12 @@ impl SvgSource {
     }
 }
 
+impl SvgSource {
+    pub fn into_drawing(self) -> Drawing {
+        self.drawing
+    }
+}
+
 impl Source for SvgSource {
     fn name(&self) -> String {
         format!("svg:{}", self.name)

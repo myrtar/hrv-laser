@@ -77,7 +77,7 @@ function fmtSecs(s) {
 
 // ---------- state ----------
 
-let state = { show: { items: [], events: [], boards: [] }, now: null, patterns: [], media: [] };
+let state = { show: { items: [], events: [], boards: [], groups: [] }, now: null, patterns: [], animations: [], media: [] };
 let showJson = '';
 let thumbVersion = 0;
 
@@ -95,6 +95,8 @@ function contentLabel(c) {
   switch (c.kind) {
     case 'text': case 'marquee': return c.text.replace(/\n/g, ' | ');
     case 'svg': return c.file;
+    case 'trace': return 'trace ' + c.file;
+    case 'animation': return 'animation ' + c.name;
     case 'pattern': return 'pattern ' + c.name;
     case 'countdown': return 'countdown: ' + eventName(c.event);
     case 'leaderboard': return 'board: ' + boardTitle(c.board);
@@ -175,7 +177,7 @@ function showRest(pct) {
 
 // ---------- playlist ----------
 
-const KIND_NAMES = { text: 'Text', marquee: 'Marquee', countdown: 'Countdown', leaderboard: 'Leaderboard', svg: 'SVG', pattern: 'Pattern', group: 'Group' };
+const KIND_NAMES = { text: 'Text', marquee: 'Marquee', countdown: 'Countdown', leaderboard: 'Leaderboard', svg: 'SVG', trace: 'Trace', animation: 'Animation', pattern: 'Pattern', group: 'Group' };
 
 /** API base for the main playlist (group null) or a group's members. */
 const listPath = (group) => (group ? `/api/groups/${encodeURIComponent(group)}` : '/api');
@@ -264,7 +266,14 @@ function renderGroups() {
   }
 }
 
-const DEFAULT_SECONDS = { text: 8, marquee: 0, countdown: 10, leaderboard: 0, svg: 10, pattern: 10, group: 0 };
+const DEFAULT_SECONDS = { text: 8, marquee: 0, countdown: 10, leaderboard: 0, svg: 10, trace: 0, animation: 15, pattern: 10, group: 0 };
+
+/** What each animation is, for the editor and Take tab. */
+const ANIMATION_NOTES = {
+  tower: 'radio tower with rippling waves', rain: 'digital rain', pong: 'computer vs computer pong',
+  static: 'TV full of static', scanlines: 'rolling CRT scanlines with glitches',
+  lissajous: 'turning oscilloscope figure', spectrum: 'spectrum analyzer with a frequency hopper',
+};
 /** What the editor is working on: the item (null = new) and its list (group id, null = playlist). */
 let editing = null;
 let editingGroup = null;
@@ -287,6 +296,14 @@ function kindFields(kind, c) {
         : [h('p', { class: 'hint' }, 'No drawings yet: upload one on the Media tab.')];
     case 'pattern':
       return [h('label', {}, 'Pattern', h('select', { name: 'name' }, options(state.patterns, c.name)))];
+    case 'animation':
+      return [h('label', {}, 'Animation', h('select', { name: 'name' },
+        options(state.animations, c.name, state.animations.map((a) => `${a} — ${ANIMATION_NOTES[a] || ''}`))))];
+    case 'trace':
+      return state.media.length
+        ? [h('label', {}, 'Drawing', h('select', { name: 'file' }, options(state.media, c.file))),
+          h('label', {}, 'Seconds to draw it (then it holds 2.5 s)', h('input', { name: 'trace_seconds', type: 'number', min: 1, step: 0.5, value: c.seconds || 8 }))]
+        : [h('p', { class: 'hint' }, 'No drawings yet: upload one on the Media tab.')];
     case 'countdown':
       return ev.length
         ? [h('label', {}, 'Event', h('select', { name: 'event' }, options(ev.map((e) => e.id), c.event, ev.map((e) => e.name)))),
@@ -319,6 +336,8 @@ function collectContent() {
     case 'text': case 'marquee': return { kind, text: val('text') };
     case 'svg': return { kind, file: val('file') };
     case 'pattern': return { kind, name: val('name') };
+    case 'animation': return { kind, name: val('name') };
+    case 'trace': return { kind, file: val('file'), seconds: Number(val('trace_seconds')) || 8 };
     case 'countdown': return { kind, event: val('event'), after_text: val('after_text') || 'COMPLETE' };
     case 'leaderboard': return { kind, board: val('board'), per_page: Number(val('per_page')) || 1, page_seconds: Number(val('page_seconds')) || 3 };
     case 'group': return { kind, group: val('group'), count: Number(val('count')) || 1 };
@@ -385,10 +404,15 @@ function chip(label, onclick, cls) {
 }
 
 function renderTake() {
+  $('#animation-chips').replaceChildren(...state.animations.map((a) =>
+    h('button', { title: ANIMATION_NOTES[a] || '', onclick: () => takeContent({ kind: 'animation', name: a }) }, a)));
   $('#pattern-chips').replaceChildren(...state.patterns.map((p) =>
     chip(p === 'ilda' ? 'ILDA test' : p, () => takeContent({ kind: 'pattern', name: p }), p === 'ilda' ? 'accent' : '')));
   const chips = [];
-  state.media.forEach((m) => chips.push(chip('✎ ' + m, () => takeContent({ kind: 'svg', file: m }))));
+  state.media.forEach((m) => {
+    chips.push(chip('✎ ' + m, () => takeContent({ kind: 'svg', file: m })));
+    chips.push(chip('✍ trace ' + m, () => takeContent({ kind: 'trace', file: m, seconds: 8 })));
+  });
   state.show.events.forEach((e) => chips.push(chip('⏱ ' + e.name, () => takeContent({ kind: 'countdown', event: e.id, after_text: 'COMPLETE' }))));
   state.show.boards.forEach((b) => chips.push(chip('🏆 ' + b.title, () => takeContent({ kind: 'leaderboard', board: b.id, per_page: 1, page_seconds: 3 }))));
   $('#content-chips').replaceChildren(...(chips.length ? chips : [h('span', { class: 'hint' }, 'Nothing yet.')]));

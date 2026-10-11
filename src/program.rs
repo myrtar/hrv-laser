@@ -78,7 +78,9 @@ impl Playing {
             return secs >= item.seconds;
         }
         match item.content {
-            Content::Marquee { .. } | Content::Leaderboard { .. } => self.source.finished(t) || secs >= MAX_AUTO_SECONDS,
+            Content::Marquee { .. } | Content::Leaderboard { .. } | Content::Trace { .. } => {
+                self.source.finished(t) || secs >= MAX_AUTO_SECONDS
+            }
             _ => secs >= DEFAULT_SECONDS,
         }
     }

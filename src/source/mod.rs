@@ -1,6 +1,7 @@
 //! Content producers. Each source turns its input (SVG, text, test shapes, live show
 //! data...) into a `Drawing` on demand; it never deals with points, timing or hardware.
 
+pub mod anim;
 mod live;
 mod svg;
 mod test_pattern;
@@ -70,6 +71,16 @@ pub enum Content {
         #[serde(default = "default_page_seconds")]
         page_seconds: f32,
     },
+    /// An animated scene; see `anim::NAMES`.
+    Animation {
+        name: String,
+    },
+    /// Draws an SVG (media file or path) progressively over `seconds`, then holds it.
+    Trace {
+        file: String,
+        #[serde(default = "default_trace_seconds")]
+        seconds: f32,
+    },
     /// In the main cycle: plays `count` items from a group, then the cycle carries on.
     /// The playlist resolves it; it's never drawn directly.
     Group {
@@ -81,6 +92,18 @@ pub enum Content {
 
 fn default_count() -> usize {
     1
+}
+
+fn default_trace_seconds() -> f32 {
+    8.0
+}
+
+/// A media file name, or (from the command line) a path.
+fn media_or_path(store: &ShowStore, file: &str) -> PathBuf {
+    match store.media_path(file) {
+        Ok(p) if p.exists() => p,
+        _ => PathBuf::from(file),
+    }
 }
 
 fn default_per_page() -> usize {
@@ -96,12 +119,11 @@ impl Content {
     pub fn build(&self, cfg: &Config, store: &Arc<ShowStore>) -> Result<Box<dyn Source>> {
         Ok(match self {
             Self::Pattern { name } => Box::new(TestPattern::parse(name)?),
-            Self::Svg { file } => {
-                let path = match store.media_path(file) {
-                    Ok(p) if p.exists() => p,
-                    _ => PathBuf::from(file),
-                };
-                Box::new(SvgSource::load(&path, &cfg.svg)?)
+            Self::Svg { file } => Box::new(SvgSource::load(&media_or_path(store, file), &cfg.svg)?),
+            Self::Animation { name } => anim::build(name)?,
+            Self::Trace { file, seconds } => {
+                let svg = SvgSource::load(&media_or_path(store, file), &cfg.svg)?;
+                Box::new(anim::Trace::new(file.clone(), svg.into_drawing(), *seconds))
             }
             Self::Text { text } => Box::new(Text::new(text, false, &cfg.text)),
             Self::Marquee { text } => Box::new(Text::new(text, true, &cfg.text)),
@@ -126,6 +148,8 @@ impl Content {
         match self {
             Self::Pattern { name } => format!("pattern {name}"),
             Self::Svg { file } => file.clone(),
+            Self::Animation { name } => format!("animation {name}"),
+            Self::Trace { file, .. } => format!("trace {file}"),
             Self::Text { text } | Self::Marquee { text } => text.replace('\n', " | "),
             Self::Countdown { event, .. } => {
                 format!("countdown: {}", show.event(event).map_or(event.as_str(), |e| e.name.as_str()))
@@ -155,6 +179,9 @@ impl Content {
         match self {
             Self::Marquee { .. } => (self.clone(), Duration::from_secs_f32(2.0 * text.window / text.speed.max(0.01))),
             Self::Leaderboard { page_seconds, .. } => (self.clone(), Duration::from_secs_f32(page_seconds * 1.01)),
+            // Mostly drawn: shows what it is and that it's a trace.
+            Self::Trace { seconds, .. } => (self.clone(), Duration::from_secs_f32(seconds * 0.7)),
+            Self::Animation { .. } => (self.clone(), Duration::from_secs_f32(2.3)),
             _ => (self.clone(), Duration::ZERO),
         }
     }

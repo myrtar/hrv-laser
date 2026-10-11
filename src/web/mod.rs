@@ -28,7 +28,7 @@ use crate::preview;
 use crate::program::NowPlaying;
 use crate::scope::Scope;
 use crate::show::{slug, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore};
-use crate::source::{Content, SvgSource, TestPattern};
+use crate::source::{anim, Content, SvgSource, TestPattern};
 
 #[derive(Clone)]
 pub struct App {
@@ -133,6 +133,7 @@ struct StateView {
     show: Show,
     now: NowPlaying,
     patterns: &'static [&'static str],
+    animations: &'static [&'static str],
     media: Vec<String>,
 }
 
@@ -141,6 +142,7 @@ async fn state(State(app): State<App>) -> ApiResult<Json<StateView>> {
         show: app.store.read().clone(),
         now: app.now.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         patterns: TestPattern::NAMES,
+        animations: anim::NAMES,
         media: media_files(&app.store)?,
     }))
 }
@@ -254,7 +256,12 @@ fn check_content(app: &App, content: &Content, show: &Show, in_group: bool) -> a
             }
             return Ok(());
         }
-        Content::Svg { file } if !app.store.media_path(file)?.exists() => bail!("no media file {file:?}; upload it first"),
+        Content::Svg { file } | Content::Trace { file, .. } if !app.store.media_path(file)?.exists() => {
+            bail!("no media file {file:?}; upload it first")
+        }
+        Content::Animation { name } => {
+            anim::build(name)?;
+        }
         Content::Pattern { name } => {
             TestPattern::parse(name)?;
         }
@@ -608,7 +615,7 @@ async fn upload_media(State(app): State<App>, mut form: Multipart) -> ApiResult<
 }
 
 async fn delete_media(State(app): State<App>, Path(name): Path<String>) -> ApiResult<StatusCode> {
-    users(&app.store.read(), |c| matches!(c, Content::Svg { file } if *file == name))?;
+    users(&app.store.read(), |c| matches!(c, Content::Svg { file } | Content::Trace { file, .. } if *file == name))?;
     std::fs::remove_file(app.store.media_path(&name)?).with_context(|| format!("no media file {name:?}"))?;
     Ok(StatusCode::NO_CONTENT)
 }

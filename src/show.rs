@@ -211,6 +211,8 @@ impl Show {
                 item("club", 0.0, Content::Marquee { text: "HAM Radio Village".into() }),
                 item("logo", 8.0, Content::Svg { file: "hrv-shield.svg".into() }),
                 item("invite", 0.0, Content::Marquee { text: "FOX HUNT AND ANTENNA BUILDING CONTEST TODAY".into() }),
+                // One animation each time round.
+                item("animations", 0.0, Content::Group { group: "animations".into(), count: 1 }),
                 item("foxhunt-clock", 10.0, Content::Countdown { event: "foxhunt".into(), after_text: default_after() }),
                 item("foxhunt-board", 0.0, Content::Leaderboard { board: "foxhunt".into(), per_page: 1, page_seconds: 3.0 }),
                 item("antenna-clock", 10.0, Content::Countdown { event: "antenna".into(), after_text: default_after() }),
@@ -218,19 +220,36 @@ impl Show {
                 // One of the extras each time round.
                 item("variety", 0.0, Content::Group { group: "variety".into(), count: 1 }),
             ],
-            groups: vec![Group {
-                id: "variety".into(),
-                name: "VARIETY".into(),
-                shuffle: true,
-                items: vec![
-                    item("face", 8.0, Content::Svg { file: "one-line-face.svg".into() }),
-                    item("73", 5.0, Content::Text { text: "73!".into() }),
-                    item("more-wire", 0.0, Content::Marquee { text: "ANTENNAS: THE ONLY HOBBY WHERE MORE WIRE IS THE ANSWER".into() }),
-                    item("tower", 0.0, Content::Marquee { text: "NOW RECRUITING: VOLUNTEER TOWER CLIMBERS".into() }),
-                    item("qrv", 5.0, Content::Text { text: "QRV?".into() }),
-                    item("spin", 6.0, Content::Pattern { name: "spin".into() }),
-                ],
-            }],
+            groups: vec![
+                Group {
+                    id: "animations".into(),
+                    name: "ANIMATIONS".into(),
+                    shuffle: true,
+                    items: vec![
+                        item("tower", 15.0, Content::Animation { name: "tower".into() }),
+                        item("rain", 15.0, Content::Animation { name: "rain".into() }),
+                        item("pong", 20.0, Content::Animation { name: "pong".into() }),
+                        item("static", 8.0, Content::Animation { name: "static".into() }),
+                        item("scanlines", 10.0, Content::Animation { name: "scanlines".into() }),
+                        item("lissajous", 12.0, Content::Animation { name: "lissajous".into() }),
+                        item("spectrum", 12.0, Content::Animation { name: "spectrum".into() }),
+                        item("shield-trace", 0.0, Content::Trace { file: "hrv-shield.svg".into(), seconds: 10.0 }),
+                    ],
+                },
+                Group {
+                    id: "variety".into(),
+                    name: "VARIETY".into(),
+                    shuffle: true,
+                    items: vec![
+                        item("face", 8.0, Content::Svg { file: "one-line-face.svg".into() }),
+                        item("73", 5.0, Content::Text { text: "73!".into() }),
+                        item("more-wire", 0.0, Content::Marquee { text: "ANTENNAS: THE ONLY HOBBY WHERE MORE WIRE IS THE ANSWER".into() }),
+                        item("tower", 0.0, Content::Marquee { text: "NOW RECRUITING: VOLUNTEER TOWER CLIMBERS".into() }),
+                        item("qrv", 5.0, Content::Text { text: "QRV?".into() }),
+                        item("spin", 6.0, Content::Pattern { name: "spin".into() }),
+                    ],
+                },
+            ],
             events: vec![
                 Event { id: "foxhunt".into(), name: "FOX HUNT".into(), start: at(2), end: at(4) },
                 Event { id: "antenna".into(), name: "ANTENNA CONTEST".into(), start: at(5), end: at(7) },
