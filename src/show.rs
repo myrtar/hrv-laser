@@ -84,6 +84,8 @@ impl Event {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Board {
+    /// Optional in API bodies: the URL names the board.
+    #[serde(default)]
     pub id: String,
     pub title: String,
     /// Lowest score first (e.g. fastest fox hunt time). Default: highest first.
@@ -240,9 +242,9 @@ impl Show {
                 // One animation each time round.
                 item("animations", 0.0, Content::Group { group: "animations".into(), count: 1 }),
                 item("foxhunt-clock", 10.0, Content::Countdown { event: "foxhunt".into(), after_text: default_after() }),
-                item("foxhunt-board", 0.0, Content::Leaderboard { board: "foxhunt".into(), per_page: 1, page_seconds: 3.0 }),
+                item("foxhunt-board", 0.0, Content::Leaderboard { board: "foxhunt".into(), per_page: 1, page_seconds: 3.0, per_visit: 5, style: Default::default() }),
                 item("antenna-clock", 10.0, Content::Countdown { event: "antenna".into(), after_text: default_after() }),
-                item("antenna-board", 0.0, Content::Leaderboard { board: "antenna".into(), per_page: 1, page_seconds: 3.0 }),
+                item("antenna-board", 0.0, Content::Leaderboard { board: "antenna".into(), per_page: 1, page_seconds: 3.0, per_visit: 5, style: Default::default() }),
                 // One of the extras each time round.
                 item("variety", 0.0, Content::Group { group: "variety".into(), count: 1 }),
             ],
@@ -281,7 +283,14 @@ impl Show {
                 Event { id: "antenna".into(), name: "ANTENNA CONTEST".into(), start: at(5), end: at(7) },
             ],
             boards: vec![
-                Board { id: "foxhunt".into(), title: "FOX HUNT".into(), ascending: false, unit: " FOXES".into(), entries: teams([3.0, 5.0, 2.0]) },
+                Board {
+                    id: "foxhunt".into(),
+                    title: "FOX HUNT".into(),
+                    ascending: false,
+                    unit: " FOXES".into(),
+                    // Last year's winner, and a name too long to show still: it scrolls.
+                    entries: [teams([3.0, 5.0, 2.0]), vec![Entry { name: "TEAM TRASH(L)PANDA".into(), score: 6.0 }]].concat(),
+                },
                 Board { id: "antenna".into(), title: "ANTENNA CONTEST".into(), ascending: false, unit: " PTS".into(), entries: teams([12.0, 9.0, 15.0]) },
             ],
         }
@@ -331,6 +340,9 @@ pub struct ShowStore {
     path: PathBuf,
     media: PathBuf,
     revision: AtomicU64,
+    /// Per board: where the next leaderboard visit starts in the ranking. Not saved: after a
+    /// restart the rotation starts again from the top.
+    windows: std::sync::Mutex<std::collections::HashMap<String, usize>>,
 }
 
 impl ShowStore {
@@ -354,7 +366,7 @@ impl ShowStore {
             }
             Show::demo()
         };
-        let store = Arc::new(Self { show: RwLock::new(show), path, media, revision: AtomicU64::new(1) });
+        let store = Arc::new(Self { show: RwLock::new(show), path, media, revision: AtomicU64::new(1), windows: Default::default() });
         store.save()?;
         Ok(store)
     }
@@ -380,6 +392,21 @@ impl ShowStore {
     /// Bumped on every change, so players can notice edits cheaply.
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::SeqCst)
+    }
+
+    /// Where the next visit to `board` starts, without claiming it.
+    pub fn peek_window(&self, board: &str) -> usize {
+        self.windows.lock().unwrap_or_else(|e| e.into_inner()).get(board).copied().unwrap_or(0)
+    }
+
+    /// Claims the next `count` entries of `total` for `board`, returning where they start.
+    /// After the last entry it starts from the top again.
+    pub fn next_window(&self, board: &str, count: usize, total: usize) -> usize {
+        let mut w = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let start = w.get(board).copied().filter(|&s| s < total).unwrap_or(0);
+        let next = start + count;
+        w.insert(board.to_string(), if next >= total { 0 } else { next });
+        start
     }
 
     pub fn media_dir(&self) -> &Path {

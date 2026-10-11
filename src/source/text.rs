@@ -15,11 +15,14 @@ pub struct TextConfig {
     pub speed: f32,
     /// Half-width of the visible window; strokes outside it are clipped off.
     pub window: f32,
+    /// Smallest capital height still readable on the wall. Leaderboard lines that would
+    /// have to shrink below this to fit scroll instead.
+    pub min_height: f32,
 }
 
 impl Default for TextConfig {
     fn default() -> Self {
-        Self { height: 0.4, speed: 0.6, window: 1.0 }
+        Self { height: 0.4, speed: 0.6, window: 1.0, min_height: 0.12 }
     }
 }
 
@@ -94,6 +97,11 @@ impl Text {
     fn pass_length(&self) -> f32 {
         self.width + 2.0 * self.cfg.window
     }
+
+    /// How long one pass of a marquee takes.
+    pub fn pass_seconds(&self) -> f32 {
+        self.pass_length() / self.cfg.speed.max(0.01)
+    }
 }
 
 impl Source for Text {
@@ -126,6 +134,10 @@ impl Source for Text {
 
     fn finished(&self, t: Duration) -> bool {
         self.scroll && self.cfg.speed * t.as_secs_f32() >= self.pass_length()
+    }
+
+    fn duration(&self) -> Option<Duration> {
+        self.scroll.then(|| Duration::from_secs_f32(self.pass_seconds()))
     }
 }
 

@@ -7,7 +7,7 @@ mod svg;
 mod test_pattern;
 mod text;
 
-pub use live::{Countdown, Leaderboard};
+pub use live::{BoardStyle, BoardView, Countdown, Leaderboard};
 pub use svg::{SvgConfig, SvgSource};
 pub use test_pattern::TestPattern;
 pub use text::{Text, TextConfig};
@@ -37,6 +37,20 @@ pub trait Source: Send {
     /// Lets a playlist move on, e.g. once a marquee has scrolled through.
     fn finished(&self, _t: Duration) -> bool {
         false
+    }
+
+    /// Called when it actually goes on air (playlist or take), not for previews.
+    fn on_air(&mut self) {}
+
+    /// The best moment for a still preview, when the content knows better than t = 0.
+    fn preview_time(&self) -> Option<Duration> {
+        None
+    }
+
+    /// How long it takes to finish on its own (one marquee pass, a whole board visit),
+    /// for content that does.
+    fn duration(&self) -> Option<Duration> {
+        None
     }
 }
 
@@ -70,6 +84,11 @@ pub enum Content {
         per_page: usize,
         #[serde(default = "default_page_seconds")]
         page_seconds: f32,
+        /// Entries per visit; the next visit continues where this one stopped (0 = all).
+        #[serde(default)]
+        per_visit: usize,
+        #[serde(default)]
+        style: BoardStyle,
     },
     /// An animated scene; see `anim::NAMES`.
     Animation {
@@ -133,11 +152,12 @@ impl Content {
                 }
                 Box::new(Countdown::new(store.clone(), event, after_text, &cfg.text))
             }
-            Self::Leaderboard { board, per_page, page_seconds } => {
+            Self::Leaderboard { board, per_page, page_seconds, per_visit, style } => {
                 if store.read().board(board).is_none() {
                     bail!("no board {board:?}");
                 }
-                Box::new(Leaderboard::new(store.clone(), board, *per_page, *page_seconds, &cfg.text))
+                let view = BoardView { per_page: *per_page, page_seconds: *page_seconds, per_visit: *per_visit, style: *style };
+                Box::new(Leaderboard::new(store.clone(), board, view, &cfg.text))
             }
             Self::Group { group, .. } => bail!("group {group:?} plays from the playlist; take one of its items instead"),
         })
@@ -194,7 +214,7 @@ mod tests {
     #[test]
     fn content_json_is_tagged_and_defaults_fill_in() {
         let c: Content = serde_json::from_str(r#"{"kind":"leaderboard","board":"b"}"#).unwrap();
-        assert_eq!(c, Content::Leaderboard { board: "b".into(), per_page: 1, page_seconds: 3.0 });
+        assert_eq!(c, Content::Leaderboard { board: "b".into(), per_page: 1, page_seconds: 3.0, per_visit: 0, style: BoardStyle::Auto });
         let c: Content = serde_json::from_str(r#"{"kind":"countdown","event":"e"}"#).unwrap();
         assert_eq!(c, Content::Countdown { event: "e".into(), after_text: "COMPLETE".into() });
         assert_eq!(serde_json::to_string(&Content::Text { text: "HI".into() }).unwrap(), r#"{"kind":"text","text":"HI"}"#);

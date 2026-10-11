@@ -85,9 +85,11 @@ impl Playing {
         }
     }
 
+    /// Fixed time left, or for content that ends on its own, how long it has to go.
     fn remaining(&self) -> Option<f32> {
         let item = self.item.as_ref()?;
-        (item.seconds > 0.0).then(|| (item.seconds - self.elapsed().as_secs_f32()).max(0.0))
+        let total = if item.seconds > 0.0 { item.seconds } else { self.source.duration()?.as_secs_f32().min(MAX_AUTO_SECONDS) };
+        Some((total - self.elapsed().as_secs_f32()).max(0.0))
     }
 }
 
@@ -250,7 +252,8 @@ impl Program {
 
     pub fn take(&mut self, content: Content) -> Result<(), String> {
         let label = content.label(&self.store.read());
-        let source = content.build(&self.cfg, &self.store).map_err(|e| format!("{e:#}"))?;
+        let mut source = content.build(&self.cfg, &self.store).map_err(|e| format!("{e:#}"))?;
+        source.on_air();
         self.take = Some(Playing { slot: None, item: None, visit: None, label, source, started: Instant::now() });
         self.rest = None;
         Ok(())
@@ -331,7 +334,8 @@ impl Program {
     /// Builds a main item or group member as-is (the slot is the item itself).
     fn start(&self, item: Item) -> anyhow::Result<Playing> {
         let label = item.content.label(&self.store.read());
-        let source = item.content.build(&self.cfg, &self.store)?;
+        let mut source = item.content.build(&self.cfg, &self.store)?;
+        source.on_air();
         Ok(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: Instant::now() })
     }
 

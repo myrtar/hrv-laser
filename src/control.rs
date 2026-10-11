@@ -95,7 +95,13 @@ impl Command {
             ["countdown", event] => {
                 Self::Take(Content::Countdown { event: event.to_string(), after_text: crate::show::default_after() })
             }
-            ["board", id] => Self::Take(Content::Leaderboard { board: id.to_string(), per_page: 1, page_seconds: 3.0 }),
+            ["board", id] => Self::Take(Content::Leaderboard {
+                board: id.to_string(),
+                per_page: 1,
+                page_seconds: 3.0,
+                per_visit: 5,
+                style: Default::default(),
+            }),
             ["release"] => Self::Release,
             ["next"] => Self::Next,
             ["prev"] => Self::Prev,

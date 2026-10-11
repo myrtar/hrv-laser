@@ -40,6 +40,7 @@ tolerance = 0.002       # curve flattening error, fraction of drawing size
 height = 0.4            # capital height, normalized (full field = 2.0)
 speed = 0.6             # marquee scroll, normalized units per second
 window = 1.0            # visible half-width; text outside is clipped
+min_height = 0.12       # smallest readable capital height; longer board lines scroll
 
 [web]
 enabled = true

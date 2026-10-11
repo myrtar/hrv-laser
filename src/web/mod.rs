@@ -225,7 +225,10 @@ fn svg_response(app: &App, content: &Content, item_scale: f32) -> ApiResult<Resp
     };
     let (content, t) = content.for_preview(&app.cfg.text);
     let scale = item_scale * app.store.read().settings.scale;
-    let drawing = content.build(&app.cfg, &app.store)?.drawing(t).scaled(scale);
+    let mut src = content.build(&app.cfg, &app.store)?;
+    let t = src.preview_time().unwrap_or(t);
+    let lasts = src.duration().map_or(String::new(), |d| format!("{:.0}", d.as_secs_f32()));
+    let drawing = src.drawing(t).scaled(scale);
     let frame = optimizer::optimize(&drawing, &app.cfg.optimizer);
     let refresh = app.cfg.output.pps as f32 / frame.len().max(1) as f32;
     // Over 100 % some content runs off the field and is flattened at the edge.
@@ -235,6 +238,8 @@ fn svg_response(app: &App, content: &Content, item_scale: f32) -> ApiResult<Resp
             (header::CONTENT_TYPE, "image/svg+xml".to_string()),
             (header::HeaderName::from_static("x-refresh-hz"), format!("{refresh:.0}")),
             (header::HeaderName::from_static("x-clipped"), clipped.to_string()),
+            // Seconds it runs when it ends on its own (marquee pass, board visit, trace).
+            (header::HeaderName::from_static("x-duration"), lasts),
         ],
         preview::frame_to_svg(&frame),
     )

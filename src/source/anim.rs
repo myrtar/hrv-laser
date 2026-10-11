@@ -455,6 +455,10 @@ impl Source for Trace {
     fn finished(&self, t: Duration) -> bool {
         t.as_secs_f32() >= self.draw_seconds + TRACE_HOLD
     }
+
+    fn duration(&self) -> Option<Duration> {
+        Some(Duration::from_secs_f32(self.draw_seconds + TRACE_HOLD))
+    }
 }
 
 #[cfg(test)]

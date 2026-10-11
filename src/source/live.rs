@@ -4,8 +4,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::text::{block, TextConfig};
+use serde::{Deserialize, Serialize};
+
+use super::text::{block, Text, TextConfig};
 use super::Source;
+use crate::font::{StrokeFont, CAP_HEIGHT};
 use crate::geom::Drawing;
 use crate::show::{Phase, ShowStore};
 
@@ -81,43 +84,106 @@ impl Source for Countdown {
     }
 }
 
-/// A title page, then the ranked entries a few lines per page.
+/// How a board shows its entries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BoardStyle {
+    /// Pages, unless a line would be too small to read: then the ticker.
+    #[default]
+    Auto,
+    /// Entries `per_page` lines at a time, shrunk to fit.
+    Pages,
+    /// The visit's entries scroll by once, full size, like a sports ticker.
+    Ticker,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BoardView {
+    pub per_page: usize,
+    pub page_seconds: f32,
+    /// Entries per visit, continuing from the last visit next time (0 = all every time).
+    pub per_visit: usize,
+    pub style: BoardStyle,
+}
+
+/// A title page, then this visit's entries: as pages, or scrolling by as a ticker.
 pub struct Leaderboard {
     store: Arc<ShowStore>,
     board: String,
-    per_page: usize,
-    page_seconds: f32,
+    view: BoardView,
     cfg: TextConfig,
     cache: BlockCache,
+    /// Position in the ranking where this visit starts.
+    start: usize,
+    /// Chosen on the first frame and fixed for the visit, so a score update can't make
+    /// the ticker jump mid-scroll.
+    ticker: Option<Option<Text>>,
 }
 
 impl Leaderboard {
-    pub fn new(store: Arc<ShowStore>, board: &str, per_page: usize, page_seconds: f32, cfg: &TextConfig) -> Self {
-        Self {
-            store,
-            board: board.into(),
-            per_page: per_page.max(1),
-            page_seconds: page_seconds.max(0.5),
-            cfg: cfg.clone(),
-            cache: BlockCache::default(),
-        }
+    pub fn new(store: Arc<ShowStore>, board: &str, view: BoardView, cfg: &TextConfig) -> Self {
+        let view = BoardView { per_page: view.per_page.max(1), page_seconds: view.page_seconds.max(0.5), ..view };
+        // Until it goes on air (previews), show the window that's coming up.
+        let start = store.peek_window(board);
+        Self { store, board: board.into(), view, cfg: cfg.clone(), cache: BlockCache::default(), start, ticker: None }
+    }
+
+    /// The title line and this visit's entry lines.
+    pub fn lines(&self) -> (String, Vec<String>) {
+        let show = self.store.read();
+        let Some(b) = show.board(&self.board) else {
+            return (format!("NO BOARD {}", self.board.to_uppercase()), Vec::new());
+        };
+        let ranked = b.ranked();
+        let total = ranked.len();
+        let windowed = self.view.per_visit > 0 && total > self.view.per_visit;
+        let (from, to) = if windowed {
+            let from = if self.start < total { self.start } else { 0 };
+            (from, (from + self.view.per_visit).min(total))
+        } else {
+            (0, total)
+        };
+        let title = if windowed { format!("{} {}-{}", b.title, from + 1, to) } else { b.title.clone() };
+        let lines = ranked[from..to]
+            .iter()
+            .map(|(rank, e)| format!("{rank}. {}  {}{}", e.name, score(e.score), b.unit))
+            .collect();
+        (title, lines)
     }
 
     pub fn pages(&self) -> Vec<Vec<String>> {
-        let show = self.store.read();
-        let Some(b) = show.board(&self.board) else {
-            return vec![vec![format!("NO BOARD {}", self.board.to_uppercase())]];
-        };
-        let mut pages = vec![vec![b.title.clone()]];
-        let ranked = b.ranked();
-        if ranked.is_empty() {
+        let (title, lines) = self.lines();
+        let mut pages = vec![vec![title]];
+        if lines.is_empty() {
             pages.push(vec!["NO SCORES YET".into()]);
         }
-        for chunk in ranked.chunks(self.per_page) {
-            pages.push(chunk.iter().map(|(rank, e)| format!("{rank}. {}  {}{}", e.name, score(e.score), b.unit)).collect());
-        }
+        pages.extend(lines.chunks(self.view.per_page).map(<[String]>::to_vec));
         pages
     }
+
+    fn wants_ticker(&self, lines: &[String]) -> bool {
+        match self.view.style {
+            BoardStyle::Pages => false,
+            BoardStyle::Ticker => !lines.is_empty(),
+            BoardStyle::Auto => lines.iter().any(|l| !readable_static(l, &self.cfg)),
+        }
+    }
+
+    /// Scrolls at 75 % of the normal text height: still big on the wall, a quarter
+    /// quicker to get through.
+    fn ticker_text(&self, lines: &[String]) -> Text {
+        let cfg = TextConfig { height: self.cfg.height * 0.75, ..self.cfg.clone() };
+        Text::new(&lines.join("     "), true, &cfg)
+    }
+}
+
+/// Whether a line shown still (shrunk to fit the width) keeps its capitals at least
+/// `min_height` tall; if not, it should scroll instead.
+pub fn readable_static(line: &str, cfg: &TextConfig) -> bool {
+    let (_, units) = StrokeFont::roman_simplex().layout(line);
+    let full = units * cfg.height / CAP_HEIGHT;
+    let shrink = if full > 2.0 * cfg.window { 2.0 * cfg.window / full } else { 1.0 };
+    cfg.height * shrink >= cfg.min_height
 }
 
 /// Whole numbers without decimals, others to two places without trailing zeros.
@@ -135,15 +201,61 @@ impl Source for Leaderboard {
         format!("leaderboard:{}", self.board)
     }
 
+    /// Claims the next window of entries, so the following visit continues from there.
+    fn on_air(&mut self) {
+        let total = self.store.read().board(&self.board).map_or(0, |b| b.entries.len());
+        if self.view.per_visit > 0 && total > self.view.per_visit {
+            self.start = self.store.next_window(&self.board, self.view.per_visit, total);
+        }
+        self.ticker = None;
+    }
+
     fn drawing(&mut self, t: Duration) -> Drawing {
+        let secs = t.as_secs_f32();
+        if self.ticker.is_none() {
+            let (_, lines) = self.lines();
+            self.ticker = Some(self.wants_ticker(&lines).then(|| self.ticker_text(&lines)));
+        }
+        if let Some(Some(ticker)) = &mut self.ticker {
+            if secs >= self.view.page_seconds {
+                return ticker.drawing(Duration::from_secs_f32(secs - self.view.page_seconds));
+            }
+            let title = self.lines().0;
+            return self.cache.get(vec![title], &self.cfg);
+        }
         let mut pages = self.pages();
-        let page = (t.as_secs_f32() / self.page_seconds) as usize % pages.len();
+        let page = (secs / self.view.page_seconds) as usize % pages.len();
         let lines = pages.swap_remove(page);
         self.cache.get(lines, &self.cfg)
     }
 
     fn finished(&self, t: Duration) -> bool {
-        t.as_secs_f32() >= self.page_seconds * self.pages().len() as f32
+        self.duration().is_some_and(|d| t >= d)
+    }
+
+    /// Title page, then the ticker's one pass or the pages. Before the first frame (a
+    /// preview) it's worked out from the board as it stands.
+    fn duration(&self) -> Option<Duration> {
+        let after_title = match &self.ticker {
+            Some(Some(ticker)) => ticker.pass_seconds(),
+            Some(None) => self.view.page_seconds * (self.pages().len() - 1) as f32,
+            None => {
+                let (_, lines) = self.lines();
+                if self.wants_ticker(&lines) {
+                    self.ticker_text(&lines).pass_seconds()
+                } else {
+                    self.view.page_seconds * (self.pages().len() - 1) as f32
+                }
+            }
+        };
+        Some(Duration::from_secs_f32(self.view.page_seconds + after_title))
+    }
+
+    /// Ticker: once it fills the window. Pages: the first page of entries.
+    fn preview_time(&self) -> Option<Duration> {
+        let (_, lines) = self.lines();
+        let after_title = if self.wants_ticker(&lines) { 2.0 * self.cfg.window / self.cfg.speed.max(0.01) } else { 0.01 };
+        Some(Duration::from_secs_f32(self.view.page_seconds + after_title))
     }
 }
 
@@ -198,27 +310,91 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn leaderboard_pages_title_then_ranked_entries() {
+    fn board_store(names: &[(&str, f64)]) -> (Arc<ShowStore>, std::path::PathBuf) {
         let (store, dir) = store();
+        let entries = names.iter().map(|&(n, s)| Entry { name: n.into(), score: s }).collect();
         store
             .update(|s| {
-                s.boards = vec![Board {
-                    id: "b".into(),
-                    title: "SCORES".into(),
-                    ascending: false,
-                    unit: " PTS".into(),
-                    entries: ["A", "B", "C"].iter().zip([1.0, 3.0, 2.0]).map(|(n, s)| Entry { name: (*n).into(), score: s }).collect(),
-                }];
+                s.boards = vec![Board { id: "b".into(), title: "SCORES".into(), ascending: false, unit: " PTS".into(), entries }];
                 Ok(())
             })
             .unwrap();
-        let mut lb = Leaderboard::new(store.clone(), "b", 2, 3.0, &TextConfig::default());
+        (store, dir)
+    }
+
+    fn view(per_page: usize, per_visit: usize, style: BoardStyle) -> BoardView {
+        BoardView { per_page, page_seconds: 3.0, per_visit, style }
+    }
+
+    #[test]
+    fn leaderboard_pages_title_then_ranked_entries() {
+        let (store, dir) = board_store(&[("A", 1.0), ("B", 3.0), ("C", 2.0)]);
+        let mut lb = Leaderboard::new(store.clone(), "b", view(2, 0, BoardStyle::Pages), &TextConfig::default());
         let pages = lb.pages();
         assert_eq!(pages, [vec!["SCORES".to_string()], vec!["1. B  3 PTS".into(), "2. C  2 PTS".into()], vec!["3. A  1 PTS".into()]]);
         assert!(!lb.finished(Duration::from_secs(8)));
         assert!(lb.finished(Duration::from_secs(9)));
         assert!(!lb.drawing(Duration::from_secs(4)).paths.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn visits_rotate_through_a_big_board_and_wrap() {
+        let teams: Vec<(String, f64)> = (0..12).map(|i| (format!("T{i:02}"), 100.0 - i as f64)).collect();
+        let named: Vec<(&str, f64)> = teams.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+        let (store, dir) = board_store(&named);
+        let cfg = TextConfig::default();
+        let mut titles = Vec::new();
+        for _ in 0..4 {
+            let mut lb = Leaderboard::new(store.clone(), "b", view(1, 5, BoardStyle::Pages), &cfg);
+            lb.on_air();
+            let (title, lines) = lb.lines();
+            titles.push(title);
+            assert!(lines.len() <= 5);
+        }
+        assert_eq!(titles, ["SCORES 1-5", "SCORES 6-10", "SCORES 11-12", "SCORES 1-5"]);
+        // A preview shows what's next without using up a visit.
+        let preview = Leaderboard::new(store.clone(), "b", view(1, 5, BoardStyle::Pages), &cfg);
+        assert_eq!(preview.lines().0, "SCORES 6-10");
+        assert_eq!(Leaderboard::new(store.clone(), "b", view(1, 5, BoardStyle::Pages), &cfg).lines().0, "SCORES 6-10");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn long_names_scroll_as_a_ticker_that_finishes() {
+        let (store, dir) = board_store(&[("TEAM TRASH(L)PANDA", 12.0), ("K0ABC", 9.0)]);
+        let cfg = TextConfig::default();
+        assert!(!readable_static("1. TEAM TRASH(L)PANDA  12 PTS", &cfg));
+        assert!(readable_static("2. K0ABC  9 PTS", &cfg));
+        let mut lb = Leaderboard::new(store.clone(), "b", view(1, 0, BoardStyle::Auto), &cfg);
+        lb.on_air();
+        let title = lb.drawing(Duration::from_secs(1));
+        assert!(!title.paths.is_empty(), "title page first");
+        let mid = lb.drawing(Duration::from_secs(10));
+        assert!(!mid.paths.is_empty(), "ticker on screen");
+        assert!(mid.paths.iter().flat_map(|p| &p.points).all(|p| p.x.abs() <= cfg.window + 1e-4), "clipped to the window");
+        assert!(!lb.finished(Duration::from_secs(10)));
+        assert!(lb.finished(Duration::from_secs(600)));
+        // Short names alone stay as pages.
+        store.update(|s| { s.boards[0].entries.remove(0); Ok(()) }).unwrap();
+        let mut short = Leaderboard::new(store.clone(), "b", view(1, 0, BoardStyle::Auto), &cfg);
+        short.drawing(Duration::ZERO);
+        assert!(short.finished(Duration::from_secs(6)), "two 3 s pages");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ticker_is_fixed_for_the_visit() {
+        let (store, dir) = board_store(&[("TEAM TRASH(L)PANDA", 12.0), ("K0ABC", 9.0)]);
+        let cfg = TextConfig::default();
+        let mut lb = Leaderboard::new(store.clone(), "b", view(1, 0, BoardStyle::Ticker), &cfg);
+        lb.on_air();
+        let before = lb.drawing(Duration::from_secs(8));
+        store.update(|s| { s.boards[0].entries[1].score = 50.0; Ok(()) }).unwrap();
+        assert_eq!(lb.drawing(Duration::from_secs(8)), before, "no jump mid-scroll");
+        lb.on_air();
+        lb.drawing(Duration::from_secs(1));
+        assert_ne!(lb.drawing(Duration::from_secs(8)), before, "next visit has the new order");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

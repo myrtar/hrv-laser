@@ -21,7 +21,14 @@ cargo build --no-default-features                 # without ALSA/GPIO
 - **Events**: name, start, end (the Pi's local time). A **countdown** item shows
   `NAME / IN 1:02:03` before, `NAME LIVE / ENDS 12:34` during, and its after-text after.
 - **Boards**: leaderboards/team scores. A **leaderboard** item shows the title, then the
-  ranking a page at a time (1 entry per page by default; 2 lines of small text flicker).
+  ranking. For big contests it shows **places per visit** (default 5) and the next visit
+  carries on from there (FOX HUNT 1-5, then 6-10, ...; back to the top after the last),
+  so with 40 teams everyone comes round every 8 visits. Style **auto** shows short names
+  as pages (1 per page; 2 lines of small text flicker) and switches to a **ticker** when
+  a line would be too small to read still (`[text] min_height`): the visit's places
+  scroll by once, like a sports ticker, fixed at the start of the visit so score updates
+  can't make it jump. 5 long names take about a minute; the editor shows the visit's
+  length. The rotation restarts from the top when the program restarts.
 
 - **Groups**: sub-playlists. A `group` item is a slot in the main cycle: each time
   round it plays the group's next item (or `count` of them), in order or shuffled
@@ -82,7 +89,7 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 |---|---|
 | `GET /api/state` | show, now playing, patterns, media |
 | `POST /api/boards/{id}/entries` | `{"name": "K2ABC", "score": 5}` sets, `{"name": "K2ABC", "add": 1}` adds |
-| `PUT /api/boards/{id}` | replace a whole board `{"title", "unit", "ascending", "entries": [...]}` |
+| `PUT /api/boards/{id}` | replace a whole board `{"title", "unit", "ascending", "entries": [{"name", "score"}, ...]}` |
 | `POST /api/take` | content, e.g. `{"kind": "text", "text": "QRV"}` |
 | `POST /api/control` | `{"action": "next"}`, `prev`, `release`, `{"action": "play", "id": ...}`, `{"action": "hold", "on": true}`, `{"action": "blackout", "on": true}`, `{"action": "rest", "percent": 25}` |
 | `POST /api/items`, `PUT`/`DELETE /api/items/{id}`, `PUT /api/order` | playlist |
