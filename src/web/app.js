@@ -318,6 +318,8 @@ const ANIMATION_NOTES = {
   static: 'TV full of static', scanlines: 'rolling CRT scanlines with glitches',
   lissajous: 'turning oscilloscope figure', spectrum: 'spectrum analyzer with a frequency hopper',
   docking: 'Cobra docking at a spinning Coriolis station',
+  snow: 'static over the whole field', dancer: 'the spinning dancer illusion: which way is she turning?',
+  headroom: '80s CG talking head with a stutter',
 };
 /** What the editor is working on: the item (null = new) and its list (group id, null = playlist). */
 let editing = null;

@@ -11,18 +11,22 @@ use super::Source;
 use crate::font::{StrokeFont, CAP_HEIGHT};
 use crate::geom::{Drawing, Polyline, Vec2};
 
-pub const NAMES: &[&str] = &["tower", "rain", "pong", "static", "scanlines", "lissajous", "spectrum", "docking"];
+pub const NAMES: &[&str] =
+    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom"];
 
 pub fn build(name: &str) -> Result<Box<dyn Source>> {
     Ok(match name {
         "tower" => Box::new(Scene { name: "tower", draw: tower }),
         "rain" => Box::new(Scene { name: "rain", draw: rain }),
         "pong" => Box::new(Pong::new()),
-        "static" => Box::new(Scene { name: "static", draw: snow }),
+        "static" => Box::new(Scene { name: "static", draw: tv_static }),
+        "snow" => Box::new(Scene { name: "snow", draw: snow }),
         "scanlines" => Box::new(Scene { name: "scanlines", draw: scanlines }),
         "lissajous" => Box::new(Scene { name: "lissajous", draw: lissajous }),
         "spectrum" => Box::new(Scene { name: "spectrum", draw: spectrum }),
         "docking" => Box::new(Scene { name: "docking", draw: docking }),
+        "dancer" => Box::new(Scene { name: "dancer", draw: dancer }),
+        "headroom" => Box::new(Scene { name: "headroom", draw: headroom }),
         _ => bail!("unknown animation {name:?} (expected one of {})", NAMES.join(", ")),
     })
 }
@@ -165,22 +169,34 @@ fn rain(t: f32) -> Vec<Polyline> {
 // ---------- static ----------
 
 /// A little TV with rabbit ears, full of snow.
-fn snow(t: f32) -> Vec<Polyline> {
+fn tv_static(t: f32) -> Vec<Polyline> {
     const W: f32 = 0.75;
     const H: f32 = 0.55;
     let mut out = vec![
         Polyline::closed(vec![v(-W, -H), v(W, -H), v(W, H), v(-W, H)]),
         Polyline::open(vec![v(-0.28, 0.9), v(0.0, H), v(0.28, 0.9)]),
     ];
-    let frame = (t * 24.0) as u64;
-    for k in 0..20 {
-        let seed = frame * 64 + k;
-        let x = (rand01(seed * 3) * 2.0 - 1.0) * (W - 0.08);
-        let y = (rand01(seed * 3 + 1) * 2.0 - 1.0) * (H - 0.06);
-        let len = 0.015 + rand01(seed * 3 + 2) * 0.05;
-        out.push(line(v(x, y), v(x + len, y)));
-    }
+    specks(t, W - 0.08, H - 0.06, 20, &mut out);
     out
+}
+
+/// Static over the whole field, no TV.
+fn snow(t: f32) -> Vec<Polyline> {
+    let mut out = Vec::new();
+    specks(t, 0.92, 0.92, 32, &mut out);
+    out
+}
+
+/// `count` short horizontal specks of snow within ±w, ±h, new ones 24 times a second.
+fn specks(t: f32, w: f32, h: f32, count: u64, out: &mut Vec<Polyline>) {
+    let frame = (t * 24.0) as u64;
+    for k in 0..count {
+        let seed = frame * 64 + k;
+        let x = (rand01(seed * 3) * 2.0 - 1.0) * w;
+        let y = (rand01(seed * 3 + 1) * 2.0 - 1.0) * h;
+        let len = 0.015 + rand01(seed * 3 + 2) * 0.05;
+        out.push(line(v(x, y), v((x + len).min(w + 0.05), y)));
+    }
 }
 
 // ---------- scanlines ----------
@@ -507,6 +523,298 @@ fn docking(t: f32) -> Vec<Polyline> {
     chain(edges)
 }
 
+// ---------- spinning dancer ----------
+
+/// A body part: a rounded segment between two joints (x right, y up, z toward the viewer).
+struct Limb {
+    a: V3,
+    b: V3,
+    r: f32,
+}
+
+const fn limb(a: V3, b: V3, r: f32) -> Limb {
+    Limb { a, b, r }
+}
+
+/// On tiptoe on one leg, the other bent with the foot back, arms out: the pose of the
+/// spinning dancer illusion. She turns about the standing leg.
+const DANCER: [Limb; 17] = [
+    // standing leg, on tiptoe
+    limb(v3(0.03, -0.93, 0.03), v3(0.03, -0.8, 0.0), 0.028),
+    limb(v3(0.03, -0.8, 0.0), v3(0.02, -0.42, 0.0), 0.045),
+    limb(v3(0.02, -0.42, 0.0), v3(0.06, -0.02, 0.0), 0.068),
+    // raised leg: knee forward, foot back
+    limb(v3(-0.08, -0.02, 0.0), v3(-0.16, -0.26, 0.26), 0.07),
+    limb(v3(-0.16, -0.26, 0.26), v3(-0.36, -0.5, -0.02), 0.046),
+    limb(v3(-0.36, -0.5, -0.02), v3(-0.47, -0.56, -0.08), 0.028),
+    // hips, waist, chest
+    limb(v3(-0.07, 0.02, 0.0), v3(0.07, 0.02, 0.0), 0.12),
+    limb(v3(0.0, 0.06, 0.0), v3(0.0, 0.26, 0.0), 0.095),
+    limb(v3(-0.05, 0.36, 0.01), v3(0.05, 0.36, 0.01), 0.11),
+    limb(v3(-0.13, 0.52, 0.0), v3(0.13, 0.52, 0.0), 0.06),
+    // neck and head
+    limb(v3(0.0, 0.52, 0.0), v3(0.0, 0.66, 0.01), 0.04),
+    limb(v3(0.0, 0.74, 0.01), v3(0.0, 0.82, 0.0), 0.085),
+    // arms: one out and down to the side, one bent low
+    limb(v3(0.15, 0.53, 0.0), v3(0.33, 0.33, 0.06), 0.04),
+    limb(v3(0.33, 0.33, 0.06), v3(0.52, 0.2, 0.12), 0.031),
+    limb(v3(-0.15, 0.53, 0.0), v3(-0.27, 0.3, -0.06), 0.04),
+    limb(v3(-0.27, 0.3, -0.06), v3(-0.33, 0.07, 0.04), 0.031),
+    // bust
+    limb(v3(-0.05, 0.4, 0.07), v3(0.05, 0.4, 0.07), 0.07),
+];
+
+fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let (ab, ap) = (b - a, p - a);
+    let t = ((ap.x * ab.x + ap.y * ab.y) / (ab.x * ab.x + ab.y * ab.y).max(1e-9)).clamp(0.0, 1.0);
+    p.dist(a + ab * t)
+}
+
+/// The outline of the body seen straight on (no perspective, which would give the turn
+/// away) after turning it by `turn` about the vertical axis. Only the outer silhouette:
+/// no inner edges, no overlaps, so nothing says which way she's facing.
+fn silhouette(body: &[Limb], turn: f32) -> Vec<Polyline> {
+    let flat = |p: V3| {
+        let q = p.rot_y(turn);
+        v(q.x, q.y)
+    };
+    let parts: Vec<(Vec2, Vec2, f32)> = body.iter().map(|l| (flat(l.a), flat(l.b), l.r)).collect();
+    // Inside where any part is within its radius; > 0 inside, < 0 outside.
+    let inside = |p: Vec2| parts.iter().map(|&(a, b, r)| r - seg_dist(p, a, b)).fold(f32::MIN, f32::max);
+    contours(inside, v(-0.75, -1.0), v(0.75, 1.0), 0.02).into_iter().map(|l| Polyline::closed(simplify_loop(&l, 0.004))).collect()
+}
+
+/// Closed outlines where `f` crosses zero, by marching squares over a grid of `cell`-sized
+/// squares (the box must leave `f` negative all round its edge).
+fn contours(f: impl Fn(Vec2) -> f32, lo: Vec2, hi: Vec2, cell: f32) -> Vec<Vec<Vec2>> {
+    let (nx, ny) = (((hi.x - lo.x) / cell) as usize, ((hi.y - lo.y) / cell) as usize);
+    let at = |i: usize, j: usize| v(lo.x + i as f32 * cell, lo.y + j as f32 * cell);
+    let vals: Vec<f32> = (0..=ny).flat_map(|j| (0..=nx).map(move |i| (i, j))).map(|(i, j)| f(at(i, j))).collect();
+    let val = |i: usize, j: usize| vals[j * (nx + 1) + i];
+    // Edges: (0, i, j) runs from grid point (i, j) to (i+1, j); (1, i, j) to (i, j+1).
+    let cross = |e: (u8, usize, usize)| {
+        let (p, q) = if e.0 == 0 { ((e.1, e.2), (e.1 + 1, e.2)) } else { ((e.1, e.2), (e.1, e.2 + 1)) };
+        let (vp, vq) = (val(p.0, p.1), val(q.0, q.1));
+        at(p.0, p.1).lerp(at(q.0, q.1), vp / (vp - vq))
+    };
+    let mut segs: Vec<[(u8, usize, usize); 2]> = Vec::new();
+    for j in 0..ny {
+        for i in 0..nx {
+            let corners = [val(i, j) > 0.0, val(i + 1, j) > 0.0, val(i + 1, j + 1) > 0.0, val(i, j + 1) > 0.0];
+            let (bottom, right, top, left) = ((0, i, j), (1, i + 1, j), (0, i, j + 1), (1, i, j));
+            let crossed: Vec<_> = [(bottom, 0, 1), (right, 1, 2), (top, 2, 3), (left, 3, 0)]
+                .into_iter()
+                .filter(|&(_, a, b)| corners[a] != corners[b])
+                .map(|(e, _, _)| e)
+                .collect();
+            match crossed.len() {
+                2 => segs.push([crossed[0], crossed[1]]),
+                4 => {
+                    // Saddle: decide by the centre which diagonal corners connect.
+                    let centre = f(v(lo.x + (i as f32 + 0.5) * cell, lo.y + (j as f32 + 0.5) * cell)) > 0.0;
+                    if centre == corners[0] {
+                        segs.push([bottom, right]);
+                        segs.push([top, left]);
+                    } else {
+                        segs.push([left, bottom]);
+                        segs.push([right, top]);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut by_edge: std::collections::HashMap<(u8, usize, usize), Vec<usize>> = std::collections::HashMap::new();
+    for (k, s) in segs.iter().enumerate() {
+        by_edge.entry(s[0]).or_default().push(k);
+        by_edge.entry(s[1]).or_default().push(k);
+    }
+    let mut used = vec![false; segs.len()];
+    let mut loops = Vec::new();
+    for first in 0..segs.len() {
+        if used[first] {
+            continue;
+        }
+        used[first] = true;
+        let start = segs[first][0];
+        let mut here = segs[first][1];
+        let mut pts = vec![cross(start)];
+        while here != start {
+            pts.push(cross(here));
+            let Some(&next) = by_edge[&here].iter().find(|&&k| !used[k]) else { break };
+            used[next] = true;
+            here = if segs[next][0] == here { segs[next][1] } else { segs[next][0] };
+        }
+        if pts.len() > 2 {
+            loops.push(pts);
+        }
+    }
+    loops
+}
+
+/// Douglas-Peucker on a closed loop: drops points within `tol` of the line through
+/// their neighbours, keeping the shape with far fewer vertices.
+fn simplify_loop(pts: &[Vec2], tol: f32) -> Vec<Vec2> {
+    fn dp(pts: &[Vec2], tol: f32, out: &mut Vec<Vec2>) {
+        let (a, b) = (pts[0], pts[pts.len() - 1]);
+        let (k, d) = pts[1..pts.len() - 1].iter().enumerate().map(|(k, &p)| (k + 1, seg_dist(p, a, b))).fold((0, 0.0), |m, x| if x.1 > m.1 { x } else { m });
+        if d > tol {
+            dp(&pts[..=k], tol, out);
+            out.pop();
+            dp(&pts[k..], tol, out);
+        } else {
+            out.push(a);
+            out.push(b);
+        }
+    }
+    if pts.len() < 4 {
+        return pts.to_vec();
+    }
+    // Split the loop at its two most distant-ish points so both halves simplify well.
+    let half = pts.len() / 2;
+    let mut out = Vec::new();
+    dp(&pts[..=half], tol, &mut out);
+    out.pop();
+    let mut rest = pts[half..].to_vec();
+    rest.push(pts[0]);
+    dp(&rest, tol, &mut out);
+    out.pop();
+    out
+}
+
+/// The spinning dancer illusion: watch long enough and she seems to switch direction.
+fn dancer(t: f32) -> Vec<Polyline> {
+    const TURN_SECONDS: f32 = 2.4;
+    silhouette(&DANCER, t / TURN_SECONDS * TAU)
+}
+
+// ---------- headroom ----------
+
+/// A point on the head: x, y on the face, z out of it (for turning).
+const fn p3(x: f32, y: f32, z: f32) -> V3 {
+    v3(x, y, z)
+}
+
+/// The angular head outline, front view.
+const HEAD: [V3; 12] = [
+    p3(-0.42, 0.55, 0.0),
+    p3(-0.2, 0.69, 0.0),
+    p3(0.2, 0.69, 0.0),
+    p3(0.42, 0.55, 0.0),
+    p3(0.47, 0.3, 0.0),
+    p3(0.45, 0.0, 0.0),
+    p3(0.35, -0.3, 0.0),
+    p3(0.12, -0.48, 0.0),
+    p3(-0.12, -0.48, 0.0),
+    p3(-0.35, -0.3, 0.0),
+    p3(-0.45, 0.0, 0.0),
+    p3(-0.47, 0.3, 0.0),
+];
+
+/// An 80s computer-generated TV host, in homage (original geometry): angular head, slicked
+/// hair, wraparound shades, a grin that talks, a suit collar, a rotating line background,
+/// and the famous stutter.
+fn headroom(t: f32) -> Vec<Polyline> {
+    // Stutter: once every few seconds, a fraction of a second plays over and over with a
+    // sideways jitter.
+    let window = (t / 2.6) as u64;
+    let start = window as f32 * 2.6 + 0.6 + rand01(window * 13 + 5) * 1.2;
+    let stuttering = t >= start && t < start + 0.5;
+    let tt = if stuttering { start + (t - start) % 0.12 } else { t };
+    let jitter = if stuttering { if (t * 25.0) as u64 % 2 == 0 { 0.035 } else { -0.035 } } else { 0.0 };
+
+    let yaw = 0.32 * (tt * 0.9).sin() + 0.1 * (tt * 2.3).sin();
+    let nod = 0.05 * (tt * 1.7).sin();
+    let roll = 0.07 * (tt * 1.1).sin();
+    let (centre, size) = (v(jitter, 0.2), 0.85);
+    let place = |p: V3| {
+        let q = p.rot_y(yaw).rot_x(nod);
+        let r = v(q.x, q.y).rotate(roll);
+        centre + r * size
+    };
+    let path = |pts: &[V3]| pts.iter().map(|&p| place(p)).collect::<Vec<_>>();
+
+    // The mouth opens and closes as if talking, in bursts.
+    let talk = ((tt * 9.0).sin() * 0.5 + 0.5) * ((tt * 0.7).sin() * 0.5 + 0.5).powi(2);
+    let open = 0.08 * talk;
+
+    let outline = path(&HEAD);
+    let mut out = vec![
+        Polyline::closed(outline.clone()),
+        // hairline, swept back
+        Polyline::open(path(&[p3(-0.42, 0.42, 0.25), p3(-0.15, 0.5, 0.4), p3(0.15, 0.5, 0.4), p3(0.42, 0.42, 0.25)])),
+        Polyline::open(path(&[p3(-0.15, 0.5, 0.4), p3(-0.02, 0.6, 0.2), p3(0.12, 0.64, -0.05)])),
+        Polyline::open(path(&[p3(0.15, 0.5, 0.4), p3(0.24, 0.57, 0.2), p3(0.34, 0.56, 0.0)])),
+        // shades: two angular lenses and the bridge, as one stroke
+        Polyline::open(path(&[
+            p3(-0.06, 0.17, 0.46),
+            p3(-0.4, 0.2, 0.42),
+            p3(-0.37, 0.05, 0.42),
+            p3(-0.09, 0.04, 0.46),
+            p3(-0.06, 0.17, 0.46),
+            p3(0.06, 0.17, 0.46),
+            p3(0.4, 0.2, 0.42),
+            p3(0.37, 0.05, 0.42),
+            p3(0.09, 0.04, 0.46),
+            p3(0.06, 0.17, 0.46),
+        ])),
+        // nose
+        Polyline::open(path(&[p3(0.0, 0.08, 0.5), p3(0.03, -0.1, 0.58), p3(-0.06, -0.13, 0.52)])),
+        // the grin
+        Polyline::open(path(&[p3(-0.2, -0.23, 0.45), p3(0.0, -0.27 - open * 0.3, 0.5), p3(0.2, -0.23, 0.45)])),
+    ];
+    if open > 0.01 {
+        out.push(Polyline::open(path(&[p3(-0.13, -0.26, 0.47), p3(0.0, -0.27 - open, 0.5), p3(0.13, -0.26, 0.47)])));
+    }
+    // Shoulders and the collar V, as one stroke.
+    let collar = path(&[p3(-0.85, -0.8, 0.0), p3(-0.45, -0.6, 0.0), p3(-0.12, -0.66, 0.2), p3(0.0, -0.88, 0.2), p3(0.12, -0.66, 0.2), p3(0.45, -0.6, 0.0), p3(0.85, -0.8, 0.0)]);
+    out.push(Polyline::open(collar.iter().map(|p| v(p.x.clamp(-0.97, 0.97), p.y.max(-0.97))).collect()));
+
+    // Background: a line sweeping round behind him, hidden by the head and shoulders.
+    let mut body = collar.clone();
+    body.extend([v(1.0, -1.0), v(-1.0, -1.0)]);
+    let a = t * 0.6;
+    let d = v(a.cos(), a.sin());
+    out.extend(outside((d * -1.4, d * 1.4), &[&outline, &body]));
+    out
+}
+
+fn point_in(poly: &[Vec2], p: Vec2) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + n - 1) % n]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// The parts of a line inside the field and outside every polygon.
+fn outside((a, b): (Vec2, Vec2), polys: &[&[Vec2]]) -> Vec<Polyline> {
+    const STEP: f32 = 0.02;
+    let n = (a.dist(b) / STEP).ceil() as usize;
+    let mut out = Vec::new();
+    let mut run: Vec<Vec2> = Vec::new();
+    for k in 0..=n {
+        let p = a.lerp(b, k as f32 / n as f32);
+        let free = p.x.abs() <= 0.95 && p.y.abs() <= 0.95 && !polys.iter().any(|poly| point_in(poly, p));
+        if free {
+            run.push(p);
+        } else if run.len() > 1 {
+            out.push(Polyline::open(std::mem::take(&mut run)));
+        } else {
+            run.clear();
+        }
+    }
+    if run.len() > 1 {
+        out.push(Polyline::open(run));
+    }
+    // Long straight runs: keep just the ends (the optimizer resamples).
+    out.into_iter().map(|p| Polyline::open(vec![p.points[0], *p.points.last().unwrap()])).collect()
+}
+
 // ---------- pong ----------
 
 /// Two imperfect computer players. Simulated in fixed steps so play is the same at any
@@ -758,6 +1066,38 @@ mod tests {
         wireframe(&CORIOLIS, |p| v3(0.0, 0.0, 6.0).add(p.mul(1.25)), &mut all);
         let n = all.len();
         assert!(chain(all).len() * 2 <= n, "edges joined into strokes");
+    }
+
+    /// The heart of the spinning dancer illusion: seen straight on, her outline turning one
+    /// way is exactly the outline of her mirror image turning the other way.
+    #[test]
+    fn dancer_outline_is_the_same_for_either_direction() {
+        let mirrored: Vec<Limb> = DANCER.iter().map(|l| limb(v3(l.a.x, l.a.y, -l.a.z), v3(l.b.x, l.b.y, -l.b.z), l.r)).collect();
+        for turn in [0.3_f32, 1.1, 2.0, 2.9, 4.4] {
+            assert_eq!(silhouette(&DANCER, turn), silhouette(&mirrored, -turn), "turn {turn}");
+        }
+        // One outline (two where the bent arm leaves a gap), and she really turns.
+        let lines = silhouette(&DANCER, 0.7);
+        assert!((1..=3).contains(&lines.len()), "{} outlines", lines.len());
+        assert_ne!(silhouette(&DANCER, 0.7), silhouette(&DANCER, 1.4));
+    }
+
+    #[test]
+    fn headroom_stutters_and_hides_the_background_behind_him() {
+        // Inside a stutter the same short slice repeats.
+        let starts: Vec<f32> = (0..4).map(|w| w as f32 * 2.6 + 0.6 + rand01(w * 13 + 5) * 1.2).collect();
+        let s = starts[1];
+        let face = |t: f32| headroom(t).into_iter().take(7).collect::<Vec<_>>();
+        let strip = |ps: Vec<Polyline>| -> Vec<Vec<(i32, i32)>> {
+            // Ignore the jitter offset: compare shapes relative to their first point.
+            ps.iter().map(|p| p.points.iter().map(|q| (((q.x - p.points[0].x) * 1e4) as i32, ((q.y - p.points[0].y) * 1e4) as i32)).collect()).collect()
+        };
+        assert_eq!(strip(face(s + 0.02)), strip(face(s + 0.14)), "the slice repeats");
+        // The background line never crosses the face.
+        let outline = headroom(1.0)[0].points.clone();
+        for p in headroom(1.0).iter().skip(8).flat_map(|p| p.points.iter()) {
+            assert!(!point_in(&outline, *p), "background behind the head");
+        }
     }
 
     #[test]

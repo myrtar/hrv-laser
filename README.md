@@ -65,6 +65,9 @@ Animations (each kept under ~800 points a frame, 25–55 Hz at 20K pps):
 | `lissajous` | the 3:2 oscilloscope figure, turning |
 | `spectrum` | spectrum analyzer: noise floor, two carriers, a frequency hopper |
 | `docking` | Elite-style: a Cobra matches a spinning Coriolis station's roll and docks; hidden lines removed (15 s) |
+| `dancer` | the spinning dancer illusion: a silhouette turning with no depth cues, so either direction fits |
+| `headroom` | an 80s CG talking-head homage: angular head, shades, talking grin, the stutter, a sweeping background |
+| `snow` | static over the whole field (`static` has the TV around it) |
 
 The starter show's shuffled ANIMATIONS group plays one each time round, including a
 `trace` of the club shield. The docking models are original wireframes of the classic
