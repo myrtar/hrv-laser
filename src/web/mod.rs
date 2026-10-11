@@ -158,6 +158,8 @@ struct StateView {
     patterns: &'static [&'static str],
     animations: &'static [&'static str],
     media: Vec<String>,
+    /// Text defaults from the config, which per-item letter height and speed adjust.
+    text: crate::source::TextConfig,
 }
 
 async fn state(State(app): State<App>) -> ApiResult<Json<StateView>> {
@@ -167,6 +169,7 @@ async fn state(State(app): State<App>) -> ApiResult<Json<StateView>> {
         now: app.now.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         patterns: TestPattern::NAMES,
         animations: anim::NAMES,
+        text: app.cfg.text.clone(),
         media: media_files(&app.store)?,
     }))
 }
@@ -324,11 +327,29 @@ fn clean_unit(s: &str) -> anyhow::Result<String> {
     Ok(unit)
 }
 
+/// Capital height for text: from small print to half the field.
+fn clamp_height(h: f32) -> f32 {
+    if h.is_finite() { h.clamp(0.05, 1.0) } else { 0.4 }
+}
+
+/// Scroll speed, field units per second: from a crawl to a few letters a blink.
+fn clamp_speed(s: f32) -> f32 {
+    if s.is_finite() { s.clamp(0.1, 6.0) } else { 1.0 }
+}
+
 /// Cleans the free text inside content before it's stored.
 fn clean_content(content: &mut Content) -> anyhow::Result<()> {
     match content {
-        Content::Text { text } => *text = clean_text(text, TEXT_MAX, true, "text")?,
-        Content::Marquee { text } => *text = clean_text(text, TEXT_MAX, true, "text")?,
+        Content::Text { text, height } => {
+            *text = clean_text(text, TEXT_MAX, true, "text")?;
+            *height = height.map(clamp_height);
+        }
+        Content::Marquee { text, height, speed } => {
+            *text = clean_text(text, TEXT_MAX, true, "text")?;
+            *height = height.map(clamp_height);
+            *speed = speed.map(clamp_speed);
+        }
+        Content::Leaderboard { speed, .. } => *speed = speed.map(clamp_speed),
         Content::Countdown { after_text, .. } => *after_text = clean_text(after_text, NAME_MAX, false, "after-text")?,
         _ => {}
     }

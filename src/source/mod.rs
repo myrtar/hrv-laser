@@ -65,12 +65,20 @@ pub enum Content {
     Svg {
         file: String,
     },
-    /// Static; `|` or a newline starts a new line.
+    /// Static; `|` or a newline starts a new line. `height`: capital height (field units),
+    /// default from `[text]`.
     Text {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<f32>,
     },
+    /// `height` as for text; `speed` in field units per second, default from `[text]`.
     Marquee {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed: Option<f32>,
     },
     /// Counts down to an event's start, then its end, then shows `after_text`.
     Countdown {
@@ -89,6 +97,9 @@ pub enum Content {
         per_visit: usize,
         #[serde(default)]
         style: BoardStyle,
+        /// Ticker scroll speed, default `[text] ticker_speed`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed: Option<f32>,
     },
     /// An animated scene; see `anim::NAMES`.
     Animation {
@@ -135,6 +146,34 @@ fn default_page_seconds() -> f32 {
 }
 
 impl Content {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text { text: text.into(), height: None }
+    }
+
+    pub fn marquee(text: impl Into<String>) -> Self {
+        Self::Marquee { text: text.into(), height: None, speed: None }
+    }
+
+    /// A leaderboard showing `per_visit` places a visit, everything else default.
+    pub fn board(board: impl Into<String>, per_visit: usize) -> Self {
+        Self::Leaderboard { board: board.into(), per_page: 1, page_seconds: 3.0, per_visit, style: BoardStyle::Auto, speed: None }
+    }
+
+    /// The text settings this content draws with: `[text]` with its own overrides.
+    pub fn text_config(&self, cfg: &TextConfig) -> TextConfig {
+        let mut c = cfg.clone();
+        match self {
+            Self::Text { height, .. } => c.height = height.unwrap_or(c.height),
+            Self::Marquee { height, speed, .. } => {
+                c.height = height.unwrap_or(c.height);
+                c.speed = speed.unwrap_or(c.speed);
+            }
+            Self::Leaderboard { speed, .. } => c.ticker_speed = speed.unwrap_or(c.ticker_speed),
+            _ => {}
+        }
+        c
+    }
+
     pub fn build(&self, cfg: &Config, store: &Arc<ShowStore>) -> Result<Box<dyn Source>> {
         Ok(match self {
             Self::Pattern { name } => Box::new(TestPattern::parse(name)?),
@@ -144,20 +183,20 @@ impl Content {
                 let svg = SvgSource::load(&media_or_path(store, file), &cfg.svg)?;
                 Box::new(anim::Trace::new(file.clone(), svg.into_drawing(), *seconds))
             }
-            Self::Text { text } => Box::new(Text::new(text, false, &cfg.text)),
-            Self::Marquee { text } => Box::new(Text::new(text, true, &cfg.text)),
+            Self::Text { text, .. } => Box::new(Text::new(text, false, &self.text_config(&cfg.text))),
+            Self::Marquee { text, .. } => Box::new(Text::new(text, true, &self.text_config(&cfg.text))),
             Self::Countdown { event, after_text } => {
                 if store.read().event(event).is_none() {
                     bail!("no event {event:?}");
                 }
                 Box::new(Countdown::new(store.clone(), event, after_text, &cfg.text))
             }
-            Self::Leaderboard { board, per_page, page_seconds, per_visit, style } => {
+            Self::Leaderboard { board, per_page, page_seconds, per_visit, style, .. } => {
                 if store.read().board(board).is_none() {
                     bail!("no board {board:?}");
                 }
                 let view = BoardView { per_page: *per_page, page_seconds: *page_seconds, per_visit: *per_visit, style: *style };
-                Box::new(Leaderboard::new(store.clone(), board, view, &cfg.text))
+                Box::new(Leaderboard::new(store.clone(), board, view, &self.text_config(&cfg.text)))
             }
             Self::Group { group, .. } => bail!("group {group:?} plays from the playlist; take one of its items instead"),
         })
@@ -170,7 +209,7 @@ impl Content {
             Self::Svg { file } => file.clone(),
             Self::Animation { name } => format!("animation {name}"),
             Self::Trace { file, .. } => format!("trace {file}"),
-            Self::Text { text } | Self::Marquee { text } => text.replace('\n', " | "),
+            Self::Text { text, .. } | Self::Marquee { text, .. } => text.replace('\n', " | "),
             Self::Countdown { event, .. } => {
                 format!("countdown: {}", show.event(event).map_or(event.as_str(), |e| e.name.as_str()))
             }
@@ -197,7 +236,10 @@ impl Content {
     /// A representative still: a marquee with its window full, a board on its first page of scores.
     pub fn for_preview(&self, text: &TextConfig) -> (Content, Duration) {
         match self {
-            Self::Marquee { .. } => (self.clone(), Duration::from_secs_f32(2.0 * text.window / text.speed.max(0.01))),
+            Self::Marquee { .. } => {
+                let t = self.text_config(text);
+                (self.clone(), Duration::from_secs_f32(2.0 * t.window / t.speed.max(0.01)))
+            }
             Self::Leaderboard { page_seconds, .. } => (self.clone(), Duration::from_secs_f32(page_seconds * 1.01)),
             // Mostly drawn: shows what it is and that it's a trace.
             Self::Trace { seconds, .. } => (self.clone(), Duration::from_secs_f32(seconds * 0.7)),
@@ -214,9 +256,13 @@ mod tests {
     #[test]
     fn content_json_is_tagged_and_defaults_fill_in() {
         let c: Content = serde_json::from_str(r#"{"kind":"leaderboard","board":"b"}"#).unwrap();
-        assert_eq!(c, Content::Leaderboard { board: "b".into(), per_page: 1, page_seconds: 3.0, per_visit: 0, style: BoardStyle::Auto });
+        assert_eq!(c, Content::Leaderboard { board: "b".into(), per_page: 1, page_seconds: 3.0, per_visit: 0, style: BoardStyle::Auto, speed: None });
         let c: Content = serde_json::from_str(r#"{"kind":"countdown","event":"e"}"#).unwrap();
         assert_eq!(c, Content::Countdown { event: "e".into(), after_text: "COMPLETE".into() });
-        assert_eq!(serde_json::to_string(&Content::Text { text: "HI".into() }).unwrap(), r#"{"kind":"text","text":"HI"}"#);
+        assert_eq!(serde_json::to_string(&Content::text("HI")).unwrap(), r#"{"kind":"text","text":"HI"}"#, "unset looks are left out");
+        let m: Content = serde_json::from_str(r#"{"kind":"marquee","text":"GO","speed":1.5}"#).unwrap();
+        let cfg = TextConfig::default();
+        let look = m.text_config(&cfg);
+        assert_eq!((look.speed, look.height), (1.5, cfg.height), "own speed, default height");
     }
 }

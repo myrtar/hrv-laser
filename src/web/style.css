@@ -72,6 +72,9 @@ label.chk input { width: auto; margin: 0; }
 .rest { margin: 0; }
 .rest label + input + small { display: block; margin-bottom: 10px; }
 .slider { margin: 12px 0; }
+label.look span { display: flex; justify-content: space-between; }
+label.look b { color: var(--text); font-weight: 500; }
+label.look input[type=range] { padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
 .cal-store { position: sticky; top: 64px; z-index: 2; }
 .cal-state { flex: 1; min-width: 160px; }
 .cal-state b { display: block; }

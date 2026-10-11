@@ -282,17 +282,17 @@ impl Show {
         Show {
             settings: Settings::default(),
             items: vec![
-                item("callsign", 6.0, Content::Text { text: "K0HRV".into() }),
+                item("callsign", 6.0, Content::text("K0HRV")),
                 // One line scrolling stays ~47 Hz; as a static line it's ~29 Hz, two lines ~22 Hz.
-                item("club", 0.0, Content::Marquee { text: "HAM Radio Village".into() }),
+                item("club", 0.0, Content::marquee("HAM Radio Village")),
                 item("logo", 8.0, Content::Svg { file: "hrv-shield.svg".into() }),
-                item("invite", 0.0, Content::Marquee { text: "FOX HUNT AND ANTENNA BUILDING CONTEST TODAY".into() }),
+                item("invite", 0.0, Content::marquee("FOX HUNT AND ANTENNA BUILDING CONTEST TODAY")),
                 // One animation each time round.
                 item("animations", 0.0, Content::Group { group: "animations".into(), count: 1 }),
                 item("foxhunt-clock", 10.0, Content::Countdown { event: "foxhunt".into(), after_text: default_after() }),
-                item("foxhunt-board", 0.0, Content::Leaderboard { board: "foxhunt".into(), per_page: 1, page_seconds: 3.0, per_visit: 5, style: Default::default() }),
+                item("foxhunt-board", 0.0, Content::board("foxhunt", 5)),
                 item("antenna-clock", 10.0, Content::Countdown { event: "antenna".into(), after_text: default_after() }),
-                item("antenna-board", 0.0, Content::Leaderboard { board: "antenna".into(), per_page: 1, page_seconds: 3.0, per_visit: 5, style: Default::default() }),
+                item("antenna-board", 0.0, Content::board("antenna", 5)),
                 // One of the extras each time round.
                 item("variety", 0.0, Content::Group { group: "variety".into(), count: 1 }),
             ],
@@ -319,10 +319,10 @@ impl Show {
                     shuffle: true,
                     items: vec![
                         item("face", 8.0, Content::Svg { file: "one-line-face.svg".into() }),
-                        item("73", 5.0, Content::Text { text: "73!".into() }),
-                        item("more-wire", 0.0, Content::Marquee { text: "ANTENNAS: THE ONLY HOBBY WHERE MORE WIRE IS THE ANSWER".into() }),
-                        item("tower", 0.0, Content::Marquee { text: "NOW RECRUITING: VOLUNTEER TOWER CLIMBERS".into() }),
-                        item("qrv", 5.0, Content::Text { text: "QRV?".into() }),
+                        item("73", 5.0, Content::text("73!")),
+                        item("more-wire", 0.0, Content::marquee("ANTENNAS: THE ONLY HOBBY WHERE MORE WIRE IS THE ANSWER")),
+                        item("tower", 0.0, Content::marquee("NOW RECRUITING: VOLUNTEER TOWER CLIMBERS")),
+                        item("qrv", 5.0, Content::text("QRV?")),
                         item("spin", 6.0, Content::Pattern { name: "spin".into() }),
                     ],
                 },

@@ -77,8 +77,8 @@ impl Command {
         if !rest.is_empty() {
             let content = match head {
                 "svg" => Some(Content::Svg { file: rest }),
-                "text" => Some(Content::Text { text: rest }),
-                "marquee" => Some(Content::Marquee { text: rest }),
+                "text" => Some(Content::text(rest)),
+                "marquee" => Some(Content::marquee(rest)),
                 "trace" => Some(Content::Trace { file: rest, seconds: 8.0 }),
                 _ => None,
             };
@@ -95,13 +95,7 @@ impl Command {
             ["countdown", event] => {
                 Self::Take(Content::Countdown { event: event.to_string(), after_text: crate::show::default_after() })
             }
-            ["board", id] => Self::Take(Content::Leaderboard {
-                board: id.to_string(),
-                per_page: 1,
-                page_seconds: 3.0,
-                per_visit: 5,
-                style: Default::default(),
-            }),
+            ["board", id] => Self::Take(Content::board(*id, 5)),
             ["release"] => Self::Release,
             ["next"] => Self::Next,
             ["prev"] => Self::Prev,
@@ -188,7 +182,7 @@ mod tests {
     fn parses_content_keeping_rest_of_line() {
         assert_eq!(
             Command::parse("marquee  HELLO  WORLD ").unwrap(),
-            Command::Take(Content::Marquee { text: "HELLO  WORLD".into() })
+            Command::Take(Content::marquee("HELLO  WORLD"))
         );
         assert_eq!(Command::parse("svg my drawing.svg").unwrap(), Command::Take(Content::Svg { file: "my drawing.svg".into() }));
         assert_eq!(Command::parse("pattern ilda").unwrap(), Command::Take(Content::Pattern { name: "ilda".into() }));

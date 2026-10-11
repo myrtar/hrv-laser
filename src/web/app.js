@@ -77,7 +77,7 @@ function fmtSecs(s) {
 
 // ---------- state ----------
 
-let state = { show: { items: [], events: [], boards: [], groups: [] }, now: null, patterns: [], animations: [], media: [] };
+let state = { show: { items: [], events: [], boards: [], groups: [] }, now: null, patterns: [], animations: [], media: [], text: { height: 0.4, speed: 1, ticker_speed: 1 } };
 let showJson = '';
 let thumbVersion = 0;
 
@@ -297,14 +297,59 @@ function options(values, selected, labels) {
   return values.map((v, i) => h('option', { value: v, selected: v === selected }, labels ? labels[i] : v));
 }
 
+// ---- letter height and scroll speed, per item ----
+
+/** Letters a second for a scroll speed and capital height (the font averages 0.94 × height wide). */
+const lettersPerSecond = (speed, height) => speed / (0.94 * height);
+
+/** A slider over a percentage of the configured default; `describe` says what a value means. */
+function lookSlider(name, label, pct, min, max, describe) {
+  const out = h('b', {});
+  const input = h('input', { type: 'range', name, min, max, step: 5, value: pct });
+  const show = () => { out.textContent = describe(Number(input.value)); };
+  input.addEventListener('input', show);
+  show();
+  return h('label', { class: 'look' }, h('span', {}, label, ' ', out), input);
+}
+
+const pctOf = (value, base) => (value === null || value === undefined ? 100 : Math.round((value / base) * 100));
+const sizeNote = (pct) => `${pct}%${pct === 100 ? ' (default)' : ''}`;
+
+function heightSlider(c) {
+  return lookSlider('look_height', 'Letter height', pctOf(c.height, state.text.height), 25, 250, sizeNote);
+}
+
+function speedSlider(c, ticker) {
+  const base = ticker ? state.text.ticker_speed : state.text.speed;
+  // Letters a second depend on letter height: the editor's height slider if there is one
+  // (board tickers scroll at 3/4 of the normal height).
+  const height = () => {
+    if (ticker) return state.text.height * 0.75;
+    const el = $('#editor').elements.look_height;
+    return el ? (state.text.height * Number(el.value)) / 100 : (c.height || state.text.height);
+  };
+  return lookSlider('look_speed', ticker ? 'Ticker speed' : 'Scroll speed', pctOf(c.speed, base), 25, 400,
+    (pct) => `≈ ${lettersPerSecond((base * pct) / 100, height()).toFixed(1)} letters/s${pct === 100 ? ' (default)' : ''}`);
+}
+
+/** The editor's slider value as an override, or null to follow the default. */
+function lookValue(name, base) {
+  const el = $('#editor').elements[name];
+  if (!el) return null;
+  const pct = Number(el.value);
+  return pct === 100 ? null : (base * pct) / 100;
+}
+
 function kindFields(kind, c) {
   c = c || {};
   const ev = state.show.events, bd = state.show.boards;
   switch (kind) {
     case 'text':
-      return [h('label', {}, 'Text (| or a new line starts a new line)', h('textarea', { name: 'text', required: true }, c.text || ''))];
+      return [h('label', {}, 'Text (| or a new line starts a new line)', h('textarea', { name: 'text', required: true }, c.text || '')),
+        heightSlider(c)];
     case 'marquee':
-      return [h('label', {}, 'Scrolling text', h('input', { name: 'text', required: true, value: c.text || '' }))];
+      return [h('label', {}, 'Scrolling text', h('input', { name: 'text', required: true, value: c.text || '' })),
+        heightSlider(c), speedSlider(c, false)];
     case 'svg':
       return state.media.length
         ? [h('label', {}, 'Drawing', h('select', { name: 'file' }, options(state.media, c.file)))]
@@ -335,7 +380,8 @@ function kindFields(kind, c) {
               options(['auto', 'pages', 'ticker'], c.style || 'auto', ['Auto: scroll if names are long', 'Pages', 'Ticker (scrolls)'])))),
           h('div', { class: 'row' },
             h('label', {}, 'Lines per page', h('input', { name: 'per_page', type: 'number', min: 1, max: 4, value: c.per_page || 1 })),
-            h('label', {}, 'Seconds per page', h('input', { name: 'page_seconds', type: 'number', min: 1, step: 0.5, value: c.page_seconds || 3 })))]
+            h('label', {}, 'Seconds per page', h('input', { name: 'page_seconds', type: 'number', min: 1, step: 0.5, value: c.page_seconds || 3 }))),
+          speedSlider(c, true)]
         : [h('p', { class: 'hint' }, 'No boards yet: add one on the Boards tab.')];
     case 'group': {
       const gs = state.show.groups;
@@ -354,7 +400,12 @@ function collectContent() {
   const kind = f.kind.value;
   const val = (n) => (f.elements[n] ? f.elements[n].value : '');
   switch (kind) {
-    case 'text': case 'marquee': return { kind, text: val('text') };
+    case 'text': return { kind, text: val('text'), height: lookValue('look_height', state.text.height) };
+    case 'marquee':
+      return {
+        kind, text: val('text'),
+        height: lookValue('look_height', state.text.height), speed: lookValue('look_speed', state.text.speed),
+      };
     case 'svg': return { kind, file: val('file') };
     case 'pattern': return { kind, name: val('name') };
     case 'animation': return { kind, name: val('name') };
@@ -365,6 +416,7 @@ function collectContent() {
       return {
         kind, board: val('board'), per_page: Number(val('per_page')) || 1, page_seconds: Number(val('page_seconds')) || 3,
         per_visit: Number.isFinite(pv) && pv >= 0 ? pv : 5, style: val('style') || 'auto',
+        speed: lookValue('look_speed', state.text.ticker_speed),
       };
     }
     case 'group': return { kind, group: val('group'), count: Number(val('count')) || 1 };
@@ -805,7 +857,10 @@ function wire() {
     ed.seconds.value = DEFAULT_SECONDS[ed.kind.value];
     setKind(ed.kind.value);
   });
-  ed.addEventListener('input', (e) => { if (e.target.name !== 'seconds' && e.target.name !== 'enabled') updatePreview(); });
+  ed.addEventListener('input', (e) => {
+    if (e.target.name === 'look_height' && ed.elements.look_speed) ed.elements.look_speed.dispatchEvent(new Event('input'));
+    if (e.target.name !== 'seconds' && e.target.name !== 'enabled') updatePreview();
+  });
   ed.addEventListener('submit', (e) => {
     e.preventDefault();
     const body = { enabled: ed.enabled.checked, seconds: Number(ed.seconds.value) || 0, scale: editorScale(), content: collectContent() };

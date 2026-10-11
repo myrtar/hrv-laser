@@ -42,6 +42,12 @@ cargo build --no-default-features                 # without ALSA/GPIO
   drawings) in a group so they add variety without showing as often as status info.
   Groups can't contain groups. The starter show's VARIETY group works this way.
 
+Text, marquee and leaderboard items can override the `[text]` defaults in the editor:
+**letter height** (25–250 %) for text and marquees, **scroll speed** (25–400 %, shown as
+letters per second) for marquees and board tickers. Defaults: capital height 0.4 of the
+half-field, 1.0 field units per second ≈ 2.7 letters/s. Unchanged sliders keep following
+`laser.toml`.
+
 Content kinds: `text` (`|` or newline = new line), `marquee`, `countdown`, `leaderboard`,
 `svg` (from `show/media`), `trace` (draws an SVG slowly, then holds it), `animation`,
 `pattern` (`ilda` is the scanner-tuning frame), `group`.

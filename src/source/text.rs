@@ -6,7 +6,7 @@ use super::Source;
 use crate::font::{StrokeFont, CAP_HEIGHT};
 use crate::geom::{Drawing, Polyline, Vec2};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct TextConfig {
     /// Capital-letter height, normalized units (full field = 2.0).
@@ -25,7 +25,8 @@ pub struct TextConfig {
 
 impl Default for TextConfig {
     fn default() -> Self {
-        Self { height: 0.4, speed: 0.6, ticker_speed: 0.6, window: 1.0, min_height: 0.12 }
+        // 1.0 units/s is about 2.7 letters a second at the default height (0.6 crawled at 1.6).
+        Self { height: 0.4, speed: 1.0, ticker_speed: 1.0, window: 1.0, min_height: 0.12 }
     }
 }
 

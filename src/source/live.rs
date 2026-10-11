@@ -475,7 +475,7 @@ mod tests {
     }
 
     /// Four-digit scores, two-digit ranks and long names: still smooth, and a visit of 5
-    /// stays under two minutes at the default ticker speed (about 1:36).
+    /// stays well under two minutes at the default ticker speed.
     #[test]
     fn worst_case_lines_stay_smooth_and_visits_stay_short() {
         use crate::optimizer::{optimize, OptimizerConfig};
@@ -494,7 +494,7 @@ mod tests {
         assert_eq!(lines[4], "40. TEAM TRASH(L)PANDA 40  9959 POINTS");
         let visit = lb.duration().unwrap().as_secs_f32();
         assert!(visit < 120.0, "a visit of 5 takes {visit:.0} s");
-        let quick = TextConfig { ticker_speed: 0.9, ..cfg.clone() };
+        let quick = TextConfig { ticker_speed: cfg.ticker_speed * 1.5, ..cfg.clone() };
         let mut faster = Leaderboard::new(store.clone(), "b", view(1, 5, BoardStyle::Auto), &quick);
         faster.on_air();
         assert!(faster.duration().unwrap().as_secs_f32() < visit * 0.75, "ticker_speed shortens visits");

@@ -518,7 +518,7 @@ mod tests {
     }
 
     fn text(id: &str, seconds: f32) -> Item {
-        Item { id: id.into(), enabled: true, seconds, scale: 1.0, content: Content::Text { text: id.to_uppercase() } }
+        Item { id: id.into(), enabled: true, seconds, scale: 1.0, content: Content::text(id.to_uppercase()) }
     }
 
     fn on(p: &Program) -> Option<String> {
@@ -686,7 +686,7 @@ mod tests {
         let (mut p, store, dir) = with_groups(vec![slot("g", "fun", 1), text("b", 5.0)], vec![group("fun", false, &["x", "y"])]);
         p.update();
         assert_eq!(label(&p), "X · FUN");
-        store.update(|s| { s.groups[0].items[0].content = Content::Text { text: "NEW".into() }; Ok(()) }).unwrap();
+        store.update(|s| { s.groups[0].items[0].content = Content::text("NEW"); Ok(()) }).unwrap();
         assert!(p.update());
         assert_eq!(label(&p), "NEW · FUN");
         store.update(|s| { s.groups[0].items.remove(0); Ok(()) }).unwrap();
@@ -726,7 +726,7 @@ mod tests {
     fn follows_edits_to_the_playing_item() {
         let (mut p, store, dir) = program(vec![text("a", 5.0), text("b", 5.0)]);
         p.update();
-        store.update(|s| { s.items[0].content = Content::Text { text: "CHANGED".into() }; Ok(()) }).unwrap();
+        store.update(|s| { s.items[0].content = Content::text("CHANGED"); Ok(()) }).unwrap();
         assert!(p.update());
         assert_eq!(p.now_playing().label, "CHANGED");
         store.update(|s| { s.items.remove(0); Ok(()) }).unwrap();
