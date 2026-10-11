@@ -510,7 +510,7 @@ function renderBoards() {
     });
 
     const rows = ranked(b).map(([rank, e]) => {
-      const score = h('input', { type: 'number', step: 'any', value: e.score });
+      const score = h('input', { type: 'number', min: 0, max: 9999, step: 1, value: e.score });
       score.addEventListener('change', () => entry({ name: e.name, score: Number(score.value) }));
       return h('tr', {},
         h('td', { class: 'rank' }, rank + '.'),
@@ -529,7 +529,7 @@ function renderBoards() {
 
     const add = h('form', { class: 'row' },
       h('label', {}, 'Team / call', h('input', { name: 'name', required: true, placeholder: 'TEAM A' })),
-      h('label', {}, 'Score', h('input', { name: 'score', type: 'number', step: 'any', value: 0 })),
+      h('label', {}, 'Points', h('input', { name: 'score', type: 'number', min: 0, max: 9999, step: 1, value: 0 })),
       h('button', { class: 'accent' }, 'Add'));
     add.addEventListener('submit', (ev) => {
       ev.preventDefault();

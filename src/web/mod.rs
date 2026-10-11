@@ -27,7 +27,7 @@ use crate::optimizer;
 use crate::preview;
 use crate::program::NowPlaying;
 use crate::scope::{Scope, View};
-use crate::show::{slug, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore, ITEM_SCALE};
+use crate::show::{check_score, slug, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore, ITEM_SCALE};
 use crate::source::{anim, Content, SvgSource, TestPattern};
 
 #[derive(Clone)]
@@ -568,6 +568,9 @@ async fn get_board(State(app): State<App>, Path(id): Path<String>) -> ApiResult<
 async fn update_board(State(app): State<App>, Path(id): Path<String>, Json(mut board): Json<Board>) -> ApiResult<StatusCode> {
     board.id = id.clone();
     board.title = board.title.trim().to_uppercase();
+    for e in &board.entries {
+        check_score(e.score).with_context(|| format!("entry {:?}", e.name))?;
+    }
     app.store.update(|show| {
         let slot = show.boards.iter_mut().find(|b| b.id == id).ok_or_else(|| anyhow!("no board {id:?}"))?;
         *slot = board;
@@ -605,11 +608,11 @@ async fn upsert_entry(State(app): State<App>, Path(id): Path<String>, Json(u): J
     let entry = app.store.update(|show| {
         let b = show.boards.iter_mut().find(|b| b.id == id).ok_or_else(|| anyhow!("no board {id:?}"))?;
         let old = b.entries.iter().find(|e| e.name == name).map_or(0.0, |e| e.score);
-        let score = match (u.score, u.add) {
+        let score = check_score(match (u.score, u.add) {
             (Some(s), _) => s,
             (None, Some(d)) => old + d,
             (None, None) => bail!("give a score or an amount to add"),
-        };
+        })?;
         let e = Entry { name: name.clone(), score };
         b.upsert(e.clone());
         Ok(e)

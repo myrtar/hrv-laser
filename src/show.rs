@@ -104,8 +104,20 @@ pub struct Entry {
     pub score: f64,
 }
 
+/// Highest score: points are shown with up to four digits.
+pub const MAX_SCORE: f64 = 9999.0;
+
+/// Scores are whole points from 0 to 9999.
+pub fn check_score(score: f64) -> Result<f64> {
+    if !score.is_finite() || score.fract() != 0.0 || !(0.0..=MAX_SCORE).contains(&score) {
+        bail!("scores are whole points from 0 to {MAX_SCORE} (got {score})");
+    }
+    Ok(score)
+}
+
 impl Board {
-    /// Entries in rank order with their rank; equal scores share a rank.
+    /// Entries in rank order with their rank; equal scores share a rank and keep the order
+    /// they were added in (a sign-up rush where everyone has 0 lists them in sign-up order).
     pub fn ranked(&self) -> Vec<(usize, &Entry)> {
         let mut sorted: Vec<&Entry> = self.entries.iter().collect();
         sorted.sort_by(|a, b| {
@@ -287,11 +299,11 @@ impl Show {
                     id: "foxhunt".into(),
                     title: "FOX HUNT".into(),
                     ascending: false,
-                    unit: " FOXES".into(),
+                    unit: " POINTS".into(),
                     // Last year's winner, and a name too long to show still: it scrolls.
                     entries: [teams([3.0, 5.0, 2.0]), vec![Entry { name: "TEAM TRASH(L)PANDA".into(), score: 6.0 }]].concat(),
                 },
-                Board { id: "antenna".into(), title: "ANTENNA CONTEST".into(), ascending: false, unit: " PTS".into(), entries: teams([12.0, 9.0, 15.0]) },
+                Board { id: "antenna".into(), title: "ANTENNA CONTEST".into(), ascending: false, unit: " POINTS".into(), entries: teams([12.0, 9.0, 15.0]) },
             ],
         }
     }
@@ -343,6 +355,9 @@ pub struct ShowStore {
     /// Per board: where the next leaderboard visit starts in the ranking. Not saved: after a
     /// restart the rotation starts again from the top.
     windows: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    /// One save at a time: concurrent saves (a signup rush through the web server) would
+    /// otherwise write the same temp file at once and rename it out from under each other.
+    saving: std::sync::Mutex<()>,
 }
 
 impl ShowStore {
@@ -366,7 +381,7 @@ impl ShowStore {
             }
             Show::demo()
         };
-        let store = Arc::new(Self { show: RwLock::new(show), path, media, revision: AtomicU64::new(1), windows: Default::default() });
+        let store = Arc::new(Self { show: RwLock::new(show), path, media, revision: AtomicU64::new(1), windows: Default::default(), saving: Default::default() });
         store.save()?;
         Ok(store)
     }
@@ -421,7 +436,9 @@ impl ShowStore {
         Ok(self.media.join(name))
     }
 
+    /// Writes the show as it is now; the last save after a burst of changes has them all.
     fn save(&self) -> Result<()> {
+        let _one_at_a_time = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let json = serde_json::to_string_pretty(&*self.read())?;
         let tmp = self.path.with_extension("json.tmp");
         std::fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
@@ -467,6 +484,63 @@ mod tests {
         // A show.json from before sizes existed loads at full size.
         let show: Show = serde_json::from_str(r#"{"settings":{"rest_percent":10}}"#).unwrap();
         assert_eq!((show.settings.scale, show.settings.rest_percent), (1.0, 10.0));
+    }
+
+    /// A signup blitz: many requests changing the show at once. Every change must succeed,
+    /// none may be lost, and show.json must stay readable.
+    #[test]
+    fn concurrent_updates_all_land_and_the_file_stays_valid() {
+        let dir = std::env::temp_dir().join(format!("hrv-blitz-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ShowStore::open(&dir).unwrap();
+        store.update(|s| { s.boards[0].entries.clear(); Ok(()) }).unwrap();
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    for i in 0..25 {
+                        store
+                            .update(|s| { s.boards[0].upsert(Entry { name: format!("TEAM {t}-{i}"), score: 0.0 }); Ok(()) })
+                            .unwrap_or_else(|e| panic!("signup {t}-{i} failed: {e:#}"));
+                    }
+                })
+            })
+            .collect();
+        for th in threads {
+            th.join().unwrap();
+        }
+        assert_eq!(store.read().boards[0].entries.len(), 200);
+        drop(store);
+        let reopened = ShowStore::open(&dir).unwrap();
+        assert_eq!(reopened.read().boards[0].entries.len(), 200, "all signups on disk");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scores_are_whole_points_up_to_9999() {
+        assert_eq!(check_score(0.0).unwrap(), 0.0);
+        assert_eq!(check_score(9999.0).unwrap(), 9999.0);
+        for bad in [-1.0, 10000.0, 2.5, f64::NAN, f64::INFINITY] {
+            assert!(check_score(bad).is_err(), "{bad} accepted");
+        }
+    }
+
+    #[test]
+    fn a_tie_for_first_ranks_everyone_first_in_sign_up_order() {
+        let mut b = Board { id: "b".into(), title: "B".into(), ascending: false, unit: String::new(), entries: vec![] };
+        for i in 0..40 {
+            b.upsert(Entry { name: format!("TEAM {i:02}"), score: 0.0 });
+        }
+        let ranked = b.ranked();
+        assert!(ranked.iter().all(|(rank, _)| *rank == 1));
+        let names: Vec<&str> = ranked.iter().map(|(_, e)| e.name.as_str()).collect();
+        assert_eq!(names[0], "TEAM 00");
+        assert_eq!(names[39], "TEAM 39");
+        // First points scored: that team leads alone, the rest share second.
+        b.upsert(Entry { name: "TEAM 17".into(), score: 1.0 });
+        let ranked = b.ranked();
+        assert_eq!((ranked[0].0, ranked[0].1.name.as_str()), (1, "TEAM 17"));
+        assert!(ranked[1..].iter().all(|(rank, _)| *rank == 2));
     }
 
     #[test]

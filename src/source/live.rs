@@ -172,7 +172,7 @@ impl Leaderboard {
     /// Scrolls at 75 % of the normal text height: still big on the wall, a quarter
     /// quicker to get through.
     fn ticker_text(&self, lines: &[String]) -> Text {
-        let cfg = TextConfig { height: self.cfg.height * 0.75, ..self.cfg.clone() };
+        let cfg = TextConfig { height: self.cfg.height * 0.75, speed: self.cfg.ticker_speed, ..self.cfg.clone() };
         Text::new(&lines.join("     "), true, &cfg)
     }
 }
@@ -254,7 +254,7 @@ impl Source for Leaderboard {
     /// Ticker: once it fills the window. Pages: the first page of entries.
     fn preview_time(&self) -> Option<Duration> {
         let (_, lines) = self.lines();
-        let after_title = if self.wants_ticker(&lines) { 2.0 * self.cfg.window / self.cfg.speed.max(0.01) } else { 0.01 };
+        let after_title = if self.wants_ticker(&lines) { 2.0 * self.cfg.window / self.cfg.ticker_speed.max(0.01) } else { 0.01 };
         Some(Duration::from_secs_f32(self.view.page_seconds + after_title))
     }
 }
@@ -380,6 +380,62 @@ mod tests {
         let mut short = Leaderboard::new(store.clone(), "b", view(1, 0, BoardStyle::Auto), &cfg);
         short.drawing(Duration::ZERO);
         assert!(short.finished(Duration::from_secs(6)), "two 3 s pages");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Sign-up rush: 40 teams, all tied on 0. Every team must come round exactly once in
+    /// 8 visits of 5, in sign-up order, each shown as first place.
+    #[test]
+    fn forty_teams_tied_for_first_each_come_round_once() {
+        let teams: Vec<(String, f64)> = (1..=40).map(|i| (format!("TEAM {i:02}"), 0.0)).collect();
+        let named: Vec<(&str, f64)> = teams.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+        let (store, dir) = board_store(&named);
+        let cfg = TextConfig::default();
+        let mut seen = Vec::new();
+        for visit in 0..8 {
+            let mut lb = Leaderboard::new(store.clone(), "b", view(1, 5, BoardStyle::Auto), &cfg);
+            lb.on_air();
+            let (title, lines) = lb.lines();
+            assert_eq!(title, format!("SCORES {}-{}", visit * 5 + 1, visit * 5 + 5));
+            assert!(lines.iter().all(|l| l.starts_with("1. TEAM ")), "{lines:?}");
+            seen.extend(lines);
+        }
+        let expected: Vec<String> = (1..=40).map(|i| format!("1. TEAM {i:02}  0 PTS")).collect();
+        assert_eq!(seen, expected);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Four-digit scores, two-digit ranks and long names: still smooth, and a visit of 5
+    /// stays under two minutes at the default ticker speed (about 1:36).
+    #[test]
+    fn worst_case_lines_stay_smooth_and_visits_stay_short() {
+        use crate::optimizer::{optimize, OptimizerConfig};
+        let teams: Vec<(String, f64)> = (1..=40).map(|i| (format!("TEAM TRASH(L)PANDA {i:02}"), 9999.0 - i as f64)).collect();
+        let named: Vec<(&str, f64)> = teams.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+        let (store, dir) = board_store(&named);
+        store.update(|s| { s.boards[0].unit = " POINTS".into(); Ok(()) }).unwrap();
+        let cfg = TextConfig::default();
+        let mut lb = Leaderboard::new(store.clone(), "b", view(1, 5, BoardStyle::Auto), &cfg);
+        for _ in 0..7 {
+            lb.on_air(); // advance to places 36-40
+        }
+        lb.on_air();
+        let (title, lines) = lb.lines();
+        assert_eq!(title, "SCORES 36-40");
+        assert_eq!(lines[4], "40. TEAM TRASH(L)PANDA 40  9959 POINTS");
+        let visit = lb.duration().unwrap().as_secs_f32();
+        assert!(visit < 120.0, "a visit of 5 takes {visit:.0} s");
+        let quick = TextConfig { ticker_speed: 0.9, ..cfg.clone() };
+        let mut faster = Leaderboard::new(store.clone(), "b", view(1, 5, BoardStyle::Auto), &quick);
+        faster.on_air();
+        assert!(faster.duration().unwrap().as_secs_f32() < visit * 0.75, "ticker_speed shortens visits");
+        let mut worst = 0;
+        for k in 0..200 {
+            let frame = optimize(&lb.drawing(Duration::from_secs_f32(3.0 + k as f32 * 0.3)), &OptimizerConfig::default());
+            worst = worst.max(frame.len());
+        }
+        assert!(worst < 600, "ticker frames up to {worst} points ({:.0} Hz)", 20_000.0 / worst as f32);
+        eprintln!("worst case: visit {visit:.0} s, ticker up to {worst} points ({:.0} Hz)", 20_000.0 / worst as f32);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

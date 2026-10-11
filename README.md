@@ -28,7 +28,12 @@ cargo build --no-default-features                 # without ALSA/GPIO
   a line would be too small to read still (`[text] min_height`): the visit's places
   scroll by once, like a sports ticker, fixed at the start of the visit so score updates
   can't make it jump. 5 long names take about a minute; the editor shows the visit's
-  length. The rotation restarts from the top when the program restarts.
+  length; `[text] ticker_speed` speeds up board tickers without touching other marquees
+  (worst case, 5 places like `40. TEAM TRASH(L)PANDA 40  9959 POINTS`: about 1:36 at the
+  default speed). The rotation restarts from the top when the program restarts.
+  Scores are whole points, 0 to 9999; anything else is refused. Ties share a rank and
+  stay in sign-up order, so a sign-up rush (everyone on 0, all ranked 1) still brings
+  every team round once.
 
 - **Groups**: sub-playlists. A `group` item is a slot in the main cycle: each time
   round it plays the group's next item (or `count` of them), in order or shuffled

@@ -13,6 +13,9 @@ pub struct TextConfig {
     pub height: f32,
     /// Marquee scroll speed, normalized units per second.
     pub speed: f32,
+    /// Leaderboard ticker scroll speed; separate so long standings can move faster than
+    /// other marquees.
+    pub ticker_speed: f32,
     /// Half-width of the visible window; strokes outside it are clipped off.
     pub window: f32,
     /// Smallest capital height still readable on the wall. Leaderboard lines that would
@@ -22,7 +25,7 @@ pub struct TextConfig {
 
 impl Default for TextConfig {
     fn default() -> Self {
-        Self { height: 0.4, speed: 0.6, window: 1.0, min_height: 0.12 }
+        Self { height: 0.4, speed: 0.6, ticker_speed: 0.6, window: 1.0, min_height: 0.12 }
     }
 }
 
