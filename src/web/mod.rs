@@ -405,7 +405,7 @@ fn check_content(app: &App, content: &Content, show: &Show, in_group: bool) -> a
             }
             return Ok(());
         }
-        Content::Svg { file } | Content::Trace { file, .. } if !app.store.media_path(file)?.exists() => {
+        Content::Svg { file } | Content::Trace { file, .. } | Content::Pings { file } if !app.store.media_path(file)?.exists() => {
             bail!("no media file {file:?}; upload it first")
         }
         Content::Animation { name } => {
@@ -786,7 +786,7 @@ async fn upload_media(State(app): State<App>, mut form: Multipart) -> ApiResult<
 }
 
 async fn delete_media(State(app): State<App>, Path(name): Path<String>) -> ApiResult<StatusCode> {
-    users(&app.store.read(), |c| matches!(c, Content::Svg { file } | Content::Trace { file, .. } if *file == name))?;
+    users(&app.store.read(), |c| matches!(c, Content::Svg { file } | Content::Trace { file, .. } | Content::Pings { file } if *file == name))?;
     std::fs::remove_file(app.store.media_path(&name)?).with_context(|| format!("no media file {name:?}"))?;
     Ok(StatusCode::NO_CONTENT)
 }

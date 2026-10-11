@@ -66,7 +66,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const HELP: &'static str = "commands: pattern <name> | anim <name> | svg <file> | trace <file> | text <words> | marquee <words> | cw <words> \
+    pub const HELP: &'static str = "commands: pattern <name> | anim <name> | svg <file> | trace <file> | text <words> | marquee <words> | cw <words> | pings <file> \
                                     | countdown <event> | board <id> | release | next | prev | play <item> \
                                     | hold | auto | blank | unblank | rest <percent> | size <percent> | scale <s> [<sy>] | offset <x> <y> \
                                     | flip x|y | swap | keystone v|h <k> | pincushion x|y <k> | shift <us> | cal [save|revert|forget] | status | quit";
@@ -83,6 +83,7 @@ impl Command {
                 "marquee" => Some(Content::marquee(rest)),
                 "trace" => Some(Content::Trace { file: rest, seconds: 8.0 }),
                 "cw" => Some(Content::Cw { text: rest, wpm: crate::source::cw::DEFAULT_WPM }),
+                "pings" => Some(Content::Pings { file: rest }),
                 _ => None,
             };
             if let Some(c) = content {

@@ -68,7 +68,13 @@ half-field, 1.0 field units per second ≈ 2.7 letters/s. Unchanged sliders keep
 wave, key down high, with each letter under its dits and dahs. One pass per showing.
 Terminal: `cw CQ CQ DE K0HRV`.
 
-Content kinds: `text` (`|` or newline = new line), `marquee`, `cw`, `countdown`, `leaderboard`,
+**Pings** items draw an uploaded SVG outline (e.g. the venue floorplan,
+`examples/lvcc.svg`) at 85 % size with a ping popping up at a random spot *inside* the
+outline every 1.5–2 s, a flash and two spreading rings, as clues to where a fox just
+transmitted. They keep coming as long as the item is up (20 s by default). The outline
+needs to be a closed shape. Terminal: `pings lvcc.svg`.
+
+Content kinds: `text` (`|` or newline = new line), `marquee`, `cw`, `pings`, `countdown`, `leaderboard`,
 `svg` (from `show/media`), `trace` (draws an SVG slowly, then holds it), `animation`,
 `pattern` (`ilda` is the scanner-tuning frame), `group`.
 
