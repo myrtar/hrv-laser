@@ -57,6 +57,7 @@
       <button role="tab" data-tab="boards">Boards</button>
       <button role="tab" data-tab="media">Media</button>
       <button role="tab" data-tab="setup">Setup</button>
+      <button role="tab" data-tab="backup">Backup</button>
     </nav>
 
     <div class="tab" id="tab-playlist">
@@ -246,6 +247,32 @@
         </div>
         <pre id="cal-toml"></pre>
       </form>
+    </div>
+    <div class="tab" id="tab-backup" hidden>
+      <div class="card">
+        <h3>Back up the whole show</h3>
+        <p class="hint">Playlist, groups, events, boards and scores, settings, and the SVGs, in one file.</p>
+        <div class="row">
+          <a class="button accent" href="/api/backup" download>Download backup</a>
+        </div>
+        <form class="row" id="snap-save">
+          <label>Or keep a snapshot on the laser <input name="name" placeholder="FOX HUNT 2026 SETUP" required></label>
+          <button>Save snapshot</button>
+        </form>
+      </div>
+      <div class="card">
+        <h3>Restore</h3>
+        <p class="hint">Bring back</p>
+        <div class="row" id="restore-parts">
+          <label class="chk"><input type="checkbox" name="playlist" checked> Playlist &amp; groups</label>
+          <label class="chk"><input type="checkbox" name="events" checked> Events</label>
+          <label class="chk"><input type="checkbox" name="boards" checked> Boards &amp; scores</label>
+          <label class="chk"><input type="checkbox" name="settings" checked> Settings (size, rest, calibration)</label>
+        </div>
+        <p class="hint">The show you have now is saved as a snapshot first, so a restore can be undone.</p>
+        <label>From a backup file <input type="file" id="restore-file" accept=".json,application/json"></label>
+        <div id="snapshots"></div>
+      </div>
     </div>
   </section>
 </main>

@@ -266,7 +266,7 @@ pub struct Show {
 
 impl Show {
     /// One-time upgrade: event times entered as Pi-local time become UTC.
-    fn local_times_to_utc(&mut self) {
+    pub(crate) fn local_times_to_utc(&mut self) {
         let utc = |t: NaiveDateTime| Local.from_local_datetime(&t).earliest().map_or(t, |d| d.naive_utc());
         for e in &mut self.events {
             (e.start, e.end) = (utc(e.start), utc(e.end));
@@ -418,6 +418,43 @@ pub fn unique_id<'a>(base: &str, taken: impl Iterator<Item = &'a str> + Clone) -
     (2..).map(|n| format!("{base}-{n}")).find(|c| !taken.clone().any(|t| t == c)).unwrap()
 }
 
+/// A whole show in one file, for backups and snapshots: the show plus its SVGs.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Bundle {
+    pub format: String,
+    pub version: u32,
+    /// When it was saved (UTC) and by which build, for people reading the file.
+    #[serde(default)]
+    pub saved: String,
+    #[serde(default)]
+    pub build: String,
+    pub show: Show,
+    /// SVG files by name.
+    #[serde(default)]
+    pub media: std::collections::BTreeMap<String, String>,
+}
+
+pub const BUNDLE_FORMAT: &str = "hrv-laser-show";
+
+/// Which parts of a bundle a restore brings back (all by default).
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default)]
+pub struct Parts {
+    /// Playlist items and groups.
+    pub playlist: bool,
+    pub events: bool,
+    /// Boards with their scores.
+    pub boards: bool,
+    /// Show size, rest, saved calibration.
+    pub settings: bool,
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Self { playlist: true, events: true, boards: true, settings: true }
+    }
+}
+
 pub struct ShowStore {
     show: RwLock<Show>,
     path: PathBuf,
@@ -497,6 +534,60 @@ impl ShowStore {
         let next = start + count;
         w.insert(board.to_string(), if next >= total { 0 } else { next });
         start
+    }
+
+    /// The whole show and its SVGs, as one bundle.
+    pub fn bundle(&self, build: &str) -> Result<Bundle> {
+        let mut media = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(&self.media)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if name.to_lowercase().ends_with(".svg") {
+                media.insert(name, std::fs::read_to_string(entry.path())?);
+            }
+        }
+        Ok(Bundle {
+            format: BUNDLE_FORMAT.into(),
+            version: 1,
+            saved: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            build: build.into(),
+            show: self.read().clone(),
+            media,
+        })
+    }
+
+    /// Puts the chosen parts of a (checked) bundle in place and writes its SVGs.
+    pub fn restore(&self, bundle: Bundle, parts: Parts) -> Result<()> {
+        for (name, svg) in &bundle.media {
+            std::fs::write(self.media_path(name)?, svg).with_context(|| format!("writing {name}"))?;
+        }
+        let mut incoming = bundle.show;
+        if !incoming.times_utc {
+            incoming.local_times_to_utc();
+        }
+        self.update(|s| {
+            if parts.playlist {
+                s.items = incoming.items;
+                s.groups = incoming.groups;
+            }
+            if parts.events {
+                s.events = incoming.events;
+            }
+            if parts.boards {
+                s.boards = incoming.boards;
+            }
+            if parts.settings {
+                s.settings = incoming.settings;
+            }
+            Ok(())
+        })
+    }
+
+    /// Named snapshots kept on the laser, next to show.json.
+    pub fn snapshots_dir(&self) -> Result<PathBuf> {
+        let dir = self.path.with_file_name("snapshots");
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        Ok(dir)
     }
 
     pub fn media_dir(&self) -> &Path {
@@ -647,6 +738,27 @@ mod tests {
         assert!(show.times_utc);
         let saved: Show = serde_json::from_str(&serde_json::to_string(&show).unwrap()).unwrap();
         assert!(saved.times_utc, "converted only once");
+    }
+
+    #[test]
+    fn a_bundle_restores_the_chosen_parts() {
+        let dir = std::env::temp_dir().join(format!("hrv-bundle-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ShowStore::open(&dir).unwrap();
+        let saved = store.bundle("test").unwrap();
+        assert!(saved.media.contains_key("hrv-shield.svg"));
+        let round: Bundle = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        // Change everything, then bring back only the playlist.
+        store.update(|s| { s.items.clear(); s.events.clear(); s.boards[0].entries.clear(); Ok(()) }).unwrap();
+        std::fs::remove_file(store.media_dir().join("hrv-shield.svg")).unwrap();
+        store.restore(round.clone(), Parts { playlist: true, events: false, boards: false, settings: false }).unwrap();
+        assert_eq!(store.read().items, saved.show.items, "playlist back");
+        assert!(store.read().events.is_empty(), "events left as they were");
+        assert!(store.read().boards[0].entries.is_empty(), "scores left as they were");
+        assert!(store.media_dir().join("hrv-shield.svg").exists(), "SVGs back");
+        store.restore(round, Parts::default()).unwrap();
+        assert_eq!(*store.read(), saved.show);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -27,6 +27,8 @@ use crate::optimizer;
 use crate::preview;
 use crate::program::NowPlaying;
 use crate::scope::{Scope, View};
+mod backup;
+
 use crate::show::{
     check_score, clean_text, slug, strip_unsafe, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore, ENTRIES_MAX, ITEM_SCALE,
     NAME_MAX, TEXT_MAX, UNIT_MAX,
@@ -86,6 +88,11 @@ fn router(app: App, password: String) -> Router {
         .route("/api/boards/{id}/entries/{name}", delete(delete_entry))
         .route("/api/media", get(list_media).post(upload_media))
         .route("/api/media/{name}", delete(delete_media))
+        .route("/api/backup", get(backup::download))
+        .route("/api/restore", post(backup::restore_upload))
+        .route("/api/snapshots", get(backup::list).post(backup::save))
+        .route("/api/snapshots/{name}", get(backup::download_snapshot).delete(backup::delete_snapshot))
+        .route("/api/snapshots/{name}/restore", post(backup::restore_snapshot))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(Arc::new(password), guard))
         .with_state(app)
@@ -754,21 +761,24 @@ async fn list_media(State(app): State<App>) -> ApiResult<Json<Vec<String>>> {
     Ok(Json(media_files(&app.store)?))
 }
 
+/// Only SVGs the laser can actually draw, at a detail it can keep up with.
+fn check_svg(app: &App, name: &str, data: &[u8]) -> anyhow::Result<()> {
+    const MAX_POINTS: usize = 20_000;
+    let drawing = SvgSource::from_data(data, name.to_string(), &app.cfg.svg).with_context(|| format!("{name} isn't a usable SVG"))?.into_drawing();
+    let points: usize = drawing.paths.iter().map(|p| p.points.len()).sum();
+    if points > MAX_POINTS {
+        bail!("{name} is too detailed for the laser ({points} points, limit {MAX_POINTS}); simplify it");
+    }
+    Ok(())
+}
+
 async fn upload_media(State(app): State<App>, mut form: Multipart) -> ApiResult<Json<String>> {
     while let Some(field) = form.next_field().await? {
         let Some(orig) = field.file_name().map(str::to_string) else { continue };
         let data: Bytes = field.bytes().await?;
         let stem = orig.rsplit_once('.').map_or(orig.as_str(), |(s, _)| s);
         let name = format!("{}.svg", if slug(stem).is_empty() { "drawing".into() } else { slug(stem) });
-        // Only keep files the laser can actually draw, at a detail it can keep up with.
-        const MAX_POINTS: usize = 20_000;
-        let drawing = SvgSource::from_data(&data, name.clone(), &app.cfg.svg)
-            .with_context(|| format!("{orig} isn't a usable SVG"))?
-            .into_drawing();
-        let points: usize = drawing.paths.iter().map(|p| p.points.len()).sum();
-        if points > MAX_POINTS {
-            return Err(anyhow!("{orig} is too detailed for the laser ({points} points, limit {MAX_POINTS}); simplify it").into());
-        }
+        check_svg(&app, &orig, &data)?;
         std::fs::write(app.store.media_path(&name)?, &data)?;
         return Ok(Json(name));
     }

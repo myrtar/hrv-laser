@@ -738,6 +738,75 @@ function renderMedia() {
   });
 }
 
+// ---------- backup ----------
+
+function restoreParts() {
+  const parts = {};
+  $$('#restore-parts input').forEach((c) => { parts[c.name] = c.checked; });
+  return parts;
+}
+
+function partsSummary(parts) {
+  const names = { playlist: 'playlist & groups', events: 'events', boards: 'boards & scores', settings: 'settings' };
+  return Object.keys(names).filter((k) => parts[k]).map((k) => names[k]).join(', ');
+}
+
+async function renderSnapshots() {
+  const box = $('#snapshots');
+  let snaps = [];
+  try { snaps = await api('GET', '/api/snapshots'); } catch (e) { box.textContent = e.message; return; }
+  box.replaceChildren(h('p', { class: 'hint' }, snaps.length ? 'Or from a snapshot on the laser:' : 'No snapshots on the laser yet.'),
+    ...snaps.map((snap) => h('div', { class: 'snapshot' },
+      h('b', { title: snap.name }, snap.name),
+      h('small', {}, snap.saved ? snap.saved.replace('T', ' ').replace('Z', ' UTC') : ''),
+      h('button', {
+        class: 'small accent',
+        onclick: () => {
+          const parts = restoreParts();
+          if (!confirm(`Restore ${partsSummary(parts)} from ${snap.name}?`)) return;
+          act(async () => {
+            const safety = await api('POST', `/api/snapshots/${encodeURIComponent(snap.name)}/restore`, parts);
+            toast(`Restored. The previous show is saved as ${safety}.`, true);
+            renderSnapshots();
+          });
+        },
+      }, 'Restore'),
+      h('a', { class: 'button', href: `/api/snapshots/${encodeURIComponent(snap.name)}`, download: '' }, 'Download'),
+      h('button', {
+        class: 'small',
+        onclick: () => { if (confirm(`Delete snapshot ${snap.name}?`)) act(async () => { await api('DELETE', `/api/snapshots/${encodeURIComponent(snap.name)}`); renderSnapshots(); }); },
+      }, '✕'))));
+}
+
+function wireBackup() {
+  const save = $('#snap-save');
+  save.addEventListener('submit', (e) => {
+    e.preventDefault();
+    act(async () => {
+      const name = await api('POST', '/api/snapshots', { name: save.elements.name.value });
+      save.reset();
+      toast(`Saved snapshot ${name}`, true);
+      renderSnapshots();
+    });
+  });
+  const file = $('#restore-file');
+  file.addEventListener('change', () => {
+    const f = file.files[0];
+    if (!f) return;
+    const parts = restoreParts();
+    if (!confirm(`Restore ${partsSummary(parts)} from ${f.name}?`)) { file.value = ''; return; }
+    act(async () => {
+      let bundle;
+      try { bundle = JSON.parse(await f.text()); } catch (e) { throw new Error(`${f.name} isn't a backup file`); }
+      const safety = await api('POST', '/api/restore', { bundle, parts });
+      file.value = '';
+      toast(`Restored. The previous show is saved as ${safety}.`, true);
+      renderSnapshots();
+    });
+  });
+  $$('.tabs button').forEach((b) => b.addEventListener('click', () => { if (b.dataset.tab === 'backup') renderSnapshots(); }));
+}
+
 // ---------- setup ----------
 
 function renderCal(cal) {
@@ -1032,6 +1101,7 @@ function wire() {
 
 wire();
 wireGeometry();
+wireBackup();
 setupScope();
 $('#scope-view').title = VIEW_LABELS.floor[1];
 connect();

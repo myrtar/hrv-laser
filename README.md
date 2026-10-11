@@ -117,6 +117,14 @@ shapes (a cuboctahedron station, a Cobra-style trader), not the game's data.
   (it holds until released). **Events**, **Boards** (+1/−1 buttons for scoring),
   **Media** (upload SVGs), **Setup** (ILDA pattern, live calibration).
 
+- **Backup**: *Download backup* saves the whole show (playlist, groups, events, boards and
+  scores, settings, and the SVGs) as one `.json` file. *Snapshots* keep named copies on the
+  laser (`show/snapshots/`, which deploys never touch). *Restore* from a snapshot or a file,
+  choosing which parts come back (e.g. last year's playlist without last year's scores);
+  the current show is saved as a `before-restore-…` snapshot first, so a restore can be
+  undone. Restored files get the same checks as live edits. Without the web UI, copying
+  the Pi's `show/` folder (`scp -r pi:~/hrv-laser/show ./backup`) backs up everything too.
+
 Set `[web] password` before the event: without one, anyone on the network can drive the laser.
 
 ### API (for score feeds and scripts)
@@ -135,6 +143,8 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 | `POST /api/groups/{id}/items`, `PUT`/`DELETE /api/groups/{id}/items/{item}`, `PUT /api/groups/{id}/order` | a group's items |
 | `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` in UTC, e.g. `2026-10-17T14:00:00`) |
 | `POST /api/preview` | content → SVG of the optimized frame (`X-Refresh-Hz` header) |
+| `GET /api/backup`, `POST /api/restore` `{"bundle", "parts"}` | whole-show backup file / restore (parts: `playlist`, `events`, `boards`, `settings`) |
+| `GET`/`POST /api/snapshots`, `GET`/`DELETE /api/snapshots/{name}`, `POST /api/snapshots/{name}/restore` | snapshots on the laser |
 | `GET /ws` | binary scope points (5 bytes: x, y as i16 LE, drive u8) + JSON status; send text `dac` or `floor` to pick the view |
 
 ```

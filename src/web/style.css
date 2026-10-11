@@ -31,6 +31,10 @@ button.danger { background: #3a1212; border-color: var(--danger); color: #ffd6d6
 button.danger.on { background: var(--danger); color: #fff; }
 button.toggle.on { background: var(--warn); border-color: var(--warn); color: #1a1200; font-weight: 600; }
 button.wide { width: 100%; margin-top: 8px; }
+a.button { display: inline-flex; align-items: center; min-height: 40px; padding: 8px 12px; border-radius: 8px; text-decoration: none; border: 1px solid var(--line); color: var(--text); background: #222a27; }
+a.button.accent { background: var(--accent); border-color: var(--accent); color: #031208; font-weight: 600; }
+.snapshot { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+.snapshot b { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 button.small { min-height: 32px; padding: 4px 10px; }
 input, select, textarea { width: 100%; }
 textarea { min-height: 70px; resize: vertical; }
