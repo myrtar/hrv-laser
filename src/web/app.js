@@ -242,10 +242,13 @@ function renderList(list, items, group) {
       h('img', { src: `${path}/preview?v=${thumbVersion}`, alt: '', loading: 'lazy' }),
       h('div', { class: 'what' },
         h('b', {}, contentLabel(item.content)),
-        h('small', {}, `${KIND_NAMES[item.content.kind] || item.content.kind} · ${secs}${size}${item.enabled ? '' : ' · skipped'}`)),
+        h('small', {}, `${KIND_NAMES[item.content.kind] || item.content.kind} · ${secs}${size}${fxSummary(item.effects)}${item.enabled ? '' : ' · skipped'}`)),
       h('div', { class: 'acts' },
         group
-          ? h('button', { title: 'Show now as a take', onclick: () => takeContent(item.content) }, '▶')
+          ? h('button', {
+            title: 'Show now as a take',
+            onclick: () => takeContent(item.effects ? Object.assign({}, item.content, { effects: item.effects }) : item.content),
+          }, '▶')
           : h('button', { title: 'Play now', onclick: () => control('play', { id: item.id }) }, '▶'),
         h('button', { title: 'Move up', disabled: i === 0, onclick: () => move(-1) }, '↑'),
         h('button', { title: 'Move down', disabled: i === items.length - 1, onclick: () => move(1) }, '↓'),
@@ -460,7 +463,7 @@ const updatePreview = debounce(async () => {
   const box = $('#editor-preview');
   const hz = $('#editor-hz');
   try {
-    const res = await api('POST', `/api/preview?scale=${editorScale()}`, collectContent());
+    const res = await api('POST', `/api/preview?scale=${editorScale()}`, contentWithEffects());
     showSvg(box, await res.blob());
     const r = Number(res.headers.get('x-refresh-hz'));
     const clipped = res.headers.get('x-clipped') === 'true';
@@ -477,6 +480,41 @@ const updatePreview = debounce(async () => {
     hz.style.color = 'var(--warn)';
   }
 }, 300);
+
+/** The editor's effects, or null when none are set. */
+function collectEffects() {
+  const f = $('#editor').elements;
+  const fx = {
+    glitch: f.fx_glitch.checked, scanline: f.fx_scanline.checked, crt: f.fx_crt.checked,
+    reveal: f.fx_reveal.value, reveal_seconds: Number(f.fx_seconds.value) || 0,
+  };
+  const any = fx.glitch || fx.scanline || fx.crt || fx.reveal !== 'none';
+  return any ? fx : null;
+}
+
+function setEffects(fx) {
+  const f = $('#editor').elements;
+  fx = fx || {};
+  f.fx_glitch.checked = !!fx.glitch;
+  f.fx_scanline.checked = !!fx.scanline;
+  f.fx_crt.checked = !!fx.crt;
+  f.fx_reveal.value = fx.reveal || 'none';
+  f.fx_seconds.value = fx.reveal_seconds || 0;
+}
+
+/** Content plus effects, as the preview and take endpoints take them. */
+function contentWithEffects() {
+  const fx = collectEffects();
+  return fx ? Object.assign(collectContent(), { effects: fx }) : collectContent();
+}
+
+const FX_NAMES = { glitch: 'glitch', scanline: 'scanline', crt: 'CRT' };
+function fxSummary(fx) {
+  if (!fx) return '';
+  const on = Object.keys(FX_NAMES).filter((k) => fx[k]).map((k) => FX_NAMES[k]);
+  if (fx.reveal && fx.reveal !== 'none') on.push(fx.reveal);
+  return on.length ? ' · ' + on.join(', ') : '';
+}
 
 /** The editor's size as a factor (1 = natural size). */
 function editorScale() {
@@ -505,8 +543,10 @@ function openEditor(item, group) {
   f.kind.value = c.kind;
   f.seconds.value = item ? item.seconds : DEFAULT_SECONDS[c.kind];
   f.elements.size.value = Math.round((item && item.scale !== undefined ? item.scale : 1) * 100);
+  setEffects(item && item.effects);
   f.enabled.checked = item ? item.enabled : true;
   setKind(c.kind, c);
+  $('#fx').hidden = c.kind === 'group';
   f.hidden = false;
   $('#add-item').hidden = true;
   f.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -883,9 +923,10 @@ function wire() {
   const ed = $('#editor');
   $('#add-item').onclick = () => openEditor(null);
   $('#editor-cancel').onclick = closeEditor;
-  $('#editor-take').onclick = () => takeContent(collectContent());
+  $('#editor-take').onclick = () => takeContent(contentWithEffects());
   ed.kind.addEventListener('change', () => {
     ed.seconds.value = DEFAULT_SECONDS[ed.kind.value];
+    $('#fx').hidden = ed.kind.value === 'group';
     setKind(ed.kind.value);
   });
   ed.addEventListener('input', (e) => {
@@ -894,7 +935,9 @@ function wire() {
   });
   ed.addEventListener('submit', (e) => {
     e.preventDefault();
+    const fx = ed.kind.value === 'group' ? null : collectEffects();
     const body = { enabled: ed.enabled.checked, seconds: Number(ed.seconds.value) || 0, scale: editorScale(), content: collectContent() };
+    if (fx) body.effects = fx;
     const base = listPath(editingGroup);
     act(async () => {
       if (editing) await api('PUT', `${base}/items/${encodeURIComponent(editing.id)}`, Object.assign({ id: editing.id }, body));

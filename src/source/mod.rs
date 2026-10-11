@@ -2,11 +2,13 @@
 //! data...) into a `Drawing` on demand; it never deals with points, timing or hardware.
 
 pub mod anim;
+pub mod fx;
 mod live;
 mod svg;
 mod test_pattern;
 mod text;
 
+pub use fx::{Effects, FxSource};
 pub use live::{BoardStyle, BoardView, Countdown, Leaderboard};
 pub use svg::{SvgConfig, SvgSource};
 pub use test_pattern::TestPattern;

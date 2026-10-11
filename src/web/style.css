@@ -72,6 +72,8 @@ label.chk input { width: auto; margin: 0; }
 .rest { margin: 0; }
 .rest label + input + small { display: block; margin-bottom: 10px; }
 .slider { margin: 12px 0; }
+fieldset.fx { border: 1px solid var(--line); border-radius: 8px; margin: 4px 0 10px; padding: 8px 12px; }
+fieldset.fx legend { color: var(--muted); font-size: 13px; padding: 0 4px; }
 label.look span { display: flex; justify-content: space-between; }
 label.look b { color: var(--text); font-weight: 500; }
 label.look input[type=range] { padding: 0; border: 0; background: transparent; accent-color: var(--accent); }

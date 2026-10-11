@@ -12,7 +12,7 @@ use chrono::{Local, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::calibration::Calibration;
-use crate::source::Content;
+use crate::source::{Content, Effects};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
@@ -28,6 +28,9 @@ pub struct Item {
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub scale: f32,
     pub content: Content,
+    /// Glitch, scanline, CRT on/off, trace or beam drawing.
+    #[serde(default, skip_serializing_if = "Effects::is_none")]
+    pub effects: Effects,
 }
 
 fn yes() -> bool {
@@ -291,7 +294,7 @@ impl Show {
     fn demo() -> Self {
         let now = Utc::now().naive_utc();
         let at = |hours: i64| (now + chrono::Duration::hours(hours)).with_nanosecond_zero();
-        let item = |id: &str, seconds: f32, content: Content| Item { id: id.into(), enabled: true, seconds, scale: 1.0, content };
+        let item = |id: &str, seconds: f32, content: Content| Item { id: id.into(), enabled: true, seconds, scale: 1.0, content, effects: Effects::default() };
         let teams = |scores: [f64; 3]| -> Vec<Entry> {
             ["TEAM A", "TEAM B", "TEAM C"].iter().zip(scores).map(|(n, score)| Entry { name: (*n).into(), score }).collect()
         };
@@ -302,7 +305,11 @@ impl Show {
                 item("callsign", 6.0, Content::text("K0HRV")),
                 // One line scrolling stays ~47 Hz; as a static line it's ~29 Hz, two lines ~22 Hz.
                 item("club", 0.0, Content::marquee("HAM Radio Village")),
-                item("logo", 8.0, Content::Svg { file: "hrv-shield.svg".into() }),
+                Item {
+                    // Switches on like an old CRT, glitches now and then, switches off.
+                    effects: Effects { crt: true, glitch: true, ..Default::default() },
+                    ..item("logo", 8.0, Content::Svg { file: "hrv-shield.svg".into() })
+                },
                 item("invite", 0.0, Content::marquee("FOX HUNT AND ANTENNA BUILDING CONTEST TODAY")),
                 // One animation each time round.
                 item("animations", 0.0, Content::Group { group: "animations".into(), count: 1 }),
@@ -331,6 +338,11 @@ impl Show {
                         item("headroom", 15.0, Content::Animation { name: "headroom".into() }),
                         item("snow", 6.0, Content::Animation { name: "snow".into() }),
                         item("shield-trace", 0.0, Content::Trace { file: "hrv-shield.svg".into(), seconds: 10.0 }),
+                        Item {
+                            // Just the beam, crawling slowly round the shield.
+                            effects: Effects { reveal: crate::source::fx::Reveal::Beam, reveal_seconds: 20.0, ..Default::default() },
+                            ..item("shield-beam", 0.0, Content::Svg { file: "hrv-shield.svg".into() })
+                        },
                     ],
                 },
                 Group {
@@ -540,7 +552,8 @@ mod tests {
         let item: Item = serde_json::from_str(r#"{"id":"a","content":{"kind":"text","text":"A"}}"#).unwrap();
         assert_eq!(item.scale, 1.0);
         assert!(!serde_json::to_string(&item).unwrap().contains("scale"));
-        let small = Item { scale: 0.5, ..item };
+        let small = Item { scale: 0.5, ..item.clone() };
+        assert!(!serde_json::to_string(&item).unwrap().contains("effects"), "no effects, no clutter");
         assert!(serde_json::to_string(&small).unwrap().contains(r#""scale":0.5"#));
         // A show.json from before sizes existed loads at full size.
         let show: Show = serde_json::from_str(r#"{"settings":{"rest_percent":10}}"#).unwrap();

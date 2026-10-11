@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
 
 use crate::calibration::Distortion;
-use crate::source::Content;
+use crate::source::{Content, Effects};
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -35,6 +35,8 @@ pub enum CalOp {
 pub enum Command {
     /// Show this now, over the playlist, until released.
     Take(Content),
+    /// The same, with effects (from the web editor's "Take now").
+    TakeFx(Content, Effects),
     /// End the take; the playlist carries on.
     Release,
     Next,

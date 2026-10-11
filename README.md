@@ -43,6 +43,19 @@ cargo build --no-default-features                 # without ALSA/GPIO
   drawings) in a group so they add variety without showing as often as status info.
   Groups can't contain groups. The starter show's VARIETY group works this way.
 
+**Effects** (any playlist or group item, and takes from the editor; combine freely):
+
+| | |
+|---|---|
+| Glitch | every ~1.7 s, sometimes, one or two bands of the picture jump sideways for a moment |
+| Scanline | a blank stripe a tenth of the picture tall rolls down through it (cutting lines costs a little refresh rate) |
+| CRT on / off | comes on as a dot, a line, then the picture; at the item's end goes off the same way |
+| Draw as trace | the picture draws itself over *seconds per pass*, then holds |
+| Draw as beam | only a short streak crawls along the lines: you can follow the dot (very cheap to draw) |
+
+A take has no end, so a CRT take comes on but doesn't switch off. In show.json:
+`"effects": {"glitch": true, "crt": true, "reveal": "beam", "reveal_seconds": 20}`.
+
 Text, marquee and leaderboard items can override the `[text]` defaults in the editor:
 **letter height** (25–250 %) for text and marquees, **scroll speed** (25–400 %, shown as
 letters per second) for marquees and board tickers. Defaults: capital height 0.4 of the

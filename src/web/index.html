@@ -87,6 +87,22 @@
                 <small>of its natural size</small></label>
             </div>
             <label class="chk"><input name="enabled" type="checkbox" checked> In the cycle</label>
+            <fieldset class="fx" id="fx">
+              <legend>Effects</legend>
+              <label class="chk"><input type="checkbox" name="fx_glitch"> Glitch (bands jump sideways)</label>
+              <label class="chk"><input type="checkbox" name="fx_scanline"> Scanline (rolling blank stripe)</label>
+              <label class="chk"><input type="checkbox" name="fx_crt"> CRT on / off</label>
+              <div class="row">
+                <label>Draw as
+                  <select name="fx_reveal">
+                    <option value="none">Whole picture</option>
+                    <option value="trace">Trace (draws itself)</option>
+                    <option value="beam">Beam (a crawling dot)</option>
+                  </select></label>
+                <label>Seconds per pass <input name="fx_seconds" type="number" min="0" max="300" step="1" value="0">
+                  <small>0 = trace 8, beam 20</small></label>
+              </div>
+            </fieldset>
           </div>
           <div class="preview-box">
             <div class="preview" id="editor-preview"></div>

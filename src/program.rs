@@ -13,10 +13,10 @@ use serde::Serialize;
 use crate::calibration::Calibration;
 use crate::config::Config;
 use crate::show::{Item, ShowStore};
-use crate::source::{Content, Source};
+use crate::source::{Content, FxSource, Source};
 
 /// For items with `seconds = 0` whose content never finishes on its own.
-const DEFAULT_SECONDS: f32 = 10.0;
+pub const DEFAULT_SECONDS: f32 = 10.0;
 /// Safety cap for content that should finish (marquee, board) but takes too long.
 const MAX_AUTO_SECONDS: f32 = 180.0;
 /// After finding nothing playable, wait this long before scanning the playlist again.
@@ -77,11 +77,10 @@ impl Playing {
         if item.seconds > 0.0 {
             return secs >= item.seconds;
         }
-        match item.content {
-            Content::Marquee { .. } | Content::Leaderboard { .. } | Content::Trace { .. } => {
-                self.source.finished(t) || secs >= MAX_AUTO_SECONDS
-            }
-            _ => secs >= DEFAULT_SECONDS,
+        // Content that ends on its own (marquee pass, board visit, trace) runs until then.
+        match self.source.duration() {
+            Some(_) => self.source.finished(t) || secs >= MAX_AUTO_SECONDS,
+            None => secs >= DEFAULT_SECONDS,
         }
     }
 
@@ -251,8 +250,16 @@ impl Program {
     }
 
     pub fn take(&mut self, content: Content) -> Result<(), String> {
+        self.take_with(content, crate::source::Effects::default())
+    }
+
+    /// A take with effects. It has no end, so a CRT effect comes on but never switches off.
+    pub fn take_with(&mut self, content: Content, effects: crate::source::Effects) -> Result<(), String> {
         let label = content.label(&self.store.read());
         let mut source = content.build(&self.cfg, &self.store).map_err(|e| format!("{e:#}"))?;
+        if !effects.is_none() {
+            source = Box::new(FxSource::open_ended(source, effects));
+        }
         source.on_air();
         self.take = Some(Playing { slot: None, item: None, visit: None, label, source, started: Instant::now() });
         self.rest = None;
@@ -335,6 +342,9 @@ impl Program {
     fn start(&self, item: Item) -> anyhow::Result<Playing> {
         let label = item.content.label(&self.store.read());
         let mut source = item.content.build(&self.cfg, &self.store)?;
+        if !item.effects.is_none() {
+            source = Box::new(FxSource::new(source, item.effects.clone(), item.seconds, DEFAULT_SECONDS));
+        }
         source.on_air();
         Ok(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: Instant::now() })
     }
@@ -509,7 +519,7 @@ mod tests {
     }
 
     fn slot(id: &str, group: &str, count: usize) -> Item {
-        Item { id: id.into(), enabled: true, seconds: 0.0, scale: 1.0, content: Content::Group { group: group.into(), count } }
+        Item { id: id.into(), enabled: true, seconds: 0.0, scale: 1.0, effects: Default::default(), content: Content::Group { group: group.into(), count } }
     }
 
     /// What's on, by its text: "A", or "X · FUN" for a group member.
@@ -518,7 +528,7 @@ mod tests {
     }
 
     fn text(id: &str, seconds: f32) -> Item {
-        Item { id: id.into(), enabled: true, seconds, scale: 1.0, content: Content::text(id.to_uppercase()) }
+        Item { id: id.into(), enabled: true, seconds, scale: 1.0, effects: Default::default(), content: Content::text(id.to_uppercase()) }
     }
 
     fn on(p: &Program) -> Option<String> {
@@ -529,7 +539,7 @@ mod tests {
     fn cycles_skips_disabled_and_unplayable_and_wraps() {
         let mut off = text("b", 1.0);
         off.enabled = false;
-        let orphan = Item { id: "c".into(), enabled: true, seconds: 1.0, scale: 1.0, content: Content::Countdown { event: "gone".into(), after_text: "X".into() } };
+        let orphan = Item { id: "c".into(), enabled: true, seconds: 1.0, scale: 1.0, effects: Default::default(), content: Content::Countdown { event: "gone".into(), after_text: "X".into() } };
         let (mut p, _store, dir) = program(vec![text("a", 1.0), off, orphan, text("d", 1.0)]);
         assert!(p.update());
         assert_eq!(on(&p).as_deref(), Some("a"));

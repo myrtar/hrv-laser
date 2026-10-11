@@ -31,7 +31,7 @@ use crate::show::{
     check_score, clean_text, slug, strip_unsafe, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore, ENTRIES_MAX, ITEM_SCALE,
     NAME_MAX, TEXT_MAX, UNIT_MAX,
 };
-use crate::source::{anim, Content, SvgSource, TestPattern};
+use crate::source::{anim, Content, Effects, FxSource, SvgSource, TestPattern};
 
 #[derive(Clone)]
 pub struct App {
@@ -232,14 +232,17 @@ fn send(app: &App, cmd: Command) -> ApiResult<StatusCode> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn take(State(app): State<App>, Json(content): Json<Content>) -> ApiResult<StatusCode> {
+/// Content as JSON, optionally with `"effects": {...}`.
+async fn take(State(app): State<App>, Json(b): Json<PreviewBody>) -> ApiResult<StatusCode> {
+    let mut content = b.content;
+    clean_content(&mut content)?;
     // Build once here so a bad take is reported to the DJ, not just logged on the Pi.
     content.build(&app.cfg, &app.store)?;
-    send(&app, Command::Take(content))
+    send(&app, if b.effects.is_none() { Command::Take(content) } else { Command::TakeFx(content, b.effects) })
 }
 
-/// Previews at the size the item will be drawn: its own size × the show's.
-fn svg_response(app: &App, content: &Content, item_scale: f32) -> ApiResult<Response> {
+/// Previews at the size the item will be drawn (its own size × the show's), with its effects.
+fn svg_response(app: &App, content: &Content, item_scale: f32, effects: &Effects) -> ApiResult<Response> {
     // A group slot previews as the first thing it would play.
     let content = match content {
         Content::Group { group, .. } => {
@@ -253,6 +256,9 @@ fn svg_response(app: &App, content: &Content, item_scale: f32) -> ApiResult<Resp
     let (content, t) = content.for_preview(&app.cfg.text);
     let scale = item_scale * app.store.read().settings.scale;
     let mut src = content.build(&app.cfg, &app.store)?;
+    if !effects.is_none() {
+        src = Box::new(FxSource::open_ended(src, effects.clone()));
+    }
     let t = src.preview_time().unwrap_or(t);
     let lasts = src.duration().map_or(String::new(), |d| format!("{:.0}", d.as_secs_f32()));
     let drawing = src.drawing(t).scaled(scale);
@@ -279,8 +285,17 @@ struct PreviewQuery {
     scale: Option<f32>,
 }
 
-async fn preview_content(State(app): State<App>, Query(q): Query<PreviewQuery>, Json(content): Json<Content>) -> ApiResult<Response> {
-    svg_response(&app, &content, q.scale.unwrap_or(1.0).clamp(*ITEM_SCALE.start(), *ITEM_SCALE.end()))
+/// Content as JSON, optionally with `"effects": {...}` alongside its fields.
+#[derive(Deserialize)]
+struct PreviewBody {
+    #[serde(flatten)]
+    content: Content,
+    #[serde(default)]
+    effects: Effects,
+}
+
+async fn preview_content(State(app): State<App>, Query(q): Query<PreviewQuery>, Json(b): Json<PreviewBody>) -> ApiResult<Response> {
+    svg_response(&app, &b.content, q.scale.unwrap_or(1.0).clamp(*ITEM_SCALE.start(), *ITEM_SCALE.end()), &b.effects)
 }
 
 
@@ -292,6 +307,8 @@ struct NewItem {
     seconds: f32,
     #[serde(default = "one")]
     scale: f32,
+    #[serde(default)]
+    effects: Effects,
     content: Content,
 }
 
@@ -400,7 +417,7 @@ fn add_item(app: &App, group: Option<&str>, mut new: NewItem) -> ApiResult<Json<
         let base: String = new.content.label(show).chars().take(24).collect();
         let list = list_mut(show, group)?;
         let id = unique_id(&base, list.iter().map(|i| i.id.as_str()));
-        let item = Item { id, enabled: new.enabled, seconds: new.seconds.max(0.0), scale: item_scale(new.scale), content: new.content };
+        let item = Item { id, enabled: new.enabled, seconds: new.seconds.max(0.0), scale: item_scale(new.scale), content: new.content, effects: new.effects };
         list.push(item.clone());
         Ok(item)
     })?;
@@ -463,9 +480,9 @@ fn item_preview(app: &App, group: Option<&str>, id: &str) -> ApiResult<Response>
             None => &show.items,
             Some(g) => &show.group(g).ok_or_else(|| anyhow!("no group {g:?}"))?.items,
         };
-        list.iter().find(|i| i.id == id).map(|i| (i.content.clone(), i.scale)).ok_or_else(|| anyhow!("no item {id:?}"))?
+        list.iter().find(|i| i.id == id).map(|i| (i.content.clone(), i.scale, i.effects.clone())).ok_or_else(|| anyhow!("no item {id:?}"))?
     };
-    svg_response(app, &content.0, content.1)
+    svg_response(app, &content.0, content.1, &content.2)
 }
 
 async fn create_item(State(app): State<App>, Json(new): Json<NewItem>) -> ApiResult<Json<Item>> {
