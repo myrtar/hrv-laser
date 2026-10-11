@@ -73,6 +73,9 @@ pub enum Content {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<f32>,
+        /// Middle of the text, field units; unset = its top at the top of the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f32>,
     },
     /// `height` as for text; `speed` in field units per second, default from `[text]`.
     Marquee {
@@ -81,6 +84,8 @@ pub enum Content {
         height: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f32>,
     },
     /// Counts down to an event's start, then its end, then shows `after_text`.
     Countdown {
@@ -149,11 +154,11 @@ fn default_page_seconds() -> f32 {
 
 impl Content {
     pub fn text(text: impl Into<String>) -> Self {
-        Self::Text { text: text.into(), height: None }
+        Self::Text { text: text.into(), height: None, y: None }
     }
 
     pub fn marquee(text: impl Into<String>) -> Self {
-        Self::Marquee { text: text.into(), height: None, speed: None }
+        Self::Marquee { text: text.into(), height: None, speed: None, y: None }
     }
 
     /// A leaderboard showing `per_visit` places a visit, everything else default.
@@ -185,8 +190,8 @@ impl Content {
                 let svg = SvgSource::load(&media_or_path(store, file), &cfg.svg)?;
                 Box::new(anim::Trace::new(file.clone(), svg.into_drawing(), *seconds))
             }
-            Self::Text { text, .. } => Box::new(Text::new(text, false, &self.text_config(&cfg.text))),
-            Self::Marquee { text, .. } => Box::new(Text::new(text, true, &self.text_config(&cfg.text))),
+            Self::Text { text, y, .. } => Box::new(Text::new(text, false, &self.text_config(&cfg.text)).placed(*y)),
+            Self::Marquee { text, y, .. } => Box::new(Text::new(text, true, &self.text_config(&cfg.text)).placed(*y)),
             Self::Countdown { event, after_text } => {
                 if store.read().event(event).is_none() {
                     bail!("no event {event:?}");

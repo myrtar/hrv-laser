@@ -354,17 +354,23 @@ fn clamp_speed(s: f32) -> f32 {
     if s.is_finite() { s.clamp(0.1, 6.0) } else { 1.0 }
 }
 
+fn clamp_y(y: f32) -> f32 {
+    if y.is_finite() { y.clamp(-1.0, 1.0) } else { 0.0 }
+}
+
 /// Cleans the free text inside content before it's stored.
 fn clean_content(content: &mut Content) -> anyhow::Result<()> {
     match content {
-        Content::Text { text, height } => {
+        Content::Text { text, height, y } => {
             *text = clean_text(text, TEXT_MAX, true, "text")?;
             *height = height.map(clamp_height);
+            *y = y.map(clamp_y);
         }
-        Content::Marquee { text, height, speed } => {
+        Content::Marquee { text, height, speed, y } => {
             *text = clean_text(text, TEXT_MAX, true, "text")?;
             *height = height.map(clamp_height);
             *speed = speed.map(clamp_speed);
+            *y = y.map(clamp_y);
         }
         Content::Leaderboard { speed, .. } => *speed = speed.map(clamp_speed),
         Content::Countdown { after_text, .. } => *after_text = clean_text(after_text, NAME_MAX, false, "after-text")?,

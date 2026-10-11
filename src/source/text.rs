@@ -105,6 +105,23 @@ impl Text {
         Self { text: text.to_string(), scroll: true, cfg: cfg.clone(), strokes, width: units * scale, left, right }
     }
 
+    /// Moves the text up or down: `None` puts its top at the top of the field, `Some(y)`
+    /// puts its middle at y (kept inside the field).
+    pub fn placed(mut self, y: Option<f32>) -> Self {
+        const TOP: f32 = 0.95;
+        let mut ys = self.strokes.iter().flat_map(|s| &s.points).map(|p| p.y);
+        let Some(first) = ys.next() else { return self };
+        let (lo, hi) = ys.fold((first, first), |(lo, hi), y| (lo.min(y), hi.max(y)));
+        let dy = match y {
+            None => TOP - hi,
+            Some(c) => (c - (lo + hi) / 2.0).clamp(-TOP - lo, TOP - hi),
+        };
+        for p in self.strokes.iter_mut().flat_map(|s| &mut s.points) {
+            p.y += dy;
+        }
+        self
+    }
+
     /// Distance the text travels from first entering on the right to fully leaving on the left.
     fn pass_length(&self) -> f32 {
         self.width + (self.right - self.left)
@@ -253,6 +270,22 @@ mod tests {
         assert!(lo >= -1.0 && hi <= 1.0);
         assert!((lo + hi).abs() < 0.15, "block roughly centred vertically: {lo}..{hi}");
         assert!(three.iter().flat_map(|p| &p.points).all(|p| p.x.abs() <= cfg.window + 1e-4));
+    }
+
+    #[test]
+    fn text_sits_at_the_top_unless_placed() {
+        let cfg = TextConfig::default();
+        let top = |t: &mut Text| t.drawing(Duration::from_secs(1)).paths.iter().flat_map(|p| p.points.clone()).map(|p| p.y).fold(f32::MIN, f32::max);
+        let mid = |t: &mut Text| {
+            let ys: Vec<f32> = t.drawing(Duration::from_secs(1)).paths.iter().flat_map(|p| p.points.clone()).map(|p| p.y).collect();
+            (ys.iter().cloned().fold(f32::MIN, f32::max) + ys.iter().cloned().fold(f32::MAX, f32::min)) / 2.0
+        };
+        assert!((top(&mut Text::new("HI", false, &cfg).placed(None)) - 0.95).abs() < 1e-4);
+        assert!((top(&mut Text::new("SCROLLING", true, &cfg).placed(None)) - 0.95).abs() < 1e-4);
+        assert!(mid(&mut Text::new("HI", false, &cfg).placed(Some(-0.3))).abs() - 0.3 < 1e-3);
+        // Asked to sit lower than it fits: kept inside the field.
+        let low = Text::new("HI|THERE", false, &cfg).placed(Some(-1.0));
+        assert!(low.strokes.iter().flat_map(|s| &s.points).all(|p| p.y >= -0.95 - 1e-4));
     }
 
     #[test]

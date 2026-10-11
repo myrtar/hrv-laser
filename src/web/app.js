@@ -351,6 +351,13 @@ function lookSlider(name, label, pct, min, max, describe) {
 const pctOf = (value, base) => (value === null || value === undefined ? 100 : Math.round((value / base) * 100));
 const sizeNote = (pct) => `${pct}%${pct === 100 ? ' (default)' : ''}`;
 
+/** Vertical position: 100 = top (the default), 0 = bottom; the middle of the text, in between. */
+function placeSlider(c) {
+  const pct = c.y === null || c.y === undefined ? 100 : Math.round(((c.y + 0.9) / 1.8) * 100);
+  return lookSlider('look_y', 'Vertical position', Math.min(100, Math.max(0, pct)), 0, 100,
+    (v) => (v === 100 ? 'top (default)' : v === 50 ? 'middle' : v === 0 ? 'bottom' : `${v}% up`));
+}
+
 function heightSlider(c) {
   return lookSlider('look_height', 'Letter height', pctOf(c.height, state.text.height), 25, 250, sizeNote);
 }
@@ -368,6 +375,13 @@ function speedSlider(c, ticker) {
     (pct) => `≈ ${lettersPerSecond((base * pct) / 100, height()).toFixed(1)} letters/s${pct === 100 ? ' (default)' : ''}`);
 }
 
+/** The editor's vertical position: null = top (default), else the text's middle. */
+function placeValue() {
+  const el = $('#editor').elements.look_y;
+  if (!el || Number(el.value) === 100) return null;
+  return -0.9 + (1.8 * Number(el.value)) / 100;
+}
+
 /** The editor's slider value as an override, or null to follow the default. */
 function lookValue(name, base) {
   const el = $('#editor').elements[name];
@@ -382,10 +396,10 @@ function kindFields(kind, c) {
   switch (kind) {
     case 'text':
       return [h('label', {}, 'Text (| or a new line starts a new line)', h('textarea', { name: 'text', required: true }, c.text || '')),
-        heightSlider(c)];
+        heightSlider(c), placeSlider(c)];
     case 'marquee':
       return [h('label', {}, 'Scrolling text', h('input', { name: 'text', required: true, value: c.text || '' })),
-        heightSlider(c), speedSlider(c, false)];
+        heightSlider(c), speedSlider(c, false), placeSlider(c)];
     case 'svg':
       return state.media.length
         ? [h('label', {}, 'Drawing', h('select', { name: 'file' }, options(state.media, c.file)))]
@@ -436,11 +450,11 @@ function collectContent() {
   const kind = f.kind.value;
   const val = (n) => (f.elements[n] ? f.elements[n].value : '');
   switch (kind) {
-    case 'text': return { kind, text: val('text'), height: lookValue('look_height', state.text.height) };
+    case 'text': return { kind, text: val('text'), height: lookValue('look_height', state.text.height), y: placeValue() };
     case 'marquee':
       return {
         kind, text: val('text'),
-        height: lookValue('look_height', state.text.height), speed: lookValue('look_speed', state.text.speed),
+        height: lookValue('look_height', state.text.height), speed: lookValue('look_speed', state.text.speed), y: placeValue(),
       };
     case 'svg': return { kind, file: val('file') };
     case 'pattern': return { kind, name: val('name') };
