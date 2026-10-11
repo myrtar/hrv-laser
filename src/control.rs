@@ -83,7 +83,7 @@ impl Command {
                 "marquee" => Some(Content::marquee(rest)),
                 "trace" => Some(Content::Trace { file: rest, seconds: 8.0 }),
                 "cw" => Some(Content::Cw { text: rest, wpm: crate::source::cw::DEFAULT_WPM }),
-                "pings" => Some(Content::Pings { file: rest }),
+                "pings" => Some(Content::Pings { file: rest, booth: None }),
                 _ => None,
             };
             if let Some(c) = content {

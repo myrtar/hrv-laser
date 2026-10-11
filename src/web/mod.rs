@@ -380,6 +380,10 @@ fn clean_content(content: &mut Content) -> anyhow::Result<()> {
             *y = y.map(clamp_y);
         }
         Content::Leaderboard { speed, .. } => *speed = speed.map(clamp_speed),
+        Content::Pings { booth: Some(b), .. } => {
+            let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
+            (b.x, b.y) = (unit(b.x), unit(b.y));
+        }
         Content::Cw { text, wpm } => {
             *text = clean_text(text, TEXT_MAX, false, "text")?.to_uppercase();
             if !text.chars().any(|c| crate::source::cw::code(c).is_some()) {
@@ -405,7 +409,7 @@ fn check_content(app: &App, content: &Content, show: &Show, in_group: bool) -> a
             }
             return Ok(());
         }
-        Content::Svg { file } | Content::Trace { file, .. } | Content::Pings { file } if !app.store.media_path(file)?.exists() => {
+        Content::Svg { file } | Content::Trace { file, .. } | Content::Pings { file, .. } if !app.store.media_path(file)?.exists() => {
             bail!("no media file {file:?}; upload it first")
         }
         Content::Animation { name } => {
@@ -786,7 +790,7 @@ async fn upload_media(State(app): State<App>, mut form: Multipart) -> ApiResult<
 }
 
 async fn delete_media(State(app): State<App>, Path(name): Path<String>) -> ApiResult<StatusCode> {
-    users(&app.store.read(), |c| matches!(c, Content::Svg { file } | Content::Trace { file, .. } | Content::Pings { file } if *file == name))?;
+    users(&app.store.read(), |c| matches!(c, Content::Svg { file } | Content::Trace { file, .. } | Content::Pings { file, .. } if *file == name))?;
     std::fs::remove_file(app.store.media_path(&name)?).with_context(|| format!("no media file {name:?}"))?;
     Ok(StatusCode::NO_CONTENT)
 }

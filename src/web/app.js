@@ -126,7 +126,7 @@ function contentLabel(c) {
     case 'text': case 'marquee': return c.text.replace(/\n/g, ' | ');
     case 'svg': return c.file;
     case 'cw': return `CW ${c.wpm || 15} wpm: ${c.text}`;
-    case 'pings': return 'pings on ' + c.file;
+    case 'pings': return 'pings on ' + c.file + (c.booth ? ' + booth' : '');
     case 'trace': return 'trace ' + c.file;
     case 'animation': return 'animation ' + c.name;
     case 'pattern': return 'pattern ' + c.name;
@@ -342,9 +342,9 @@ function options(values, selected, labels) {
 const lettersPerSecond = (speed, height) => speed / (0.94 * height);
 
 /** A slider over a percentage of the configured default; `describe` says what a value means. */
-function lookSlider(name, label, pct, min, max, describe) {
+function lookSlider(name, label, pct, min, max, describe, step) {
   const out = h('b', {});
-  const input = h('input', { type: 'range', name, min, max, step: 5, value: pct });
+  const input = h('input', { type: 'range', name, min, max, step: step || 5, value: pct });
   const show = () => { out.textContent = describe(Number(input.value)); };
   input.addEventListener('input', show);
   show();
@@ -403,11 +403,20 @@ function kindFields(kind, c) {
     case 'marquee':
       return [h('label', {}, 'Scrolling text', h('input', { name: 'text', required: true, value: c.text || '' })),
         heightSlider(c), speedSlider(c, false), placeSlider(c)];
-    case 'pings':
+    case 'pings': {
+      const b = c.booth || { x: 0.5, y: 0.5, marker: 'shield' };
+      const pct = (v) => Math.round(v * 100);
       return state.media.length
         ? [h('label', {}, 'Map (a closed outline, e.g. the venue floorplan)', h('select', { name: 'file' }, options(state.media, c.file))),
-          h('small', {}, 'A ping pops up somewhere inside the outline every 1.5–2 s while the item is up.')]
+          h('small', {}, 'A ping pops up somewhere inside the outline every 1.5–2 s while the item is up.'),
+          h('fieldset', { class: 'fx' },
+            h('legend', {}, 'Contest booth'),
+            h('label', { class: 'chk' }, h('input', { type: 'checkbox', name: 'booth_on', checked: !!c.booth }), 'Mark the booth on the map'),
+            h('label', {}, 'Marker', h('select', { name: 'booth_marker' }, options(['shield', 'dot'], b.marker, ['Club shield', 'Dot']))),
+            lookSlider('booth_x', 'Across', pct(b.x), 0, 100, (v) => `${v}% from the left`, 1),
+            lookSlider('booth_y', 'Up', pct(b.y), 0, 100, (v) => `${v}% from the bottom`, 1))]
         : [h('p', { class: 'hint' }, 'No drawings yet: upload the floorplan on the Media tab.')];
+    }
     case 'cw':
       return [h('label', {}, 'Text to send', h('input', { name: 'text', required: true, value: c.text || '', placeholder: 'CQ CQ DE K0HRV' })),
         h('label', {}, 'Speed (WPM)', h('input', { name: 'wpm', type: 'number', min: 5, max: 60, step: 1, value: c.wpm || 15 }),
@@ -471,7 +480,13 @@ function collectContent() {
     case 'svg': return { kind, file: val('file') };
     case 'pattern': return { kind, name: val('name') };
     case 'cw': return { kind, text: val('text'), wpm: Number(val('wpm')) || 15 };
-    case 'pings': return { kind, file: val('file') };
+    case 'pings': {
+      const f = $('#editor').elements;
+      const booth = f.booth_on && f.booth_on.checked
+        ? { x: Number(f.booth_x.value) / 100, y: Number(f.booth_y.value) / 100, marker: f.booth_marker.value }
+        : null;
+      return booth ? { kind, file: val('file'), booth } : { kind, file: val('file') };
+    }
     case 'animation': return { kind, name: val('name') };
     case 'trace': return { kind, file: val('file'), seconds: Number(val('trace_seconds')) || 8 };
     case 'countdown': return { kind, event: val('event'), after_text: val('after_text') || 'COMPLETE' };

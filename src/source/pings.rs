@@ -6,6 +6,7 @@ use std::f32::consts::TAU;
 use std::time::Duration;
 
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 
 use super::anim::rand01;
 use super::Source;
@@ -22,8 +23,31 @@ const RING_SPEED: f32 = 0.12;
 const FLASH: f32 = 0.3;
 const MAP_SCALE: f32 = 0.85;
 
+/// What marks the contest booth on the map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Marker {
+    /// The club shield, simplest outline: flat top, straight sides, pointed bottom.
+    #[default]
+    Shield,
+    Dot,
+}
+
+/// Where the contest booth is, as fractions of the map's width (from the left) and height
+/// (from the bottom), so it stays put on the floorplan whatever size the map is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Booth {
+    pub x: f32,
+    pub y: f32,
+    #[serde(default)]
+    pub marker: Marker,
+}
+
+const SHIELD: f32 = 0.05;
+
 pub struct Pings {
     name: String,
+    booth: Option<Polyline>,
     outline: Drawing,
     /// The closed shapes pings must land inside (even-odd, so holes stay empty).
     areas: Vec<Vec<Vec2>>,
@@ -33,8 +57,8 @@ pub struct Pings {
 
 impl Pings {
     /// `outline`: the map, already fitted to the field. It's drawn at MAP_SCALE so ripples
-    /// near its edge have room to spread.
-    pub fn new(name: String, outline: Drawing) -> Result<Self> {
+    /// near its edge have room to spread. `booth`: an optional marker, steady on the map.
+    pub fn new(name: String, outline: Drawing, booth: Option<Booth>) -> Result<Self> {
         let outline = outline.scaled(MAP_SCALE);
         let areas: Vec<Vec<Vec2>> = outline.paths.iter().filter(|p| p.closed && p.points.len() > 2).map(|p| p.points.clone()).collect();
         if areas.is_empty() {
@@ -43,7 +67,11 @@ impl Pings {
         let all = areas.iter().flatten();
         let lo = all.clone().fold(Vec2::new(f32::MAX, f32::MAX), |a, p| Vec2::new(a.x.min(p.x), a.y.min(p.y)));
         let hi = all.fold(Vec2::new(f32::MIN, f32::MIN), |a, p| Vec2::new(a.x.max(p.x), a.y.max(p.y)));
-        Ok(Self { name, outline, areas, lo, hi })
+        let booth = booth.map(|b| {
+            let at = Vec2::new(lo.x + b.x.clamp(0.0, 1.0) * (hi.x - lo.x), lo.y + b.y.clamp(0.0, 1.0) * (hi.y - lo.y));
+            marker(at, b.marker)
+        });
+        Ok(Self { name, booth, outline, areas, lo, hi })
     }
 
     fn inside(&self, p: Vec2) -> bool {
@@ -87,6 +115,17 @@ impl Pings {
     }
 }
 
+/// The booth marker centred on `at`.
+fn marker(at: Vec2, kind: Marker) -> Polyline {
+    let s = SHIELD;
+    let pts = match kind {
+        // Five sides: top, two straight sides, two edges meeting at the point.
+        Marker::Shield => vec![Vec2::new(-s, s), Vec2::new(s, s), Vec2::new(s, -0.2 * s), Vec2::new(0.0, -1.2 * s), Vec2::new(-s, -0.2 * s)],
+        Marker::Dot => (0..8).map(|i| Vec2::new(0.012, 0.0).rotate(TAU * i as f32 / 8.0)).collect(),
+    };
+    Polyline::closed(pts.into_iter().map(|p| at + p).collect())
+}
+
 /// A ring, cut where it leaves the field (whole if it's all inside).
 fn ring(at: Vec2, r: f32, out: &mut Vec<Polyline>) {
     const EDGE: f32 = 0.98;
@@ -122,6 +161,7 @@ impl Source for Pings {
     fn drawing(&mut self, t: Duration) -> Drawing {
         let t = t.as_secs_f32();
         let mut paths = self.outline.paths.clone();
+        paths.extend(self.booth.clone());
         for (k, start) in Self::live(t) {
             let at = self.spot(k);
             let age = t - start;
@@ -155,7 +195,7 @@ mod tests {
 
     fn venue() -> Pings {
         let svg = SvgSource::from_data(include_bytes!("../../examples/lvcc.svg"), "lvcc.svg".into(), &SvgConfig::default()).unwrap();
-        Pings::new("lvcc.svg".into(), svg.into_drawing()).unwrap()
+        Pings::new("lvcc.svg".into(), svg.into_drawing(), None).unwrap()
     }
 
     #[test]
@@ -185,6 +225,22 @@ mod tests {
         }
         assert!(Pings::live(0.1).is_empty(), "nothing before the first");
         assert_eq!(Pings::live(0.5).len(), 1);
+    }
+
+    #[test]
+    fn booth_marker_sits_where_set_on_the_map() {
+        let svg = SvgSource::from_data(include_bytes!("../../examples/lvcc.svg"), "lvcc.svg".into(), &SvgConfig::default()).unwrap();
+        let booth = Booth { x: 0.25, y: 0.75, marker: Marker::Shield };
+        let mut p = Pings::new("lvcc.svg".into(), svg.into_drawing(), Some(booth)).unwrap();
+        let shield = p.booth.clone().unwrap();
+        assert!(shield.closed && shield.points.len() == 5, "five-sided shield");
+        let centre_x = shield.points.iter().map(|q| q.x).sum::<f32>() / 5.0;
+        let expect = Vec2::new(p.lo.x + 0.25 * (p.hi.x - p.lo.x), p.lo.y + 0.75 * (p.hi.y - p.lo.y));
+        assert!((centre_x - expect.x).abs() < 1e-4);
+        assert!(shield.points.iter().any(|q| q.y < expect.y - SHIELD), "pointed bottom below the middle");
+        for t in [0.5, 3.0, 9.0] {
+            assert!(p.drawing(Duration::from_secs_f32(t)).paths.contains(&shield), "steady at {t} s");
+        }
     }
 
     #[test]

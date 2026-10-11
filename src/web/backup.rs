@@ -138,7 +138,7 @@ fn check_bundle(app: &App, b: &mut Bundle) -> anyhow::Result<()> {
     for (item, in_group) in items {
         clean_content(&mut item.content)?;
         // Media must be in the bundle or already on the laser.
-        if let crate::source::Content::Svg { file } | crate::source::Content::Trace { file, .. } | crate::source::Content::Pings { file } = &item.content {
+        if let crate::source::Content::Svg { file } | crate::source::Content::Trace { file, .. } | crate::source::Content::Pings { file, .. } = &item.content {
             if !b.media.contains_key(file) && !app.store.media_path(file)?.exists() {
                 bail!("item {} needs {file}, which isn't in the backup", item.id);
             }

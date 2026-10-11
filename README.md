@@ -73,6 +73,10 @@ Terminal: `cw CQ CQ DE K0HRV`.
 outline every 1.5–2 s, a flash and two spreading rings, as clues to where a fox just
 transmitted. They keep coming as long as the item is up (20 s by default). The outline
 needs to be a closed shape. Terminal: `pings lvcc.svg`.
+Tick **Contest booth** in the editor to mark your booth on the map with a steady marker,
+the five-sided club shield outline or a small dot, placed with the **Across** / **Up**
+sliders (percent of the map's width from the left and height from the bottom). In the API
+it's `"booth": {"x": 0.62, "y": 0.3, "marker": "shield"}` (or `"dot"`).
 
 Content kinds: `text` (`|` or newline = new line), `marquee`, `cw`, `pings`, `countdown`, `leaderboard`,
 `svg` (from `show/media`), `trace` (draws an SVG slowly, then holds it), `animation`,

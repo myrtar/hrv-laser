@@ -119,6 +119,9 @@ pub enum Content {
     /// A map (an SVG floorplan) with pings popping up inside it every 1.5-2 s.
     Pings {
         file: String,
+        /// Where the contest booth is on the map, if marked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        booth: Option<pings::Booth>,
     },
     /// An animated scene; see `anim::NAMES`.
     Animation {
@@ -203,9 +206,9 @@ impl Content {
             Self::Svg { file } => Box::new(SvgSource::load(&media_or_path(store, file), &cfg.svg)?),
             Self::Animation { name } => anim::build(name)?,
             Self::Cw { text, wpm } => Box::new(cw::Cw::new(text, *wpm)),
-            Self::Pings { file } => {
+            Self::Pings { file, booth } => {
                 let map = SvgSource::load(&media_or_path(store, file), &cfg.svg)?;
-                Box::new(pings::Pings::new(file.clone(), map.into_drawing())?)
+                Box::new(pings::Pings::new(file.clone(), map.into_drawing(), *booth)?)
             }
             Self::Trace { file, seconds } => {
                 let svg = SvgSource::load(&media_or_path(store, file), &cfg.svg)?;
@@ -237,7 +240,7 @@ impl Content {
             Self::Svg { file } => file.clone(),
             Self::Animation { name } => format!("animation {name}"),
             Self::Cw { text, wpm } => format!("CW {wpm:.0} wpm: {text}"),
-            Self::Pings { file } => format!("pings on {file}"),
+            Self::Pings { file, booth } => format!("pings on {file}{}", if booth.is_some() { " + booth" } else { "" }),
             Self::Trace { file, .. } => format!("trace {file}"),
             Self::Text { text, .. } | Self::Marquee { text, .. } => text.replace('\n', " | "),
             Self::Countdown { event, .. } => {
