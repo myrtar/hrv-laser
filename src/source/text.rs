@@ -122,6 +122,14 @@ impl Text {
         self
     }
 
+    /// Moves the text up (+) or down by `dy`.
+    pub fn shifted(mut self, dy: f32) -> Self {
+        for p in self.strokes.iter_mut().flat_map(|s| &mut s.points) {
+            p.y += dy;
+        }
+        self
+    }
+
     /// Distance the text travels from first entering on the right to fully leaving on the left.
     fn pass_length(&self) -> f32 {
         self.width + (self.right - self.left)

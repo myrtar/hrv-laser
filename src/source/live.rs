@@ -127,8 +127,31 @@ struct Place {
     score: String,
 }
 
-/// The visit's places one at a time: the place number fixed at the left, the team name
-/// and score scrolling past beside it.
+/// Where the k-th of `slots` places sits: evenly from the top of the field (first) to the
+/// bottom (last), for text with capitals `height` tall.
+fn row_y(k: usize, slots: usize, height: f32) -> f32 {
+    let top = 0.95 - height / 2.0;
+    if slots <= 1 {
+        return top;
+    }
+    top - (2.0 * top) * k.min(slots - 1) as f32 / (slots - 1) as f32
+}
+
+/// Moves a drawing so its middle is at `y`, kept inside the field.
+fn centred_at(mut d: Drawing, y: f32) -> Drawing {
+    let mut ys = d.paths.iter().flat_map(|p| &p.points).map(|p| p.y);
+    let Some(first) = ys.next() else { return d };
+    let (lo, hi) = ys.fold((first, first), |(lo, hi), y| (lo.min(y), hi.max(y)));
+    let dy = (y - (lo + hi) / 2.0).clamp(-0.95 - lo, 0.95 - hi);
+    for p in d.paths.iter_mut().flat_map(|p| &mut p.points) {
+        p.y += dy;
+    }
+    d
+}
+
+/// The visit's places one at a time, each on its own row (first at the top, last at the
+/// bottom): the place number fixed at the left, the team name and score scrolling past
+/// beside it.
 struct Ticker {
     entries: Vec<TickerEntry>,
     /// Time for a name to fill the scrolling span (for previews).
@@ -144,30 +167,32 @@ struct TickerEntry {
 impl Ticker {
     /// Scrolls at 75 % of the normal text height: still big on the wall, a quarter
     /// quicker to get through.
-    fn new(places: &[Place], cfg: &TextConfig) -> Self {
+    fn new(places: &[Place], slots: usize, cfg: &TextConfig) -> Self {
         let tcfg = TextConfig { height: cfg.height * 0.75, speed: cfg.ticker_speed, ..cfg.clone() };
-        let k = tcfg.height / CAP_HEIGHT;
+        let scale = tcfg.height / CAP_HEIGHT;
         let font = StrokeFont::roman_simplex();
         let labels: Vec<(Vec<Polyline>, f32)> = places.iter().map(|p| font.layout(&format!("{}.", p.rank))).collect();
         // A column as wide as the widest number this visit, so "1." and "40." line up.
         let gap = tcfg.height * 0.5;
-        let column = labels.iter().map(|(_, w)| w * k).fold(0.0, f32::max) + gap;
+        let column = labels.iter().map(|(_, w)| w * scale).fold(0.0, f32::max) + gap;
         let (left, right) = (-cfg.window + column, cfg.window);
         let entries = places
             .iter()
             .zip(labels)
-            .map(|(p, (strokes, width))| {
+            .enumerate()
+            .map(|(k, (p, (strokes, width)))| {
+                let y = row_y(k, slots, tcfg.height);
                 let rank = strokes
                     .into_iter()
                     .map(|mut s| {
                         for q in &mut s.points {
                             // Right-aligned against the scrolling span.
-                            *q = Vec2::new(left - gap + (q.x - width) * k, (q.y - CAP_HEIGHT / 2.0) * k);
+                            *q = Vec2::new(left - gap + (q.x - width) * scale, (q.y - CAP_HEIGHT / 2.0) * scale + y);
                         }
                         s
                     })
                     .collect();
-                let text = Text::marquee_between(&format!("{}  {}", p.name, p.score), &tcfg, left, right);
+                let text = Text::marquee_between(&format!("{}  {}", p.name, p.score), &tcfg, left, right).shifted(y);
                 let seconds = text.pass_seconds();
                 TickerEntry { rank, text, seconds }
             })
@@ -250,7 +275,12 @@ impl Leaderboard {
     fn plan_ticker(&self) -> Option<Ticker> {
         let (_, places) = self.places();
         let (_, lines) = self.lines();
-        self.wants_ticker(&lines).then(|| Ticker::new(&places, &self.cfg))
+        self.wants_ticker(&lines).then(|| Ticker::new(&places, self.slots(places.len()), &self.cfg))
+    }
+
+    /// Rows in a visit: places per visit (a short last visit fills the top rows), or all.
+    fn slots(&self, shown: usize) -> usize {
+        if self.view.per_visit > 0 { self.view.per_visit } else { shown.max(1) }
     }
 }
 
@@ -297,12 +327,21 @@ impl Source for Leaderboard {
                 return ticker.drawing(secs - self.view.page_seconds);
             }
             let title = self.lines().0;
-            return self.cache.get(vec![title], &self.cfg);
+            return centred_at(self.cache.get(vec![title], &self.cfg), 1.0);
         }
         let mut pages = self.pages();
         let page = (secs / self.view.page_seconds) as usize % pages.len();
+        let rows = (pages.len() - 1).max(1);
         let lines = pages.swap_remove(page);
-        self.cache.get(lines, &self.cfg)
+        let d = self.cache.get(lines, &self.cfg);
+        // Title at the top; one place per page: each on its own row, top to bottom.
+        if page == 0 {
+            centred_at(d, 1.0)
+        } else if self.view.per_page == 1 {
+            centred_at(d, row_y(page - 1, self.slots(rows), self.cfg.height))
+        } else {
+            d
+        }
     }
 
     fn finished(&self, t: Duration) -> bool {
@@ -529,6 +568,41 @@ mod tests {
         // The second place's number replaces the first once its name comes in.
         let later = lb.drawing(Duration::from_secs_f32(3.0 + first + 1.0));
         assert!(second_rank.iter().all(|r| later.paths.contains(r)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A visit of five: first place on the top row, fifth on the bottom row.
+    #[test]
+    fn places_step_down_the_field_one_row_each() {
+        let teams: Vec<(String, f64)> = (1..=5).map(|i| (format!("TEAM TRASH(L)PANDA {i}"), 100.0 - i as f64)).collect();
+        let named: Vec<(&str, f64)> = teams.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+        let (store, dir) = board_store(&named);
+        let cfg = TextConfig::default();
+        let mid_y = |d: &Drawing| {
+            let ys: Vec<f32> = d.paths.iter().flat_map(|p| &p.points).map(|p| p.y).collect();
+            (ys.iter().cloned().fold(f32::MIN, f32::max) + ys.iter().cloned().fold(f32::MAX, f32::min)) / 2.0
+        };
+        for style in [BoardStyle::Ticker, BoardStyle::Pages] {
+            let mut lb = Leaderboard::new(store.clone(), "b", view(1, 5, style), &cfg);
+            lb.on_air();
+            let title = lb.drawing(Duration::from_secs(1));
+            assert!(title.paths.iter().flat_map(|p| &p.points).any(|p| p.y > 0.8), "{style:?}: title at the top");
+            let mut rows = Vec::new();
+            let mut t = 3.0;
+            while t < lb.duration().unwrap().as_secs_f32() {
+                let d = lb.drawing(Duration::from_secs_f32(t));
+                if !d.paths.is_empty() {
+                    let y = mid_y(&d);
+                    if rows.last().is_none_or(|&r: &f32| (r - y).abs() > 0.1) {
+                        rows.push(y);
+                    }
+                }
+                t += 0.5;
+            }
+            assert_eq!(rows.len(), 5, "{style:?}: five rows, got {rows:?}");
+            assert!(rows.windows(2).all(|w| w[1] < w[0]), "{style:?}: each lower than the last: {rows:?}");
+            assert!(rows[0] > 0.6 && rows[4] < -0.6, "{style:?}: top to bottom: {rows:?}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

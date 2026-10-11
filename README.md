@@ -27,8 +27,9 @@ cargo build --no-default-features                 # without ALSA/GPIO
   so with 40 teams everyone comes round every 8 visits. Style **auto** shows short names
   as pages (1 per page; 2 lines of small text flicker) and switches to a **ticker** when
   a line would be too small to read still (`[text] min_height`): the visit's places
-  scroll by one at a time, the place number fixed at the left while the team name and
-  score scroll beside it; fixed at the start of the visit so score updates can't make it
+  scroll by one at a time, each place on its own row (first at the top of the field,
+  the last of the visit at the bottom), the place number fixed at the left while the team
+  name and score scroll beside it; the title is at the top; fixed at the start of the visit so score updates can't make it
   jump. 5 long names take about a minute; the editor shows the visit's
   length; `[text] ticker_speed` speeds up board tickers without touching other marquees
   (worst case, 5 places like `40. TEAM TRASH(L)PANDA 40  9959 POINTS`: about 1:36 at the
