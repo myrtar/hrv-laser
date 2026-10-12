@@ -299,7 +299,7 @@ timing card says there's nothing to time.
    |---|---|---|
    | X | 1 (+), 14 (−) | galvo driver X+ / X− |
    | Y | 2 (+), 15 (−) | galvo driver Y+ / Y− |
-   | Red (laser drive) | 5 (+), 18 (−) | TTL module signal / signal ground |
+   | Green (laser drive) | 6 (+), 19 (−) | green TTL module signal / signal ground |
    | Ground | 25 | driver ground |
    | Interlock | 4 ↔ 17 | bridge them if anything in the chain checks the interlock |
 
@@ -308,7 +308,8 @@ timing card says there's nothing to time.
 
    Levels, from the Helios schematic (open hardware, `hardware/Kicad_PCB_helios` in its
    repo): each X/Y pin swings about ±5 V against ground, so a + / − pair is ±10 V; every
-   colour pin is 0 V off to 5 V on. All go through 150 Ω at the connector.
+   colour pin is 0 V off to 5 V on. `helios.toml` drives only green (`[helios] channels`);
+   the other colour pins stay at 0 V. All go through 150 Ω at the connector.
    - A galvo driver with a single-ended ±5 V input (one signal wire and ground, as on the
      jack) takes pins 1 and 2 against pin 25, with 14 and 15 left unconnected; full scale
      is then exactly ±5 V.
