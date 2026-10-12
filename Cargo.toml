@@ -12,6 +12,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 gpiocdev = { version = "0.8", optional = true }
+nusb = { version = "0.2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "sync"] }
@@ -22,6 +23,7 @@ usvg = { version = "0.48", default-features = false }
 debug = 1
 
 [features]
-default = ["alsa", "gpio"]
+default = ["alsa", "gpio", "helios"]
 alsa = ["dep:alsa"]
 gpio = ["dep:gpiocdev"]
+helios = ["dep:nusb"]

@@ -53,6 +53,8 @@ pub struct NowPlaying {
     pub rest_percent: f32,
     /// Laser pin timing in effect, µs; None without a laser pin.
     pub laser_shift_us: Option<i64>,
+    /// The output in use ("audio", "helios", ...): the calibration belongs to it.
+    pub output: &'static str,
 }
 
 struct Playing {

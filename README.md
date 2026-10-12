@@ -244,8 +244,12 @@ On the Pi (`cd hrv-laser`):
 ./target/release/hrv-laser --config pi.toml run pattern circle               # galvo + laser
 ```
 
-- **Start at boot**: `sudo cp scripts/hrv-laser@.service /etc/systemd/system/ && sudo systemctl enable --now hrv-laser@<user>`
-  (logs: `journalctl -u hrv-laser@<user> -f`). Then the DJ only needs the web UI.
+- **Start at boot**: `scripts/pi-helios-setup.sh user@pi-host` installs the show service
+  (and the Helios USB rule), or by hand: `sudo cp scripts/hrv-laser@.service
+  /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now
+  hrv-laser@<user>` (logs: `journalctl -u hrv-laser@<user> -f`). Then the DJ only needs
+  the web UI. It runs `pi.toml` unless `~/hrv-laser/output.env` says otherwise
+  (`scripts/pi-output.sh`, see Helios DAC).
 - Deploys never touch `show/` (playlist, scores, uploads) or configs already on the Pi.
   Each deploy stamps a build (git commit + time); the web UI header and the startup log
   show which build is running, and the UI asks you to reload a page from an older one.
@@ -270,6 +274,56 @@ On the Pi (`cd hrv-laser`):
   `pattern dots` (two circles, two jumps per frame) shows it clearly. When it's clean,
   Save calibration.
 
+## Helios DAC
+
+The `helios` backend (`helios.toml`) drives a Helios USB laser DAC: 12-bit X/Y at ILDA
+levels and the laser on its colour channels, in the same stream as the mirror positions.
+Laser timing (`shift`) and the GPIO laser pin are then unneeded; the Setup tab's laser
+timing card says there's nothing to time.
+
+**Before it arrives** (done once, safe to repeat):
+
+1. `scripts/pi-deploy.sh user@pi-host`
+2. `scripts/pi-helios-setup.sh user@pi-host` — installs the USB permission rule
+   (`scripts/99-helios.rules`: the show's user, in `plugdev`, may open it) and the show
+   service that can switch outputs. It ends by looking for a Helios; none yet is fine.
+
+**When it arrives:**
+
+1. Plug it into the Pi. On the Pi, `./target/release/hrv-laser helios` should list it with
+   its name and firmware. "No permission" means the USB rule isn't in place (step 2 above,
+   then unplug and replug).
+2. Power off the galvo and laser supplies, then **rewire to the ILDA connector** (DB-25):
+
+   | Signal | ILDA pins | To |
+   |---|---|---|
+   | X | 1 (+), 14 (−) | galvo driver X+ / X− |
+   | Y | 2 (+), 15 (−) | galvo driver Y+ / Y− |
+   | Red (laser drive) | 5 (+), 18 (−) | TTL module signal / signal ground |
+   | Ground | 25 | driver ground |
+   | Interlock | 4 ↔ 17 | bridge them if anything in the chain checks the interlock |
+
+   The sound card wiring grounds X− and Y−. **Undo that**: with the Helios, those pins are
+   driven, and grounding them shorts its outputs. If the driver only takes single-ended
+   input, use X+/Y+ against ground and leave 14 and 15 unconnected (at half the swing).
+   Check the Helios manual for its exact levels (ILDA: ±5 V a pin for X/Y; colours up to
+   5 V, enough for a TTL input).
+3. `scripts/pi-output.sh user@pi-host helios` — checks the Helios answers, then switches the
+   show service to `helios.toml` and restarts it.
+4. Setup tab: show the grid. `helios.toml` starts at 40 % scale, because the Helios swings far
+   wider than the jack did. Set scale, offset and flips (the jack's `swap_xy` is likely
+   wrong here), then keystone, then **Save calibration**. It's saved for the Helios on its
+   own: the jack's calibration stays as it was.
+
+**Fallback**: `scripts/pi-output.sh user@pi-host jack` puts the show back on the headphone
+jack and GPIO laser pin, with the jack's own calibration, if the Helios fails mid-event
+(the wiring has to go back too).
+
+If the USB cable is pulled mid-show, the show keeps running (the scope stays live) and
+reconnects within a second of it coming back. `[helios] frame_points` trades how soon
+changes reach the mirrors (500 = 25 ms frames) against USB round trips; `channels` picks
+which colours carry the laser drive (all four by default).
+
 ## Hardware: IQaudio DAC+ (PCM5122)
 
 The `audio` backend drives it over ALSA: left = X, right = Y, 16-bit, point stream
@@ -291,7 +345,7 @@ resampled from `pps` to the card rate. Things to know:
 
 ## Roadmap
 
-1. **Helios DAC backend** (USB, ILDA levels, has a blanking channel) once the galvo checks out on a sound card.
+1. **Helios DAC**: written and tested against a pretend device; needs its first run on the real one.
 2. **Calibration extras**: rotation, keystone, safety clip zone.
 3. **Show extras**: ILDA (.ild) file import (the official ILDA test frame), transitions, per-item position.
 4. **Pi extras**: RT priority / CPU isolation for the output thread.
@@ -321,8 +375,10 @@ All calibration (scale, offset, flips, keystone, pincushion, the show size and r
 between slides, and laser timing) is adjusted live. To keep it:
 
 - **Save calibration** (Setup tab, `cal save`, API `{"action": "calibration", "op": "save"}`)
-  stores it in `show/show.json`. Every start then uses it, *instead of* the config
-  file's `[calibration]`; the startup log says so.
+  stores it in `show/show.json`, for the output in use (headphone jack, Helios, ...): each
+  has its own, as levels and wiring differ. Every start with that output then uses it,
+  *instead of* the config file's `[calibration]`; the startup log says so. A calibration
+  saved before they were per output counts as the jack's.
 - **Revert** (`cal revert`) drops unsaved changes. **Use config file** (`cal forget`)
   deletes the saved copy so the config's `[calibration]` applies again.
 - The Setup tab shows **Unsaved changes** whenever the live values differ from what a

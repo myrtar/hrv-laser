@@ -1,0 +1,524 @@
+//! Helios laser DAC (USB, VID 1209 PID E500): 12-bit X/Y and 8-bit R, G, B, I on an ILDA
+//! connector, so the laser's on/off travels in the same stream as the mirror positions.
+//!
+//! The device plays whole frames: each one queued while the previous plays (it holds two),
+//! and repeated if nothing newer arrives. The output thread's steady stream is cut into
+//! short frames here, each sent once the device reports it's ready for another; that wait
+//! is what paces the output, as a sound card's full buffer does.
+//!
+//! Protocol (from the open-source Helios SDK): frames on bulk endpoint 0x02 as 7 bytes a
+//! point (X and Y packed into 3 bytes, then R, G, B, I) followed by the rate, point count
+//! and flags; two-byte commands on interrupt endpoint 0x06, replies on 0x83.
+//! Command 0x08 erases the firmware; nothing here ever sends it.
+
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Result};
+use serde::Deserialize;
+
+use super::{Dac, DacPoint, Pacer};
+
+pub const VENDOR_ID: u16 = 0x1209;
+pub const PRODUCT_ID: u16 = 0xE500;
+/// Most points the device takes in one frame.
+pub const MAX_POINTS: usize = 4096;
+pub const RATE_RANGE: std::ops::RangeInclusive<u32> = 7..=0xFFFF;
+
+const CMD_STOP: u8 = 0x01;
+const CMD_SHUTTER: u8 = 0x02;
+pub(crate) const CMD_STATUS: u8 = 0x03;
+pub(crate) const CMD_FIRMWARE: u8 = 0x04;
+pub(crate) const CMD_NAME: u8 = 0x05;
+/// The USB packet size of the frame endpoint. A transfer that's an exact multiple of it
+/// needs a zero-length packet to mark its end; frames are padded by a point to avoid that.
+const PACKET: usize = 64;
+
+/// Which colour channels carry the laser drive. A single-colour TTL module on any one of
+/// them works with the default (all four).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    Red,
+    Green,
+    Blue,
+    Intensity,
+}
+
+/// `[helios]` in the config, used when `output.backend = "helios"`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HeliosConfig {
+    /// Points per frame sent to the device. Smaller = changes reach the mirrors sooner;
+    /// larger = fewer USB round trips. 500 at 20K pps is 25 ms.
+    pub frame_points: usize,
+    pub channels: Vec<Channel>,
+    /// Which Helios, by the name it reports (`hrv-laser helios` lists them); empty = the first.
+    pub name: String,
+}
+
+impl Default for HeliosConfig {
+    fn default() -> Self {
+        Self {
+            frame_points: 500,
+            channels: vec![Channel::Red, Channel::Green, Channel::Blue, Channel::Intensity],
+            name: String::new(),
+        }
+    }
+}
+
+impl HeliosConfig {
+    pub fn validate(&self, pps: u32) -> Result<()> {
+        if !RATE_RANGE.contains(&pps) {
+            bail!("the Helios runs at {} to {} pps, not {pps}", RATE_RANGE.start(), RATE_RANGE.end());
+        }
+        if !(16..MAX_POINTS).contains(&self.frame_points) {
+            bail!("helios.frame_points must be 16 to {}", MAX_POINTS - 1);
+        }
+        if self.channels.is_empty() {
+            bail!("helios.channels is empty: the laser would never come on");
+        }
+        Ok(())
+    }
+}
+
+/// What the device itself says it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Info {
+    pub name: String,
+    pub firmware: u32,
+}
+
+/// The device as the DAC sees it, so the logic here can be tested without one.
+pub trait Link: Send {
+    /// True when it can take another frame.
+    fn ready(&mut self) -> Result<bool>;
+    fn send_frame(&mut self, frame: &[u8]) -> Result<()>;
+    fn command(&mut self, cmd: u8, value: u8) -> Result<()>;
+}
+
+/// Opens the device (again, after a disconnect).
+pub type Opener = Box<dyn FnMut() -> Result<(Box<dyn Link>, Info)> + Send>;
+
+/// One frame as the device wants it: 7 bytes a point, then rate, count and flags (0:
+/// play after the current frame, repeat until replaced).
+pub fn encode(points: &[DacPoint], pps: u32, channels: &[Channel], out: &mut Vec<u8>) {
+    out.clear();
+    let mut put = |p: &DacPoint| {
+        let (x, y) = (p.x.min(0xFFF), p.y.min(0xFFF));
+        let level = (p.i.min(0xFFF) >> 4) as u8;
+        let on = |c| if channels.contains(&c) { level } else { 0 };
+        out.extend_from_slice(&[
+            (x >> 4) as u8,
+            (((x & 0x0F) << 4) | (y >> 8)) as u8,
+            (y & 0xFF) as u8,
+            on(Channel::Red),
+            on(Channel::Green),
+            on(Channel::Blue),
+            on(Channel::Intensity),
+        ]);
+    };
+    points.iter().for_each(&mut put);
+    let mut n = points.len();
+    if (n * 7 + 5) % PACKET == 0 {
+        if let Some(last) = points.last() {
+            put(last);
+            n += 1;
+        }
+    }
+    let pps = pps.clamp(*RATE_RANGE.start(), *RATE_RANGE.end()) as u16;
+    out.extend_from_slice(&[pps as u8, (pps >> 8) as u8, n as u8, (n >> 8) as u8, 0]);
+}
+
+/// How long to wait for the device to take a frame before treating it as gone: two
+/// frames' worth of playing time, plus slack.
+fn ready_timeout(points: usize, pps: u32) -> Duration {
+    Duration::from_secs_f64(2.0 * points as f64 / pps as f64) + Duration::from_millis(200)
+}
+
+pub struct HeliosDac {
+    open: Opener,
+    link: Option<Box<dyn Link>>,
+    info: Info,
+    pps: u32,
+    frame_points: usize,
+    channels: Vec<Channel>,
+    pending: Vec<DacPoint>,
+    bytes: Vec<u8>,
+    /// Keeps time while the device is missing, so the show runs on and the scope stays live.
+    pacer: Pacer,
+    retry_at: Instant,
+    pub frames_sent: u64,
+    pub reconnects: u64,
+}
+
+impl HeliosDac {
+    /// Opens it now: a missing Helios at startup is an error (wrong config, not plugged in),
+    /// while one that drops out later is reconnected.
+    pub fn new(mut open: Opener, cfg: &HeliosConfig, pps: u32) -> Result<Self> {
+        cfg.validate(pps)?;
+        let (mut link, info) = open()?;
+        link.command(CMD_SHUTTER, 1)?;
+        Ok(Self {
+            open,
+            link: Some(link),
+            info,
+            pps,
+            frame_points: cfg.frame_points,
+            channels: cfg.channels.clone(),
+            pending: Vec::with_capacity(cfg.frame_points * 2),
+            bytes: Vec::with_capacity(cfg.frame_points * 7 + 16),
+            pacer: Pacer::new(pps),
+            retry_at: Instant::now(),
+            frames_sent: 0,
+            reconnects: 0,
+        })
+    }
+
+    pub fn info(&self) -> &Info {
+        &self.info
+    }
+
+    /// Sends `points` as one frame once the device has room; drops them (in real time) if
+    /// it's unplugged, trying to reconnect every second.
+    fn send(&mut self, points: &[DacPoint]) {
+        if self.link.is_none() && Instant::now() >= self.retry_at {
+            self.retry_at = Instant::now() + Duration::from_secs(1);
+            match (self.open)() {
+                Ok((mut link, info)) => {
+                    if link.command(CMD_SHUTTER, 1).is_ok() {
+                        eprintln!("helios: reconnected ({})", info.name);
+                        self.info = info;
+                        self.link = Some(link);
+                        self.reconnects += 1;
+                    }
+                }
+                Err(e) => eprintln!("helios: still missing: {e:#}"),
+            }
+        }
+        let Some(link) = self.link.as_mut() else {
+            self.pacer.wait_points(points.len());
+            return;
+        };
+        encode(points, self.pps, &self.channels, &mut self.bytes);
+        let deadline = Instant::now() + ready_timeout(points.len(), self.pps);
+        let sent = (|| {
+            while !link.ready()? {
+                if Instant::now() > deadline {
+                    bail!("not ready for a new frame in time");
+                }
+                std::thread::sleep(Duration::from_micros(250));
+            }
+            link.send_frame(&self.bytes)
+        })();
+        match sent {
+            Ok(()) => {
+                self.frames_sent += 1;
+                // Stay in step with the device's clock, so a reconnect doesn't burst.
+                self.pacer = Pacer::new(self.pps);
+            }
+            Err(e) => {
+                eprintln!("helios: {e:#}; reconnecting");
+                self.link = None;
+                self.retry_at = Instant::now() + Duration::from_millis(250);
+                self.pacer = Pacer::new(self.pps);
+                self.pacer.wait_points(points.len());
+            }
+        }
+    }
+}
+
+impl Dac for HeliosDac {
+    fn name(&self) -> &str {
+        "helios"
+    }
+
+    fn bits(&self) -> u8 {
+        12
+    }
+
+    fn write(&mut self, points: &[DacPoint]) -> Result<()> {
+        self.pending.extend_from_slice(points);
+        while self.pending.len() >= self.frame_points {
+            let frame: Vec<DacPoint> = self.pending.drain(..self.frame_points).collect();
+            self.send(&frame);
+        }
+        Ok(())
+    }
+
+    /// About one frame playing and one queued behind it.
+    fn latency(&self) -> Duration {
+        Duration::from_secs_f64(2.0 * self.frame_points as f64 / self.pps as f64)
+    }
+
+    /// Plays what's left (the output thread's last points park the beam blanked at
+    /// centre), then stops the device and closes its shutter.
+    fn shutdown(&mut self) -> Result<()> {
+        let rest = std::mem::take(&mut self.pending);
+        if !rest.is_empty() {
+            self.send(&rest);
+        }
+        let playing = self.latency();
+        if let Some(link) = self.link.as_mut() {
+            // Let the parked frame start before stopping, so the mirrors end at centre.
+            std::thread::sleep(playing);
+            link.command(CMD_STOP, 0)?;
+            link.command(CMD_SHUTTER, 0)?;
+        }
+        eprintln!("helios: {} frames sent, {} reconnects", self.frames_sent, self.reconnects);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "helios")]
+pub use usb::{list, opener};
+
+#[cfg(feature = "helios")]
+mod usb {
+    use std::time::Duration;
+
+    use anyhow::{anyhow, bail, Context, Result};
+    use nusb::transfer::{Buffer, Bulk, In, Interrupt, Out};
+    use nusb::{Endpoint, MaybeFuture};
+
+    use super::{Info, Link, Opener, CMD_FIRMWARE, CMD_NAME, CMD_STATUS, PRODUCT_ID, VENDOR_ID};
+
+    const EP_FRAME: u8 = 0x02;
+    const EP_CMD: u8 = 0x06;
+    const EP_REPLY: u8 = 0x83;
+    const CMD_TIMEOUT: Duration = Duration::from_millis(32);
+
+    struct Usb {
+        frame: Endpoint<Bulk, Out>,
+        cmd: Endpoint<Interrupt, Out>,
+        reply: Endpoint<Interrupt, In>,
+        // Holds the claim on the interface (and the device) while the endpoints are in use.
+        _interface: nusb::Interface,
+    }
+
+    impl Usb {
+        fn open(info: &nusb::DeviceInfo) -> Result<(Self, Info)> {
+            let device = info.open().wait().map_err(|e| {
+                if e.kind() == nusb::ErrorKind::PermissionDenied {
+                    anyhow!("no permission to open it: install the udev rule (scripts/99-helios.rules, see README)")
+                } else {
+                    anyhow!(e)
+                }
+            })?;
+            let interface = device.claim_interface(0).wait().context("claiming its USB interface (another program using it?)")?;
+            // The SDK selects alternate setting 1, where the endpoints live.
+            interface.set_alt_setting(1).wait().context("selecting its USB alternate setting")?;
+            let mut usb = Self {
+                frame: interface.endpoint::<Bulk, Out>(EP_FRAME)?,
+                cmd: interface.endpoint::<Interrupt, Out>(EP_CMD)?,
+                reply: interface.endpoint::<Interrupt, In>(EP_REPLY)?,
+                _interface: interface,
+            };
+            // Drop any stale reply left from an earlier session.
+            while usb.read(Duration::from_millis(5)).is_ok() {}
+            let firmware = usb.ask(CMD_FIRMWARE).map(|r| u32::from_le_bytes([r[1], r[2], r[3], r[4]])).unwrap_or(0);
+            let name = usb
+                .ask(CMD_NAME)
+                .map(|r| String::from_utf8_lossy(&r[1..r.iter().skip(1).position(|&b| b == 0).map_or(r.len(), |n| n + 1)]).trim().to_string())
+                .unwrap_or_default();
+            Ok((usb, Info { name, firmware }))
+        }
+
+        fn read(&mut self, timeout: Duration) -> Result<Vec<u8>> {
+            let len = self.reply.max_packet_size();
+            let c = self.reply.transfer_blocking(Buffer::new(len), timeout);
+            let n = c.actual_len;
+            Ok(c.into_result().map_err(|e| anyhow!("reading a reply: {e}"))?[..n].to_vec())
+        }
+
+        fn ask(&mut self, cmd: u8) -> Result<Vec<u8>> {
+            self.command(cmd, 0)?;
+            let r = self.read(CMD_TIMEOUT)?;
+            if r.len() < 5 || r[0] != cmd | 0x80 {
+                bail!("unexpected reply {:02x?} to command {cmd:#04x}", &r[..r.len().min(8)]);
+            }
+            Ok(r)
+        }
+    }
+
+    impl Link for Usb {
+        fn ready(&mut self) -> Result<bool> {
+            self.command(CMD_STATUS, 0)?;
+            let r = self.read(CMD_TIMEOUT)?;
+            Ok(r.len() >= 2 && r[0] == 0x83 && r[1] == 1)
+        }
+
+        fn send_frame(&mut self, frame: &[u8]) -> Result<()> {
+            let timeout = Duration::from_millis(8 + (frame.len() >> 5) as u64);
+            self.frame.transfer_blocking(Buffer::from(frame), timeout).into_result().map_err(|e| anyhow!("sending a frame: {e}"))?;
+            Ok(())
+        }
+
+        fn command(&mut self, cmd: u8, value: u8) -> Result<()> {
+            self.cmd.transfer_blocking(Buffer::from([cmd, value]), CMD_TIMEOUT).into_result().map_err(|e| anyhow!("command {cmd:#04x}: {e}"))?;
+            Ok(())
+        }
+    }
+
+    fn helioses() -> Result<Vec<nusb::DeviceInfo>> {
+        Ok(nusb::list_devices().wait()?.filter(|d| d.vendor_id() == VENDOR_ID && d.product_id() == PRODUCT_ID).collect())
+    }
+
+    /// Every Helios plugged in, with what it reports (or why it couldn't be opened).
+    pub fn list() -> Result<Vec<(String, Result<Info>)>> {
+        Ok(helioses()?
+            .iter()
+            .map(|d| (format!("bus {} address {}", d.bus_id(), d.device_address()), Usb::open(d).map(|(_, info)| info)))
+            .collect())
+    }
+
+    /// Opens the Helios with this name (empty = the first that opens).
+    pub fn opener(name: String) -> Opener {
+        Box::new(move || {
+            let found = helioses()?;
+            if found.is_empty() {
+                bail!("no Helios DAC on USB (is it plugged in? `lsusb` shows it as 1209:e500)");
+            }
+            let mut last = None;
+            for d in &found {
+                match Usb::open(d) {
+                    Ok((usb, info)) if name.is_empty() || info.name == name => return Ok((Box::new(usb) as Box<dyn Link>, info)),
+                    Ok((_, info)) => last = Some(anyhow!("found {:?}, not {name:?}", info.name)),
+                    Err(e) => last = Some(e),
+                }
+            }
+            Err(last.unwrap())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    #[test]
+    fn points_pack_into_seven_bytes_and_the_frame_ends_with_rate_count_flags() {
+        let p = DacPoint { x: 0xABC, y: 0x123, i: 0xFFF };
+        let blank = DacPoint { x: 0, y: 0xFFF, i: 0 };
+        let mut out = Vec::new();
+        encode(&[p, blank], 20_000, &[Channel::Red, Channel::Intensity], &mut out);
+        assert_eq!(&out[..7], &[0xAB, 0xC1, 0x23, 0xFF, 0, 0, 0xFF], "x high, x low|y high, y low, r g b i");
+        assert_eq!(&out[7..14], &[0x00, 0x0F, 0xFF, 0, 0, 0, 0]);
+        assert_eq!(&out[14..], &[0x20, 0x4E, 2, 0, 0], "20000 pps, 2 points, default flags");
+        // 12-bit intensity becomes 8-bit colour.
+        encode(&[DacPoint { x: 0, y: 0, i: 0x800 }], 20_000, &[Channel::Green], &mut out);
+        assert_eq!(&out[3..7], &[0, 0x80, 0, 0]);
+    }
+
+    #[test]
+    fn no_frame_is_an_exact_multiple_of_the_usb_packet() {
+        let mut out = Vec::new();
+        for n in 1..MAX_POINTS {
+            encode(&vec![DacPoint { x: 1, y: 2, i: 3 }; n], 20_000, &[Channel::Red], &mut out);
+            assert_ne!(out.len() % PACKET, 0, "{n} points");
+            let count = u16::from_le_bytes([out[out.len() - 3], out[out.len() - 2]]) as usize;
+            assert_eq!(count * 7 + 5, out.len(), "the count matches what's sent");
+        }
+    }
+
+    /// A pretend Helios: ready every other poll, records frames and commands, can be unplugged.
+    #[derive(Default)]
+    struct Fake {
+        polls: u32,
+        frames: Vec<Vec<u8>>,
+        commands: Vec<(u8, u8)>,
+        unplugged: bool,
+        opens: u32,
+    }
+
+    struct FakeLink(Arc<Mutex<Fake>>);
+
+    impl Link for FakeLink {
+        fn ready(&mut self) -> Result<bool> {
+            let mut f = self.0.lock().unwrap();
+            if f.unplugged {
+                bail!("disconnected");
+            }
+            f.polls += 1;
+            Ok(f.polls % 2 == 0)
+        }
+        fn send_frame(&mut self, frame: &[u8]) -> Result<()> {
+            self.0.lock().unwrap().frames.push(frame.to_vec());
+            Ok(())
+        }
+        fn command(&mut self, cmd: u8, value: u8) -> Result<()> {
+            self.0.lock().unwrap().commands.push((cmd, value));
+            Ok(())
+        }
+    }
+
+    fn fake() -> (Arc<Mutex<Fake>>, Opener) {
+        let state = Arc::new(Mutex::new(Fake::default()));
+        let s = state.clone();
+        let open: Opener = Box::new(move || {
+            let mut f = s.lock().unwrap();
+            if f.unplugged {
+                bail!("no Helios DAC on USB");
+            }
+            f.opens += 1;
+            Ok((Box::new(FakeLink(s.clone())) as Box<dyn Link>, Info { name: "Test".into(), firmware: 6 }))
+        });
+        (state, open)
+    }
+
+    #[test]
+    fn the_stream_goes_out_in_whole_frames_once_ready_and_shutdown_stops_it() {
+        let (state, open) = fake();
+        let cfg = HeliosConfig { frame_points: 100, ..Default::default() };
+        let mut dac = HeliosDac::new(open, &cfg, 20_000).unwrap();
+        assert_eq!(dac.info().firmware, 6);
+        for _ in 0..10 {
+            dac.write(&[DacPoint { x: 0x800, y: 0x800, i: 0xFFF }; 64]).unwrap();
+        }
+        {
+            let f = state.lock().unwrap();
+            assert_eq!(f.frames.len(), 6, "640 points: six frames of 100, 40 waiting");
+            assert!(f.frames.iter().all(|fr| fr.len() == 100 * 7 + 5));
+            assert_eq!(f.commands, [(CMD_SHUTTER, 1)], "shutter opened on start");
+            assert!(f.polls >= 12, "waited for ready before each frame");
+        }
+        dac.shutdown().unwrap();
+        let f = state.lock().unwrap();
+        assert_eq!(f.frames.len(), 7, "the rest went out");
+        assert_eq!(f.frames[6].len(), 40 * 7 + 5);
+        assert_eq!(f.commands[1..], [(CMD_STOP, 0), (CMD_SHUTTER, 0)]);
+    }
+
+    #[test]
+    fn unplugged_mid_show_it_keeps_time_and_reconnects() {
+        let (state, open) = fake();
+        let cfg = HeliosConfig { frame_points: 100, ..Default::default() };
+        let mut dac = HeliosDac::new(open, &cfg, 20_000).unwrap();
+        dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
+        state.lock().unwrap().unplugged = true;
+        let t = Instant::now();
+        dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 400]).unwrap();
+        // 4 frames of 5 ms dropped in real time (reconnecting waits 250 ms, so none of them try).
+        assert!(t.elapsed() >= Duration::from_millis(15), "kept real time while missing: {:?}", t.elapsed());
+        assert_eq!(state.lock().unwrap().frames.len(), 1);
+        state.lock().unwrap().unplugged = false;
+        std::thread::sleep(Duration::from_millis(300));
+        dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
+        let f = state.lock().unwrap();
+        assert_eq!(f.opens, 2, "opened again");
+        assert_eq!(f.frames.len(), 2, "and sending again");
+        assert_eq!(dac.reconnects, 1);
+    }
+
+    #[test]
+    fn config_checks() {
+        let ok = HeliosConfig::default();
+        assert!(ok.validate(20_000).is_ok());
+        assert!(ok.validate(70_000).is_err(), "over the device's rate");
+        assert!(HeliosConfig { frame_points: 5000, ..Default::default() }.validate(20_000).is_err());
+        assert!(HeliosConfig { channels: vec![], ..Default::default() }.validate(20_000).is_err());
+        let toml: HeliosConfig = toml::from_str("frame_points = 300\nchannels = [\"red\"]").unwrap();
+        assert_eq!((toml.frame_points, toml.channels), (300, vec![Channel::Red]));
+    }
+}

@@ -1,7 +1,9 @@
 # Starts the show at boot on the Pi and restarts it if it stops.
 # Install (replace pi with the Pi user that owns ~/hrv-laser):
 #   sudo cp scripts/hrv-laser@.service /etc/systemd/system/
-#   sudo systemctl enable --now hrv-laser@pi
+#   sudo systemctl daemon-reload && sudo systemctl enable --now hrv-laser@pi
+# (scripts/pi-helios-setup.sh does this.) Which config it runs: HRV_CONFIG in
+# ~/hrv-laser/output.env (scripts/pi-output.sh writes it); pi.toml without one.
 # Logs: journalctl -u hrv-laser@pi -f       Stop: sudo systemctl stop hrv-laser@pi
 [Unit]
 Description=HRV Laser show
@@ -10,10 +12,12 @@ Wants=network-online.target
 
 [Service]
 User=%i
-SupplementaryGroups=gpio audio
+SupplementaryGroups=gpio audio plugdev
 WorkingDirectory=/home/%i/hrv-laser
-ExecStart=/home/%i/hrv-laser/target/release/hrv-laser --config pi.toml run
-# SIGTERM shuts down cleanly (laser pin low); allow time for that before SIGKILL.
+Environment=HRV_CONFIG=pi.toml
+EnvironmentFile=-/home/%i/hrv-laser/output.env
+ExecStart=/home/%i/hrv-laser/target/release/hrv-laser --config ${HRV_CONFIG} run
+# SIGTERM shuts down cleanly (laser off, mirrors parked); allow time for that before SIGKILL.
 KillSignal=SIGTERM
 TimeoutStopSec=5
 Restart=on-failure

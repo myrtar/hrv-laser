@@ -976,9 +976,10 @@ function renderCal(cal) {
   const st = $('#cal-state');
   st.textContent = np.calibration_saved ? 'Calibration saved' : '● Unsaved changes';
   st.className = np.calibration_saved ? 'clean' : 'dirty';
-  $('#cal-source').textContent = np.calibration_source === 'show'
-    ? 'A restart loads the calibration saved with the show.'
-    : 'A restart loads [calibration] from the config file.';
+  const output = np.output === 'audio' ? 'headphone jack' : np.output === 'helios' ? 'Helios DAC' : np.output;
+  $('#cal-source').textContent = (np.calibration_source === 'show'
+    ? 'A restart loads the calibration saved with the show'
+    : 'A restart loads [calibration] from the config file') + ` for the ${output} output.`;
   $('#cal-revert').disabled = np.calibration_saved;
   $('#cal-forget').hidden = np.calibration_source !== 'show';
 }

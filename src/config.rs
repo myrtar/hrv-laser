@@ -19,6 +19,7 @@ pub struct Config {
     pub calibration: Calibration,
     pub optimizer: OptimizerConfig,
     pub audio: AudioConfig,
+    pub helios: crate::dac::helios::HeliosConfig,
     pub svg: SvgConfig,
     pub text: TextConfig,
     pub web: WebConfig,
@@ -48,6 +49,19 @@ impl Default for WebConfig {
 pub enum Backend {
     Sim,
     Audio,
+    /// Helios USB laser DAC (`[helios]`).
+    Helios,
+}
+
+impl Backend {
+    /// As written in the config; also the key a calibration is saved under.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sim => "sim",
+            Self::Audio => "audio",
+            Self::Helios => "helios",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -106,6 +120,9 @@ impl Config {
         }
         if o.pps == 0 || o.fps <= 0.0 {
             bail!("output.pps and output.fps must be positive");
+        }
+        if o.backend == Backend::Helios {
+            self.helios.validate(o.pps)?;
         }
         if self.audio.channels < 2 {
             bail!("audio.channels must be at least 2 (X, Y)");

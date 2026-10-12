@@ -3,6 +3,7 @@
 
 #[cfg(feature = "alsa")]
 mod audio;
+pub mod helios;
 mod pacer;
 mod sim;
 

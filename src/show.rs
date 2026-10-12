@@ -192,6 +192,30 @@ pub const MAX_REST_PERCENT: f32 = 90.0;
 /// Longest single rest, however long the item before it ran.
 const MAX_REST: Duration = Duration::from_secs(60);
 
+impl Settings {
+    /// The calibration saved for `backend`, if any.
+    pub fn saved_calibration(&self, backend: crate::config::Backend) -> Option<&Calibration> {
+        let legacy = (backend != crate::config::Backend::Helios).then_some(self.calibration.as_ref()).flatten();
+        self.calibrations.get(backend.name()).or(legacy)
+    }
+
+    /// Saves `cal` for `backend`. Size and rest saved the old way are folded in by now.
+    pub fn save_calibration(&mut self, backend: crate::config::Backend, cal: Calibration) {
+        self.forget_calibration(backend);
+        self.calibrations.insert(backend.name().into(), cal);
+    }
+
+    /// Drops what's saved for `backend`, so the config file's applies again.
+    pub fn forget_calibration(&mut self, backend: crate::config::Backend) {
+        self.calibrations.remove(backend.name());
+        if backend != crate::config::Backend::Helios {
+            self.calibration = None;
+        }
+        self.scale = None;
+        self.rest_percent = None;
+    }
+}
+
 /// Rest owed after something was on for `on`, so that rest / (on + rest) = `percent`.
 pub fn rest_after(percent: f32, on: Duration) -> Duration {
     let p = f64::from(percent.clamp(0.0, MAX_REST_PERCENT)) / 100.0;
@@ -202,9 +226,15 @@ pub fn rest_after(percent: f32, on: Duration) -> Duration {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Calibration saved from the live controls (show size and rest included). When
-    /// present it replaces the config file's `[calibration]`, so venue tuning survives a
-    /// restart.
+    /// Calibration saved from the live controls (show size and rest included), one per
+    /// output backend ("audio", "helios", ...), since levels and wiring differ between them.
+    /// The backend's entry replaces the config file's `[calibration]`, so venue tuning
+    /// survives a restart.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub calibrations: std::collections::BTreeMap<String, Calibration>,
+    /// The one calibration saved before they were kept per backend. It was tuned on the
+    /// sound card, so it stands in for the sound card's (and the simulator's) until that
+    /// saves its own; never for the Helios.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calibration: Option<Calibration>,
     /// Show size and rest as older versions saved them, on their own as soon as they

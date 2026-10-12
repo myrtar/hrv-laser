@@ -72,6 +72,9 @@ enum Cmd {
         #[arg(required = true, trailing_var_arg = true)]
         content: Vec<String>,
     },
+    /// List Helios DACs on USB with their names and firmware: checks it's plugged in and
+    /// this user may open it, without starting the show.
+    Helios,
 }
 
 /// Which build this is: set by `scripts/pi-deploy.sh` (git commit and time), else the
@@ -101,6 +104,7 @@ fn main() -> Result<()> {
             run(cfg, initial, no_web)
         }
         Cmd::Preview { content, out, t } => preview(cfg, &content_spec(&content)?, &out, t),
+        Cmd::Helios => helios_list(),
     }
 }
 
@@ -112,6 +116,26 @@ fn content_spec(words: &[String]) -> Result<Content> {
     }
 }
 
+#[cfg(feature = "helios")]
+fn helios_list() -> Result<()> {
+    let found = dac::helios::list()?;
+    if found.is_empty() {
+        anyhow::bail!("no Helios DAC on USB (`lsusb` should show 1209:e500 when it's plugged in)");
+    }
+    for (place, info) in found {
+        match info {
+            Ok(i) => println!("{place}: {:?}, firmware {}", i.name, i.firmware),
+            Err(e) => println!("{place}: can't open it: {e:#}"),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "helios"))]
+fn helios_list() -> Result<()> {
+    anyhow::bail!("built without Helios support (enable the `helios` feature)")
+}
+
 fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
     let store = ShowStore::open(&cfg.web.data_dir)?;
     let o = &cfg.output;
@@ -121,6 +145,15 @@ fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
         Backend::Audio => Box::new(dac::AudioDac::open(&cfg.audio, o.pps)?),
         #[cfg(not(feature = "alsa"))]
         Backend::Audio => anyhow::bail!("built without audio support (enable the `alsa` feature)"),
+        #[cfg(feature = "helios")]
+        Backend::Helios => {
+            let dac = dac::helios::HeliosDac::new(dac::helios::opener(cfg.helios.name.clone()), &cfg.helios, o.pps)?;
+            let info = dac.info();
+            eprintln!("helios: {:?}, firmware {}, {} points a frame", info.name, info.firmware, cfg.helios.frame_points);
+            Box::new(dac)
+        }
+        #[cfg(not(feature = "helios"))]
+        Backend::Helios => anyhow::bail!("built without Helios support (enable the `helios` feature)"),
     };
     let gate = match &cfg.laser_pin {
         None => None,

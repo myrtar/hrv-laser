@@ -37,7 +37,7 @@ pub struct Engine {
 /// one, otherwise the config file's.
 pub fn stored_calibration(cfg: &Config, store: &ShowStore) -> (Calibration, &'static str) {
     let show = store.read();
-    let (mut cal, source) = match show.settings.calibration.clone() {
+    let (mut cal, source) = match show.settings.saved_calibration(cfg.output.backend).cloned() {
         Some(c) => (c, "show"),
         None => (cfg.calibration.clone(), "config"),
     };
@@ -206,21 +206,17 @@ impl Engine {
         match op {
             CalOp::Print => eprintln!("{}", self.cal),
             CalOp::Save => {
-                let cal = self.cal.clone();
-                self.store
-                    .update(|s| {
-                        s.settings = crate::show::Settings { calibration: Some(cal), ..Default::default() };
-                        Ok(())
-                    })
-                    .map_err(err)?;
-                eprintln!("calibration saved with the show");
+                let (cal, backend) = (self.cal.clone(), self.cfg.output.backend);
+                self.store.update(|s| { s.settings.save_calibration(backend, cal); Ok(()) }).map_err(err)?;
+                eprintln!("calibration saved with the show (for the {} output)", backend.name());
             }
             CalOp::Revert => {
                 self.cal = stored_calibration(&self.cfg, &self.store).0;
                 eprintln!("calibration reverted");
             }
             CalOp::Forget => {
-                self.store.update(|s| { s.settings = Default::default(); Ok(()) }).map_err(err)?;
+                let backend = self.cfg.output.backend;
+                self.store.update(|s| { s.settings.forget_calibration(backend); Ok(()) }).map_err(err)?;
                 self.cal = self.cfg.calibration.clone().sanitized();
                 eprintln!("saved calibration removed; using the config file's");
             }
@@ -237,6 +233,7 @@ impl Engine {
         np.calibration_saved = stored == self.cal;
         np.calibration = self.cal.clone();
         np.laser_shift_us = self.streamer.laser_shift();
+        np.output = self.cfg.output.backend.name();
         *self.now_playing.lock().unwrap_or_else(|e| e.into_inner()) = np;
     }
 
@@ -308,6 +305,31 @@ mod tests {
     }
 
     #[test]
+    fn each_output_keeps_its_own_calibration_and_the_old_one_stays_with_the_sound_card() {
+        use crate::config::Backend;
+        let dir = std::env::temp_dir().join(format!("hrv-engine-backends-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A show saved before calibrations were per output: tuned on the headphone jack.
+        std::fs::write(dir.join("show.json"), r#"{"settings":{"calibration":{"swap_xy":true,"scale_x":0.5}}}"#).unwrap();
+        let store = ShowStore::open(&dir).unwrap();
+        let cfg = |backend| Config { output: crate::config::OutputConfig { backend, ..Default::default() }, ..Default::default() };
+        let (jack, helios) = (cfg(Backend::Audio), cfg(Backend::Helios));
+        assert_eq!(stored_calibration(&jack, &store).0.scale_x, 0.5);
+        assert_eq!(stored_calibration(&helios, &store), (Calibration::default(), "config"), "the jack's levels never reach the Helios");
+
+        let tuned = Calibration { keystone_v: 0.1, ..Default::default() };
+        store.update(|s| { s.settings.save_calibration(Backend::Helios, tuned.clone()); Ok(()) }).unwrap();
+        assert_eq!(stored_calibration(&helios, &store), (tuned.clone(), "show"));
+        assert_eq!(stored_calibration(&jack, &store).0.scale_x, 0.5, "falling back to the jack keeps its tuning");
+
+        store.update(|s| { s.settings.forget_calibration(Backend::Audio); Ok(()) }).unwrap();
+        assert_eq!(stored_calibration(&jack, &store).1, "config");
+        assert_eq!(stored_calibration(&helios, &store), (tuned, "show"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn size_and_rest_saved_the_old_way_apply_until_the_calibration_is_saved() {
         let dir = std::env::temp_dir().join(format!("hrv-engine-legacy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -320,7 +342,7 @@ mod tests {
         assert_eq!((cal.size, cal.rest_percent, source), (0.6, 20.0, "config"), "old values win over the config's");
 
         // Saving folds them into the calibration and drops the old copies.
-        store.update(|s| { s.settings = crate::show::Settings { calibration: Some(cal.clone()), ..Default::default() }; Ok(()) }).unwrap();
+        store.update(|s| { s.settings.save_calibration(cfg.output.backend, cal.clone()); Ok(()) }).unwrap();
         let json = std::fs::read_to_string(dir.join("show.json")).unwrap();
         assert!(json.contains(r#""size": 0.6"#) || json.contains(r#""size":0.6"#), "{json}");
         assert!(!json.contains(r#""scale""#), "{json}");

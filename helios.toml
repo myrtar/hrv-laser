@@ -1,0 +1,32 @@
+# Raspberry Pi 4 with the Helios USB laser DAC: galvos and laser both on its ILDA connector.
+#   ./target/release/hrv-laser helios                       # is it there? name, firmware
+#   ./target/release/hrv-laser --config helios.toml run pattern grid
+# Switch the show service between this and pi.toml (headphone jack): scripts/pi-output.sh
+# Wiring (ILDA DB-25): see "Helios DAC" in README.md. X− and Y− must NOT stay grounded.
+
+[output]
+backend = "helios"
+pps = 20000
+
+[helios]
+frame_points = 500                    # 25 ms frames at 20K pps
+channels = ["red", "green", "blue", "intensity"]   # laser drive on all; a TTL module on red works
+name = ""                             # a particular Helios by name; empty = the first found
+
+[laser]
+modulation = "ttl"
+
+# No [laser_pin]: the laser's on/off comes from the Helios, in step with the mirrors.
+
+[calibration]
+# A first guess for the Helios's full ILDA level (the jack only reached about a third of
+# it). Start small, show the grid, then dial in and Save calibration on the Setup tab; it's
+# kept for the Helios separately from the jack's.
+scale_x = 0.4
+scale_y = 0.4
+
+[web]
+enabled = true
+bind = "0.0.0.0:8080"
+password = ""           # set one before the event
+data_dir = "show"       # the same show as pi.toml
