@@ -320,7 +320,12 @@ jack and GPIO laser pin, with the jack's own calibration, if the Helios fails mi
 (the wiring has to go back too).
 
 If the USB cable is pulled mid-show, the show keeps running (the scope stays live) and
-reconnects within a second of it coming back. `[helios] frame_points` trades how soon
+reconnects within a second of it coming back. Each frame sent to the Helios plays once, so
+if the program hangs or the Pi crashes the laser goes off within a frame rather than
+looping a fragment. The protocol follows the official SDK (github.com/Grix/helios_dac),
+including its workaround for frame sizes the firmware mis-receives. The USB Helios is
+12-bit X/Y and 8-bit colour, all of which is used; the SDK's 16-bit point formats only
+help its network models (HeliosPRO). `[helios] frame_points` trades how soon
 changes reach the mirrors (500 = 25 ms frames) against USB round trips; `channels` picks
 which colours carry the laser drive (all four by default).
 
