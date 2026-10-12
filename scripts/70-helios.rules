@@ -1,0 +1,6 @@
+# Lets the show (any user in plugdev, which the Pi's default user is) open the Helios USB
+# laser DAC without root; on a desktop, uaccess also lets the logged-in user open it (that
+# tag only works in a rules file numbered below 73). Installed by scripts/pi-helios-setup.sh.
+# Unlike the SDK's sample rule (docs/udev_rules_for_linux.md) it isn't limited to "add"
+# events, so `udevadm trigger` applies it to a Helios that's already plugged in.
+SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="e500", MODE="0660", GROUP="plugdev", TAG+="uaccess"

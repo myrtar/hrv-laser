@@ -322,7 +322,7 @@ mod usb {
         fn open(info: &nusb::DeviceInfo) -> Result<(Self, Info)> {
             let device = info.open().wait().map_err(|e| {
                 if e.kind() == nusb::ErrorKind::PermissionDenied {
-                    anyhow!("no permission to open it: install the udev rule (scripts/99-helios.rules, see README)")
+                    anyhow!("no permission to open it: install the udev rule (scripts/70-helios.rules, see README)")
                 } else {
                     anyhow!(e)
                 }

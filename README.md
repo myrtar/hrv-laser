@@ -285,7 +285,7 @@ timing card says there's nothing to time.
 
 1. `scripts/pi-deploy.sh user@pi-host`
 2. `scripts/pi-helios-setup.sh user@pi-host` — installs the USB permission rule
-   (`scripts/99-helios.rules`: the show's user, in `plugdev`, may open it) and the show
+   (`scripts/70-helios.rules`: the show's user, in `plugdev`, may open it) and the show
    service that can switch outputs. It ends by looking for a Helios; none yet is fine.
 
 **When it arrives:**

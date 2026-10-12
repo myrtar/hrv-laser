@@ -7,7 +7,8 @@ set -eu
 host=${1:?usage: $0 user@host [remote-dir]}
 dir=${2:-hrv-laser}
 ssh -t "$host" "set -eu; cd '$dir'
-sudo cp scripts/99-helios.rules /etc/udev/rules.d/
+sudo rm -f /etc/udev/rules.d/99-helios.rules
+sudo cp scripts/70-helios.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb
 sudo cp scripts/hrv-laser@.service /etc/systemd/system/
 sudo systemctl daemon-reload
