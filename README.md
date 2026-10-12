@@ -304,10 +304,18 @@ timing card says there's nothing to time.
    | Interlock | 4 ↔ 17 | bridge them if anything in the chain checks the interlock |
 
    The sound card wiring grounds X− and Y−. **Undo that**: with the Helios, those pins are
-   driven, and grounding them shorts its outputs. If the driver only takes single-ended
-   input, use X+/Y+ against ground and leave 14 and 15 unconnected (at half the swing).
-   Check the Helios manual for its exact levels (ILDA: ±5 V a pin for X/Y; colours up to
-   5 V, enough for a TTL input).
+   driven, and grounding them shorts its outputs.
+
+   Levels, from the Helios schematic (open hardware, `hardware/Kicad_PCB_helios` in its
+   repo): each X/Y pin swings about ±5 V against ground, so a + / − pair is ±10 V; every
+   colour pin is 0 V off to 5 V on. All go through 150 Ω at the connector.
+   - A galvo driver with a single-ended ±5 V input (one signal wire and ground, as on the
+     jack) takes pins 1 and 2 against pin 25, with 14 and 15 left unconnected; full scale
+     is then exactly ±5 V.
+   - A differential driver takes both pins of each pair: ±10 V at full scale, which is
+     ILDA, but twice the range of one rated ±5 V differential (keep scale ≤ 0.5 for that).
+   - A TTL laser module sees 5 V for on. Made for 5 V logic, that's fine; for one rated
+     3.3 V at most, set `[laser] modulation = "analog"`, `min = 0.66`, `max = 0.66` (on ≈ 3.3 V).
 3. `scripts/pi-output.sh user@pi-host helios` — checks the Helios answers, then switches the
    show service to `helios.toml` and restarts it.
 4. Setup tab: show the grid. `helios.toml` starts at 40 % scale, because the Helios swings far
