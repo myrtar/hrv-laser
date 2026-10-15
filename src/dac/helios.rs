@@ -268,6 +268,14 @@ impl Dac for HeliosDac {
         Ok(())
     }
 
+    fn connected(&self) -> bool {
+        self.link.is_some()
+    }
+
+    fn reconnects(&self) -> u64 {
+        self.reconnects
+    }
+
     /// About one frame playing and one queued behind it.
     fn latency(&self) -> Duration {
         Duration::from_secs_f64(2.0 * self.frame_points as f64 / self.pps as f64)
@@ -314,6 +322,10 @@ mod usb {
         frame: Endpoint<Bulk, Out>,
         cmd: Endpoint<Interrupt, Out>,
         reply: Endpoint<Interrupt, In>,
+        /// A read failed or timed out, so its reply may still turn up and be taken for the
+        /// answer to the next question (status answers one behind: "ready" while it's busy).
+        /// Cleared by draining the replies before the next question.
+        stale: bool,
         // Holds the claim on the interface (and the device) while the endpoints are in use.
         _interface: nusb::Interface,
     }
@@ -334,12 +346,13 @@ mod usb {
                 frame: interface.endpoint::<Bulk, Out>(EP_FRAME)?,
                 cmd: interface.endpoint::<Interrupt, Out>(EP_CMD)?,
                 reply: interface.endpoint::<Interrupt, In>(EP_REPLY)?,
+                stale: false,
                 _interface: interface,
             };
             // As the SDK does: give it a moment, drop any stale reply left from an earlier
             // session, ask the firmware version (retrying), and say which SDK this follows.
             std::thread::sleep(Duration::from_millis(100));
-            while usb.read(Duration::from_millis(5)).is_ok() {}
+            usb.drain();
             let firmware = (0..2)
                 .find_map(|_| usb.ask(CMD_FIRMWARE).ok())
                 .map(|r| u32::from_le_bytes([r[1], r[2], r[3], r[4]]))
@@ -352,16 +365,31 @@ mod usb {
             Ok((usb, Info { name, firmware }))
         }
 
-        fn read(&mut self, timeout: Duration) -> Result<Vec<u8>> {
+        fn read_raw(&mut self, timeout: Duration) -> Result<Vec<u8>> {
             let len = self.reply.max_packet_size();
             let c = self.reply.transfer_blocking(Buffer::new(len), timeout);
             let n = c.actual_len;
             Ok(c.into_result().map_err(|e| anyhow!("reading a reply: {e}"))?[..n].to_vec())
         }
 
+        fn read(&mut self, timeout: Duration) -> Result<Vec<u8>> {
+            let r = self.read_raw(timeout);
+            self.stale |= r.is_err();
+            r
+        }
+
+        /// Throws away any replies waiting (a few ms when there are none).
+        fn drain(&mut self) {
+            while self.read_raw(Duration::from_millis(5)).is_ok() {}
+            self.stale = false;
+        }
+
         /// Sends `cmd` and waits for its reply (`cmd | 0x80` first), reading a few times
         /// in case a stale reply is in the way.
         fn ask(&mut self, cmd: u8) -> Result<Vec<u8>> {
+            if self.stale {
+                self.drain();
+            }
             self.command(cmd, 0)?;
             let mut last = Vec::new();
             for _ in 0..3 {
@@ -377,6 +405,9 @@ mod usb {
 
     impl Link for Usb {
         fn ready(&mut self) -> Result<bool> {
+            if self.stale {
+                self.drain();
+            }
             self.command(CMD_STATUS, 0)?;
             let r = self.read(CMD_TIMEOUT)?;
             if r.len() < 2 || r[0] != CMD_STATUS | 0x80 {
@@ -543,6 +574,7 @@ mod tests {
         state.lock().unwrap().unplugged = true;
         let t = Instant::now();
         dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 400]).unwrap();
+        assert!(!dac.connected(), "reported as down while it's missing");
         // 4 frames of 5 ms dropped in real time (reconnecting waits 250 ms, so none of them try).
         assert!(t.elapsed() >= Duration::from_millis(15), "kept real time while missing: {:?}", t.elapsed());
         assert_eq!(state.lock().unwrap().frames.len(), 1);
@@ -552,7 +584,8 @@ mod tests {
         let f = state.lock().unwrap();
         assert_eq!(f.opens, 2, "opened again");
         assert_eq!(f.frames.len(), 2, "and sending again");
-        assert_eq!(dac.reconnects, 1);
+        assert!(dac.connected());
+        assert_eq!(dac.reconnects(), 1);
     }
 
     #[test]

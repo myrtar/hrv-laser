@@ -192,6 +192,7 @@ function renderNow(np) {
   $('#release').hidden = !np.take;
 
   const hz = np.frame_points ? np.pps / np.frame_points : 0;
+  renderOutputHealth(np);
   const r = $('#refresh');
   r.textContent = np.frame_points ? `${np.frame_points} pts · ${hz.toFixed(0)} Hz` : '';
   r.className = hz && hz < 30 ? 'warn' : '';
@@ -210,6 +211,20 @@ function renderNow(np) {
 }
 
 /** Laser pin timing in effect (null: no laser pin, so nothing to adjust). */
+/** The scope shows what the program sends: say when that isn't reaching the mirrors. */
+function renderOutputHealth(np) {
+  const alert = $('#scope-alert');
+  const name = np.output === 'helios' ? 'Helios' : 'output';
+  if (np.output_down) {
+    alert.className = 'scope-alert';
+    alert.textContent = `${name} not responding: nothing is reaching the mirrors (reconnecting…)`;
+  } else if (np.output_reconnects > 0) {
+    alert.className = 'scope-alert note';
+    alert.textContent = `${name} dropped out and reconnected ${np.output_reconnects}× since the show started`;
+  }
+  alert.hidden = !np.output_down && !(np.output_reconnects > 0);
+}
+
 /** Laser timing in effect; `step` is set when it moves in whole points (Helios), not µs. */
 function renderShift(us, step) {
   if (us === null || us === undefined) return;

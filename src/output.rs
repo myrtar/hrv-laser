@@ -25,6 +25,9 @@ pub struct StreamStats {
     pub frame_swaps: AtomicU64,
     /// Most recent DAC queue latency, µs.
     pub latency_us: AtomicU64,
+    /// The DAC can't be reached: points are being thrown away.
+    pub dac_down: AtomicBool,
+    pub dac_reconnects: AtomicU64,
 }
 
 pub struct Streamer {
@@ -187,6 +190,8 @@ fn run(
         }
         write(&mut dac, &buf)?;
         stats.points.fetch_add(buf.len() as u64, Ordering::Relaxed);
+        stats.dac_down.store(!dac.connected(), Ordering::Relaxed);
+        stats.dac_reconnects.store(dac.reconnects(), Ordering::Relaxed);
     }
 
     // Park the mirrors themselves at centre (in DAC space, not calibrated content space).

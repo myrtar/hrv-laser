@@ -234,6 +234,9 @@ impl Engine {
         np.laser_shift_us = Some(self.streamer.laser_shift());
         np.laser_shift_step_us = self.streamer.laser_shift_step_us();
         np.output = self.cfg.output.backend.name();
+        let stats = self.streamer.stats();
+        np.output_down = stats.dac_down.load(std::sync::atomic::Ordering::Relaxed);
+        np.output_reconnects = stats.dac_reconnects.load(std::sync::atomic::Ordering::Relaxed);
         *self.now_playing.lock().unwrap_or_else(|e| e.into_inner()) = np;
     }
 
@@ -260,6 +263,13 @@ impl Engine {
         );
         if !np.calibration_saved {
             eprintln!("calibration has unsaved changes (`cal save` to keep them)");
+        }
+        if stats.dac_down.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("OUTPUT DOWN: the {} isn't responding; nothing reaches the mirrors", self.cfg.output.backend.name());
+        }
+        let reconnects = stats.dac_reconnects.load(std::sync::atomic::Ordering::Relaxed);
+        if reconnects > 0 {
+            eprintln!("the output has dropped out and reconnected {reconnects} times");
         }
         if np.rest_percent > 0.0 {
             eprintln!("resting {:.0}% of the time between items", np.rest_percent);

@@ -42,6 +42,17 @@ pub trait Dac: Send {
         Duration::ZERO
     }
 
+    /// False while the device is unreachable and points are being thrown away (a USB DAC
+    /// unplugged or wedged), so the UI can say nothing is reaching the mirrors.
+    fn connected(&self) -> bool {
+        true
+    }
+
+    /// How many times the device has had to be reconnected since the start.
+    fn reconnects(&self) -> u64 {
+        0
+    }
+
     fn shutdown(&mut self) -> Result<()> {
         Ok(())
     }

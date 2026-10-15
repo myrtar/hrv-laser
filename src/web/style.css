@@ -84,6 +84,9 @@ label.chk input { width: auto; margin: 0; }
 .scope-label.dac { color: var(--warn); }
 .scope-hud { position: absolute; left: 10px; right: 10px; bottom: 8px; display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
 .scope-hud .warn { color: var(--warn); }
+/* The scope shows what the program sends; this says when it isn't reaching the mirrors. */
+.scope-alert { position: absolute; left: 10px; right: 10px; top: 30px; padding: 6px 10px; border-radius: 6px; background: var(--danger); color: #fff; font-size: 13px; font-weight: 600; }
+.scope-alert.note { background: transparent; color: var(--warn); font-weight: 400; padding: 0; }
 .transport { display: flex; gap: 8px; }
 .transport button { flex: 1; min-height: 48px; }
 .rest label + input + small { display: block; margin-bottom: 10px; }

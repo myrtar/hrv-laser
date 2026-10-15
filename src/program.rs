@@ -58,6 +58,10 @@ pub struct NowPlaying {
     pub laser_shift_step_us: Option<f64>,
     /// The output in use ("audio", "helios", ...): the calibration belongs to it.
     pub output: &'static str,
+    /// The output device can't be reached: the show runs on, but nothing reaches the mirrors.
+    pub output_down: bool,
+    /// Times the output device has dropped out and come back since the start.
+    pub output_reconnects: u64,
 }
 
 struct Playing {
