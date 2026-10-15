@@ -150,13 +150,12 @@ impl Engine {
                 self.program.follow(&self.cal);
             }
             Command::Shift(us) => {
-                if self.streamer.laser_shift().is_some() {
-                    let max = crate::calibration::MAX_LASER_SHIFT_US;
-                    let us = us.clamp(-max, max);
-                    self.cal.laser_shift_us = Some(us);
-                    eprintln!("laser shift {us} µs (`cal save` to keep it)");
-                } else {
-                    eprintln!("no laser pin configured ([laser_pin] in the config)");
+                let max = crate::calibration::MAX_LASER_SHIFT_US;
+                let us = us.clamp(-max, max);
+                self.cal.laser_shift_us = Some(us);
+                match self.streamer.laser_shift_step_us() {
+                    Some(step) => eprintln!("laser shift {us} µs ≈ {} points (`cal save` to keep it)", (us as f64 / step).round()),
+                    None => eprintln!("laser shift {us} µs (`cal save` to keep it)"),
                 }
             }
             Command::Status => self.print_status(),
@@ -232,7 +231,8 @@ impl Engine {
         np.calibration_source = source;
         np.calibration_saved = stored == self.cal;
         np.calibration = self.cal.clone();
-        np.laser_shift_us = self.streamer.laser_shift();
+        np.laser_shift_us = Some(self.streamer.laser_shift());
+        np.laser_shift_step_us = self.streamer.laser_shift_step_us();
         np.output = self.cfg.output.backend.name();
         *self.now_playing.lock().unwrap_or_else(|e| e.into_inner()) = np;
     }
@@ -271,7 +271,7 @@ impl Engine {
             self.cfg.output.pps,
             stats.points.load(std::sync::atomic::Ordering::Relaxed),
             stats.frame_swaps.load(std::sync::atomic::Ordering::Relaxed),
-            self.streamer.laser_shift().map_or("none".into(), |s| format!("{s}µs")),
+            format!("{}µs", self.streamer.laser_shift()),
         );
     }
 }

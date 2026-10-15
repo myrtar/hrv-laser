@@ -51,8 +51,11 @@ pub struct NowPlaying {
     /// Seconds of rest left, while resting between items.
     pub resting: Option<f32>,
     pub rest_percent: f32,
-    /// Laser pin timing in effect, µs; None without a laser pin.
+    /// Laser timing in effect, µs.
     pub laser_shift_us: Option<i64>,
+    /// What it moves in, µs: one point when the stream does the timing (Helios); None
+    /// when a laser pin times it to the microsecond.
+    pub laser_shift_step_us: Option<f64>,
     /// The output in use ("audio", "helios", ...): the calibration belongs to it.
     pub output: &'static str,
 }

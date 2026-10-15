@@ -32,7 +32,11 @@ pub struct Streamer {
     stop: Arc<AtomicBool>,
     stats: Arc<StreamStats>,
     calibration: Arc<Mutex<Calibration>>,
-    laser_shift: Option<Arc<AtomicI64>>,
+    /// Laser timing, µs: applied by the laser pin if there is one, otherwise by moving the
+    /// laser drive against the positions in the stream itself, a point at a time.
+    laser_shift: Arc<AtomicI64>,
+    pin: bool,
+    pps: u32,
     handle: Option<JoinHandle<Result<()>>>,
 }
 
@@ -53,12 +57,13 @@ impl Streamer {
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(StreamStats::default());
         let calibration = Arc::new(Mutex::new(Calibration::default()));
-        let laser_shift = gate.as_ref().map(LaserGate::shift_handle);
+        let pin = gate.is_some();
+        let laser_shift = gate.as_ref().map_or_else(|| Arc::new(AtomicI64::new(0)), LaserGate::shift_handle);
         let handle = std::thread::Builder::new().name("laser-output".into()).spawn({
-            let (stop, stats, cal) = (stop.clone(), stats.clone(), calibration.clone());
-            move || run(dac, gate, scope, rx, stop, stats, cal, opt, laser, pps, chunk.max(1))
+            let (stop, stats, cal, shift) = (stop.clone(), stats.clone(), calibration.clone(), laser_shift.clone());
+            move || run(dac, gate, scope, rx, stop, stats, cal, shift, opt, laser, pps, chunk.max(1))
         })?;
-        Ok(Self { frames: tx, stop, stats, calibration, laser_shift, handle: Some(handle) })
+        Ok(Self { frames: tx, stop, stats, calibration, laser_shift, pin, pps, handle: Some(handle) })
     }
 
     /// Calibration for the points sent from now on (takes effect within one chunk).
@@ -80,14 +85,19 @@ impl Streamer {
         &self.stats
     }
 
-    /// Current laser pin shift in µs, if there is a laser pin.
-    pub fn laser_shift(&self) -> Option<i64> {
-        self.laser_shift.as_ref().map(|s| s.load(Ordering::Relaxed))
+    /// Current laser timing, µs.
+    pub fn laser_shift(&self) -> i64 {
+        self.laser_shift.load(Ordering::Relaxed)
     }
 
-    /// Returns false if there is no laser pin to shift.
-    pub fn set_laser_shift(&self, us: i64) -> bool {
-        self.laser_shift.as_ref().map(|s| s.store(us, Ordering::Relaxed)).is_some()
+    pub fn set_laser_shift(&self, us: i64) {
+        self.laser_shift.store(us, Ordering::Relaxed);
+    }
+
+    /// The step laser timing actually moves in, µs: one point when it's done in the stream,
+    /// None when a laser pin times it to the microsecond.
+    pub fn laser_shift_step_us(&self) -> Option<f64> {
+        (!self.pin).then(|| 1e6 / self.pps as f64)
     }
 
     /// Parks the beam blanked at center and shuts the DAC down.
@@ -109,11 +119,15 @@ fn run(
     stop: Arc<AtomicBool>,
     stats: Arc<StreamStats>,
     calibration: Arc<Mutex<Calibration>>,
+    laser_shift: Arc<AtomicI64>,
     opt: OptimizerConfig,
     laser: LaserConfig,
     pps: u32,
     chunk: usize,
 ) -> Result<()> {
+    // With a laser pin, it does the timing; otherwise the stream does, in whole points.
+    let in_stream = gate.is_none();
+    let mut delay = LaserDelay::default();
     let bits = dac.bits();
     let period = Duration::from_secs_f64(1.0 / pps as f64);
     let mut write = |dac: &mut Box<dyn Dac>, points: &[_]| {
@@ -138,6 +152,7 @@ fn run(
     while !stop.load(Ordering::Relaxed) {
         buf.clear();
         let cal = calibration.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let shift = if in_stream { points_for(laser_shift.load(Ordering::Relaxed), pps) } else { 0 };
         while buf.len() < chunk {
             let p = match transition.pop_front() {
                 Some(p) => p,
@@ -159,9 +174,10 @@ fn run(
             last_pos = p.pos;
             let d = driven(&LaserPoint { pos: cal.apply(p.pos), ..p });
             last_dac = d.pos;
-            buf.push(quantize(&d, bits));
+            let s = delay.push(Sample { dac: d.pos, floor: p.pos, drive: d.intensity }, shift);
+            buf.push(quantize(&LaserPoint { pos: s.dac, intensity: s.drive }, bits));
             if scope.is_some() {
-                tapped.push(ScopePoint::new(d.pos, p.pos, d.intensity));
+                tapped.push(ScopePoint::new(s.dac, s.floor, s.drive));
             }
         }
         if let Some(s) = &scope {
@@ -182,4 +198,93 @@ fn run(
     // Laser off (gate thread joined) before the DAC goes quiet.
     drop(gate);
     dac.shutdown()
+}
+
+/// Furthest the laser drive can be moved against the positions, in points.
+const MAX_SHIFT_POINTS: usize = 2000;
+
+/// Laser timing in µs as whole points at `pps`.
+fn points_for(us: i64, pps: u32) -> i64 {
+    let max = MAX_SHIFT_POINTS as i64;
+    ((us as f64 * pps as f64 / 1e6).round() as i64).clamp(-max, max)
+}
+
+/// One outgoing point: where the mirrors go (and where that is on the wall), and the drive.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sample {
+    dac: Vec2,
+    floor: Vec2,
+    drive: f32,
+}
+
+/// Moves the laser's on/off against the mirror positions by whole points, for outputs
+/// that carry both in one stream (the Helios): the galvos lag their input, the laser
+/// doesn't. + = laser later (each point gets the drive of the one `shift` before it);
+/// − = laser earlier (the positions are held back instead).
+#[derive(Default)]
+struct LaserDelay {
+    history: VecDeque<Sample>,
+}
+
+impl LaserDelay {
+    fn push(&mut self, s: Sample, shift: i64) -> Sample {
+        self.history.push_back(s);
+        if self.history.len() > MAX_SHIFT_POINTS + 1 {
+            self.history.pop_front();
+        }
+        let back = |n: u64| -> Option<&Sample> {
+            let n = n as usize;
+            self.history.len().checked_sub(n + 1).and_then(|i| self.history.get(i))
+        };
+        match shift {
+            0 => s,
+            k if k > 0 => Sample { drive: back(k as u64).map_or(0.0, |o| o.drive), ..s },
+            k => {
+                let o = back(k.unsigned_abs()).or(self.history.front()).copied().unwrap_or(s);
+                Sample { dac: o.dac, floor: o.floor, drive: s.drive }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod delay_tests {
+    use super::*;
+
+    fn run(shift: i64, lit: &[bool]) -> Vec<(f32, bool)> {
+        let mut d = LaserDelay::default();
+        lit.iter()
+            .enumerate()
+            .map(|(i, &on)| {
+                let s = d.push(Sample { dac: Vec2::new(i as f32, 0.0), floor: Vec2::ZERO, drive: if on { 1.0 } else { 0.0 } }, shift);
+                (s.dac.x, s.drive > 0.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn later_moves_the_laser_onto_later_positions() {
+        // Lit on points 2 and 3; two points later, it's lit at positions 4 and 5.
+        let out = run(2, &[false, false, true, true, false, false, false]);
+        let lit: Vec<f32> = out.iter().filter(|o| o.1).map(|o| o.0).collect();
+        assert_eq!(lit, [4.0, 5.0]);
+        assert!(out.iter().enumerate().all(|(i, o)| o.0 == i as f32), "positions untouched");
+    }
+
+    #[test]
+    fn earlier_holds_the_positions_back_instead() {
+        let out = run(-2, &[false, false, true, true, false, false, false]);
+        // Lit on output points 2 and 3, which now carry positions 0 and 1.
+        let lit: Vec<f32> = out.iter().filter(|o| o.1).map(|o| o.0).collect();
+        assert_eq!(lit, [0.0, 1.0]);
+    }
+
+    #[test]
+    fn microseconds_become_whole_points() {
+        assert_eq!(points_for(0, 20_000), 0);
+        assert_eq!(points_for(150, 20_000), 3);
+        assert_eq!(points_for(-160, 20_000), -3);
+        assert_eq!(points_for(1_000_000, 20_000), MAX_SHIFT_POINTS as i64);
+        assert_eq!(run(0, &[true, false]), [(0.0, true), (1.0, false)]);
+    }
 }

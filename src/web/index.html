@@ -217,11 +217,11 @@
       </div>
       <div class="card" id="laser-timing">
         <h3>Laser timing</h3>
-        <p class="hint" id="shift-none" hidden>No laser pin is set up (<code>[laser_pin]</code> in the config), so there's nothing to time.</p>
         <div id="shift-controls">
-          <p class="hint">Lines the laser's on/off up with the mirrors. Show the dots, then: lines trailing <i>out of</i> a
-            stroke into the jump after it (starts missing) → move left, earlier; lines leading <i>into</i> a stroke
-            from the jump before it (ends cut short) → move right, later.</p>
+          <p class="hint">Lines the laser's on/off up with where the mirrors really are (they lag their input; the laser
+            doesn't). Show the dots, then: lines trailing <i>out of</i> a stroke into the jump after it (starts missing)
+            → move left, earlier; lines leading <i>into</i> a stroke from the jump before it (ends cut short) → move
+            right, later. <span id="shift-step"></span></p>
           <div class="row"><button type="button" id="take-dots" class="accent">Show dots</button></div>
           <div class="slider">
             <label>Laser shift <b id="shift-val">0 µs</b></label>

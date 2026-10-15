@@ -201,7 +201,7 @@ function renderNow(np) {
   $$('#groups .item').forEach((li) => li.classList.toggle('playing', li.dataset.id === np.member && !np.take));
   renderCal(np.calibration);
   renderSize(np.calibration);
-  renderShift(np.laser_shift_us);
+  renderShift(np.laser_shift_us, np.laser_shift_step_us);
   const slider = $('#rest');
   if (document.activeElement !== slider) {
     slider.value = np.rest_percent || 0;
@@ -210,15 +210,18 @@ function renderNow(np) {
 }
 
 /** Laser pin timing in effect (null: no laser pin, so nothing to adjust). */
-function renderShift(us) {
-  const none = us === null || us === undefined;
-  $('#shift-none').hidden = !none;
-  $('#shift-controls').hidden = none;
-  if (none) return;
+/** Laser timing in effect; `step` is set when it moves in whole points (Helios), not µs. */
+function renderShift(us, step) {
+  if (us === null || us === undefined) return;
   const slider = $('#shift'), num = $('#shift-num');
+  if (step) slider.step = step;
   if (document.activeElement !== slider && !slider.dragging) slider.value = us;
   if (document.activeElement !== num) num.value = us;
-  $('#shift-val').textContent = (us > 0 ? '+' : '') + us + ' µs';
+  const points = step ? ` (${Math.round(us / step)} points)` : '';
+  $('#shift-val').textContent = (us > 0 ? '+' : '') + us + ' µs' + points;
+  $('#shift-step').textContent = step
+    ? `It moves a point at a time (${Math.round(step)} µs here); typical galvos need +100 to +300 µs.`
+    : '';
 }
 
 /** Show size, part of the live calibration. */

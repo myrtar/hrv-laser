@@ -263,9 +263,11 @@ On the Pi (`cd hrv-laser`):
 - **Laser timing**: the Setup tab's Laser timing slider (with a Show dots button), `shift <us>`
   in the terminal, or API `{"action": "shift", "us": -500}`; `status` shows the current
   value. It's part of the calibration (Save calibration keeps it, as `laser_shift_us`);
-  until one is saved, `shift_us` under `[laser_pin]` applies. It lines the GPIO laser pin
-  up with the mirror signal from the sound card, so it's needed whatever laser hangs on the
-  pin; with the Helios DAC, blanking travels in the same stream and it goes away. Find which
+  until one is saved, `shift_us` under `[laser_pin]` applies. With a GPIO laser pin it
+  lines the pin up with the mirror signal from the sound card, to the microsecond. Without
+  one (the Helios), the laser drive is moved against the positions in the stream itself,
+  a whole point at a time (50 µs at 20K pps): the galvos still lag their input while the
+  laser doesn't, so expect a small positive value, typically +100 to +300 µs. Find which
   way it's off:
   - **Laser late** — starts of strokes missing, lit lines trailing *out of* a stroke into
     the jump that follows → make it more negative (`shift -500`, `shift -1000`, …).
@@ -278,8 +280,9 @@ On the Pi (`cd hrv-laser`):
 
 The `helios` backend (`helios.toml`) drives a Helios USB laser DAC: 12-bit X/Y at ILDA
 levels and the laser on its colour channels, in the same stream as the mirror positions.
-Laser timing (`shift`) and the GPIO laser pin are then unneeded; the Setup tab's laser
-timing card says there's nothing to time.
+The GPIO laser pin is then unneeded. Laser timing still matters, since the galvos lag
+their input and the laser doesn't: tune it on the Setup tab as usual (see Laser timing
+under Raspberry Pi); it moves in whole points here.
 
 **Before it arrives** (done once, safe to repeat):
 
