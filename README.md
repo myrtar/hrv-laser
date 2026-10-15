@@ -115,9 +115,9 @@ shapes (a cuboctahedron station, a Cobra-style trader), not the game's data.
 ## Web UI (DJ console)
 
 - **Live scope**: the points as they're sent, in two views. Normally **on the wall**: the
-  content as the audience sees it, rectified (calibration taken out). On the **Setup**
-  tab, **to the mirrors**: exactly what the DAC gets, with scale, offset, flips, keystone
-  and pincushion applied, and the mirror range dashed. It stays in view while the lists
+  content as the audience sees it, rectified (calibration and laser timing taken out). On
+  the **Setup** tab, **to the mirrors**: exactly what the DAC gets, with scale, offset,
+  flips, keystone, pincushion and laser timing applied, and the mirror range dashed. It stays in view while the lists
   scroll: on a wide screen the whole left column (scope and transport) is pinned; on a
   phone, once you scroll past it, a small scope floats in the corner (tap it to go back
   up). Shows points per frame and refresh

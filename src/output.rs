@@ -174,10 +174,12 @@ fn run(
             last_pos = p.pos;
             let d = driven(&LaserPoint { pos: cal.apply(p.pos), ..p });
             last_dac = d.pos;
-            let s = delay.push(Sample { dac: d.pos, floor: p.pos, drive: d.intensity }, shift);
+            let s = delay.push(Sample { dac: d.pos, drive: d.intensity }, shift);
             buf.push(quantize(&LaserPoint { pos: s.dac, intensity: s.drive }, bits));
             if scope.is_some() {
-                tapped.push(ScopePoint::new(s.dac, s.floor, s.drive));
+                // What's sent (timing applied) for the mirror view; the content as it should
+                // look, untimed, for the wall view.
+                tapped.push(ScopePoint::new(s.dac, s.drive, p.pos, d.intensity));
             }
         }
         if let Some(s) = &scope {
@@ -209,11 +211,10 @@ fn points_for(us: i64, pps: u32) -> i64 {
     ((us as f64 * pps as f64 / 1e6).round() as i64).clamp(-max, max)
 }
 
-/// One outgoing point: where the mirrors go (and where that is on the wall), and the drive.
+/// One outgoing point: where the mirrors go, and the laser drive.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Sample {
     dac: Vec2,
-    floor: Vec2,
     drive: f32,
 }
 
@@ -241,7 +242,7 @@ impl LaserDelay {
             k if k > 0 => Sample { drive: back(k as u64).map_or(0.0, |o| o.drive), ..s },
             k => {
                 let o = back(k.unsigned_abs()).or(self.history.front()).copied().unwrap_or(s);
-                Sample { dac: o.dac, floor: o.floor, drive: s.drive }
+                Sample { dac: o.dac, drive: s.drive }
             }
         }
     }
@@ -256,7 +257,7 @@ mod delay_tests {
         lit.iter()
             .enumerate()
             .map(|(i, &on)| {
-                let s = d.push(Sample { dac: Vec2::new(i as f32, 0.0), floor: Vec2::ZERO, drive: if on { 1.0 } else { 0.0 } }, shift);
+                let s = d.push(Sample { dac: Vec2::new(i as f32, 0.0), drive: if on { 1.0 } else { 0.0 } }, shift);
                 (s.dac.x, s.drive > 0.0)
             })
             .collect()
