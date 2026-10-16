@@ -32,10 +32,20 @@ const CMD_SHUTTER: u8 = 0x02;
 pub(crate) const CMD_STATUS: u8 = 0x03;
 pub(crate) const CMD_FIRMWARE: u8 = 0x04;
 pub(crate) const CMD_NAME: u8 = 0x05;
-/// Tells the device which SDK version it's talking to, as the SDK does on opening.
+/// Tells the device which host software version it's talking to.
 pub(crate) const CMD_SDK_VERSION: u8 = 0x07;
-/// The SDK version whose behaviour this follows.
-pub(crate) const SDK_VERSION: u8 = 12;
+
+/// The host version to announce, if any, for a given firmware. Firmware 5 (the last
+/// official release, 2017) takes any version above 4 as "push a status message after every
+/// frame, unasked": those collide with the answers to our own status questions on its one
+/// reply channel (it gives up on a busy channel after one try), the ready checks go astray
+/// and it ends up refusing frames until reopened. Firmware 6 dropped the pushing, and
+/// later versions only store the number. So: 4 for firmware 5 and older, which also turns
+/// the pushing off if an earlier run (or the SDK, which sends 12) switched it on; nothing
+/// for later ones. Unknown firmware gets 4 too, which the later ones ignore.
+pub(crate) fn sdk_version_to_announce(firmware: u32) -> Option<u8> {
+    (firmware <= 5).then_some(4)
+}
 /// Play the frame once instead of looping it until the next arrives.
 const FLAG_SINGLE: u8 = 1 << 1;
 /// The device's firmware mis-receives a frame that's an exact multiple of the 64-byte USB
@@ -311,7 +321,7 @@ mod usb {
     use nusb::transfer::{Buffer, Bulk, In, Interrupt, Out};
     use nusb::{Endpoint, MaybeFuture};
 
-    use super::{Info, Link, Opener, CMD_FIRMWARE, CMD_NAME, CMD_SDK_VERSION, CMD_STATUS, PRODUCT_ID, SDK_VERSION, VENDOR_ID};
+    use super::{sdk_version_to_announce, Info, Link, Opener, CMD_FIRMWARE, CMD_NAME, CMD_SDK_VERSION, CMD_STATUS, PRODUCT_ID, VENDOR_ID};
 
     const EP_FRAME: u8 = 0x02;
     const EP_CMD: u8 = 0x06;
@@ -349,15 +359,19 @@ mod usb {
                 stale: false,
                 _interface: interface,
             };
-            // As the SDK does: give it a moment, drop any stale reply left from an earlier
-            // session, ask the firmware version (retrying), and say which SDK this follows.
+            // Give it a moment, drop any stale reply left from an earlier session, ask the
+            // firmware version (retrying), and announce a host version it handles well.
             std::thread::sleep(Duration::from_millis(100));
             usb.drain();
             let firmware = (0..2)
                 .find_map(|_| usb.ask(CMD_FIRMWARE).ok())
                 .map(|r| u32::from_le_bytes([r[1], r[2], r[3], r[4]]))
                 .unwrap_or(0);
-            let _ = usb.command(CMD_SDK_VERSION, SDK_VERSION).or_else(|_| usb.command(CMD_SDK_VERSION, SDK_VERSION));
+            if let Some(v) = sdk_version_to_announce(firmware) {
+                let _ = usb.command(CMD_SDK_VERSION, v).or_else(|_| usb.command(CMD_SDK_VERSION, v));
+                // A status message it pushed before hearing that may still be waiting.
+                usb.drain();
+            }
             let name = usb
                 .ask(CMD_NAME)
                 .map(|r| String::from_utf8_lossy(&r[1..r.iter().skip(1).position(|&b| b == 0).map_or(r.len(), |n| n + 1)]).trim().to_string())
@@ -597,6 +611,14 @@ mod tests {
         dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
         let f = state.lock().unwrap();
         assert_eq!((f.frames.len(), f.opens, dac.reconnects), (1, 1, 0));
+    }
+
+    #[test]
+    fn firmware_5_is_told_not_to_push_status_and_later_firmware_is_left_alone() {
+        assert_eq!(sdk_version_to_announce(5), Some(4), "the last official release");
+        assert_eq!(sdk_version_to_announce(0), Some(4), "version unknown: the safe value");
+        assert_eq!(sdk_version_to_announce(6), None);
+        assert_eq!(sdk_version_to_announce(7), None);
     }
 
     #[test]
