@@ -336,6 +336,9 @@ under Raspberry Pi); it moves in whole points here.
 jack and GPIO laser pin, with the jack's own calibration, if the Helios fails mid-event
 (the wiring has to go back too).
 
+The program asks the Helios whether it's ready only when it's due (once or twice a frame).
+On the Pi, firmware 5 sometimes stops taking commands; the program then resets its USB
+interface in place (back in about 0.1 s) and only reopens it if that fails.
 If the Helios stops taking frames (stuck, or the USB cable pulled), the show freezes:
 the item on air, any rest and the playlist all wait, and pick up from the same point once
 it's reconnected (within about a second of it coming back). The log says why it stopped:
