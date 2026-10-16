@@ -169,6 +169,8 @@ pub struct HeliosDac {
     /// Keeps time while the device is missing, so the show runs on and the scope stays live.
     pacer: Pacer,
     retry_at: Instant,
+    /// When the last frame went out, for the log when one doesn't.
+    last_sent: Option<Instant>,
     pub frames_sent: u64,
     pub reconnects: u64,
 }
@@ -191,6 +193,7 @@ impl HeliosDac {
             bytes: Vec::with_capacity(cfg.frame_points * 7 + 16),
             pacer: Pacer::new(pps),
             retry_at: Instant::now(),
+            last_sent: None,
             frames_sent: 0,
             reconnects: 0,
         })
@@ -205,10 +208,11 @@ impl HeliosDac {
     fn send(&mut self, points: &[DacPoint]) {
         if self.link.is_none() && Instant::now() >= self.retry_at {
             self.retry_at = Instant::now() + Duration::from_secs(1);
+            let t = Instant::now();
             match (self.open)() {
                 Ok((mut link, info)) => {
                     if link.command(CMD_SHUTTER, 1).is_ok() {
-                        eprintln!("helios: reconnected ({})", info.name);
+                        eprintln!("helios: reconnected ({}, firmware {}) in {} ms", info.name, info.firmware, t.elapsed().as_millis());
                         self.info = info;
                         self.link = Some(link);
                         self.reconnects += 1;
@@ -222,18 +226,26 @@ impl HeliosDac {
             return;
         };
         encode(points, self.pps, &self.channels, &mut self.bytes);
-        let deadline = Instant::now() + ready_timeout(points.len(), self.pps);
+        let start = Instant::now();
+        let deadline = start + ready_timeout(points.len(), self.pps);
+        let since_last = self.last_sent.map_or(String::from("none sent yet"), |t| format!("{} ms since the last frame", t.elapsed().as_millis()));
+        // For the log if it fails: what the device said while we waited.
+        let (mut busy, mut failed, mut errors, mut last_error) = (0u32, 0u32, 0u32, None);
         let sent = (|| {
-            let mut errors = 0;
             loop {
                 match link.ready() {
                     Ok(true) => break,
-                    Ok(false) => errors = 0,
+                    Ok(false) => {
+                        busy += 1;
+                        errors = 0;
+                    }
                     Err(e) => {
+                        failed += 1;
                         errors += 1;
                         if errors >= STATUS_ERRORS {
                             return Err(e);
                         }
+                        last_error = Some(format!("{e:#}"));
                     }
                 }
                 if Instant::now() > deadline {
@@ -246,11 +258,17 @@ impl HeliosDac {
         match sent {
             Ok(()) => {
                 self.frames_sent += 1;
+                self.last_sent = Some(Instant::now());
                 // Stay in step with the device's clock, so a reconnect doesn't burst.
                 self.pacer = Pacer::new(self.pps);
             }
             Err(e) => {
-                eprintln!("helios: {e:#}; reconnecting");
+                eprintln!(
+                    "helios: {e:#} after {} ms ({busy} busy answers, {failed} failed checks{}; {since_last}, {} frames sent); reconnecting",
+                    start.elapsed().as_millis(),
+                    last_error.map_or(String::new(), |e| format!(", last: {e}")),
+                    self.frames_sent,
+                );
                 self.link = None;
                 self.retry_at = Instant::now() + Duration::from_millis(250);
                 self.pacer = Pacer::new(self.pps);

@@ -216,9 +216,11 @@ const OUTPUT_NAMES = { helios: 'Helios DAC', audio: 'Headphone jack', sim: 'Simu
  *  (The scope shows what the program sends, so it can't tell.) */
 function renderOutputHealth(np) {
   const name = OUTPUT_NAMES[np.output] || np.output || 'Output';
-  const down = !!np.output_down;
+  const down = !!np.output_down || !!np.frozen;
   const state = $('#output-state');
-  state.textContent = down ? `${name} not responding: nothing is reaching the mirrors (reconnecting…)` : `${name} · OK`;
+  state.textContent = np.output_down
+    ? `${name} not responding: show paused, nothing is reaching the mirrors (reconnecting…)`
+    : np.frozen ? `${name} stalled: show paused until it's back` : `${name} · OK`;
   state.className = down ? 'down' : '';
   const note = $('#output-note');
   note.hidden = !(np.output_reconnects > 0);

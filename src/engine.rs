@@ -31,7 +31,13 @@ pub struct Engine {
     dirty: bool,
     now_playing: Arc<Mutex<NowPlaying>>,
     store: Arc<ShowStore>,
+    /// Output progress: points sent so far, and when that last moved.
+    sent: (u64, Instant),
 }
+
+/// The output thread waits on the DAC for at most about a frame (25 ms on the Helios);
+/// no points going out for this long means it's stuck, so the show freezes.
+const STALL: Duration = Duration::from_millis(150);
 
 /// The calibration a start (or revert) uses: the one saved with the show if there is
 /// one, otherwise the config file's.
@@ -72,6 +78,7 @@ impl Engine {
             frame_points: 0,
             dirty: true,
             now_playing,
+            sent: (0, Instant::now()),
         };
         engine.apply_laser_shift();
         engine
@@ -80,6 +87,7 @@ impl Engine {
     pub fn run(mut self, commands: Receiver<Command>) -> Result<()> {
         let mut next_tick = Instant::now();
         loop {
+            self.watch_output();
             self.render();
             self.publish();
 
@@ -167,6 +175,25 @@ impl Engine {
         self.apply_laser_shift();
     }
 
+    /// Freezes the show while the output isn't reaching the mirrors (the DAC stuck or
+    /// being reconnected), and resumes it, from the same point, once it is again.
+    fn watch_output(&mut self) {
+        let stats = self.streamer.stats();
+        let points = stats.points.load(std::sync::atomic::Ordering::Relaxed);
+        if points != self.sent.0 {
+            self.sent = (points, Instant::now());
+        }
+        let stuck = stats.dac_down.load(std::sync::atomic::Ordering::Relaxed) || self.sent.1.elapsed() > STALL;
+        if stuck != self.program.frozen() {
+            self.program.set_frozen(stuck);
+            if stuck {
+                eprintln!("output stuck: show frozen until it's back");
+            } else {
+                eprintln!("output back: show resumed");
+            }
+        }
+    }
+
     /// The calibration's laser timing, or the config's when it has none.
     fn apply_laser_shift(&self) {
         let config = self.cfg.laser_pin.as_ref().map_or(0, |p| p.shift_us);
@@ -237,6 +264,7 @@ impl Engine {
         let stats = self.streamer.stats();
         np.output_down = stats.dac_down.load(std::sync::atomic::Ordering::Relaxed);
         np.output_reconnects = stats.dac_reconnects.load(std::sync::atomic::Ordering::Relaxed);
+        np.frozen = self.program.frozen();
         *self.now_playing.lock().unwrap_or_else(|e| e.into_inner()) = np;
     }
 
@@ -266,6 +294,9 @@ impl Engine {
         }
         if stats.dac_down.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("OUTPUT DOWN: the {} isn't responding; nothing reaches the mirrors", self.cfg.output.backend.name());
+        }
+        if self.program.frozen() {
+            eprintln!("show frozen until the output is back");
         }
         let reconnects = stats.dac_reconnects.load(std::sync::atomic::Ordering::Relaxed);
         if reconnects > 0 {

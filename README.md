@@ -336,8 +336,10 @@ under Raspberry Pi); it moves in whole points here.
 jack and GPIO laser pin, with the jack's own calibration, if the Helios fails mid-event
 (the wiring has to go back too).
 
-If the USB cable is pulled mid-show, the show keeps running (the scope stays live) and
-reconnects within a second of it coming back. Each frame sent to the Helios plays once, so
+If the Helios stops taking frames (stuck, or the USB cable pulled), the show freezes:
+the item on air, any rest and the playlist all wait, and pick up from the same point once
+it's reconnected (within about a second of it coming back). The log says why it stopped:
+how long it waited, how often it answered "busy", how many status checks failed. Each frame sent to the Helios plays once, so
 if the program hangs or the Pi crashes the laser goes off within a frame rather than
 looping a fragment. The protocol follows the official SDK (github.com/Grix/helios_dac),
 including its workaround for frame sizes the firmware mis-receives. The USB Helios is

@@ -62,6 +62,8 @@ pub struct NowPlaying {
     pub output_down: bool,
     /// Times the output device has dropped out and come back since the start.
     pub output_reconnects: u64,
+    /// The show is frozen until the output reaches the mirrors again.
+    pub frozen: bool,
 }
 
 struct Playing {
@@ -76,14 +78,15 @@ struct Playing {
 }
 
 impl Playing {
-    fn elapsed(&self) -> Duration {
-        self.started.elapsed()
+    /// Time on air by the program's clock (`Program::now`), which stops while frozen.
+    fn elapsed(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.started)
     }
 
     /// When a playlist item has had its time.
-    fn done(&self) -> bool {
+    fn done(&self, now: Instant) -> bool {
         let Some(item) = &self.item else { return false };
-        let t = self.elapsed();
+        let t = self.elapsed(now);
         let secs = t.as_secs_f32();
         if item.seconds > 0.0 {
             return secs >= item.seconds;
@@ -96,10 +99,10 @@ impl Playing {
     }
 
     /// Fixed time left, or for content that ends on its own, how long it has to go.
-    fn remaining(&self) -> Option<f32> {
+    fn remaining(&self, now: Instant) -> Option<f32> {
         let item = self.item.as_ref()?;
         let total = if item.seconds > 0.0 { item.seconds } else { self.source.duration()?.as_secs_f32().min(MAX_AUTO_SECONDS) };
-        Some((total - self.elapsed().as_secs_f32()).max(0.0))
+        Some((total - self.elapsed(now).as_secs_f32()).max(0.0))
     }
 }
 
@@ -138,6 +141,8 @@ pub struct Program {
     /// Per group: the next position (in order) or the last one played (shuffle).
     rotation: HashMap<String, usize>,
     rng: u64,
+    /// When the show was frozen (the output stopped reaching the mirrors); None = running.
+    frozen_at: Option<Instant>,
     /// Show size and rest, from the live calibration (the engine keeps them in step).
     size: f32,
     rest_percent: f32,
@@ -165,6 +170,7 @@ impl Program {
             rest: None,
             rotation: HashMap::new(),
             rng: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1,
+            frozen_at: None,
             size: 1.0,
             rest_percent: 0.0,
         }
@@ -178,9 +184,13 @@ impl Program {
             self.revision = rev;
             changed |= self.follow_edits();
         }
+        if self.frozen_at.is_some() {
+            return changed;
+        }
+        let now = self.now();
         let playlist_on_air = !self.blackout && self.take.is_none();
         if let Some(rest) = &self.rest {
-            if Instant::now() < rest.until {
+            if now < rest.until {
                 return changed;
             }
             let repeat = rest.repeat;
@@ -193,19 +203,19 @@ impl Program {
             return true;
         }
         let Some(p) = &self.current else {
-            if self.idle_until.is_none_or(|t| Instant::now() >= t) {
+            if self.idle_until.is_none_or(|t| now >= t) {
                 changed |= self.step(1);
             }
             return changed;
         };
-        if !(playlist_on_air && p.done()) {
+        if !(playlist_on_air && p.done(now)) {
             return changed;
         }
         // The item has had its time: rest if the hardware needs it, then move on
         // (or, when holding, show the same item again).
-        let rest = crate::show::rest_after(self.rest_percent, p.elapsed());
+        let rest = crate::show::rest_after(self.rest_percent, p.elapsed(now));
         if rest >= MIN_REST {
-            self.rest = Some(Rest { until: Instant::now() + rest, repeat: self.hold });
+            self.rest = Some(Rest { until: now + rest, repeat: self.hold });
             return true;
         }
         if self.hold {
@@ -221,11 +231,44 @@ impl Program {
         if self.blackout || (self.rest.is_some() && self.take.is_none()) {
             return None;
         }
-        let show_scale = self.size;
+        let (show_scale, now) = (self.size, self.now());
         let p = self.take.as_mut().or(self.current.as_mut())?;
         let item_scale = p.item.as_ref().map_or(1.0, |i| i.scale) * p.visit.as_ref().map_or(1.0, |v| v.scale);
-        let t = p.elapsed();
+        let t = p.elapsed(now);
         Some((p.source.as_mut(), t, show_scale * item_scale))
+    }
+
+    /// The program's clock: real time, except that it stands still while frozen.
+    fn now(&self) -> Instant {
+        self.frozen_at.unwrap_or_else(Instant::now)
+    }
+
+    pub fn frozen(&self) -> bool {
+        self.frozen_at.is_some()
+    }
+
+    /// Freezes the show (the output stopped reaching the mirrors) or resumes it. Frozen,
+    /// nothing advances: the item on air, a rest and the playlist all wait, and resume from
+    /// the same point, as if the time in between hadn't happened. DJ actions still work;
+    /// what they start begins when the show resumes.
+    pub fn set_frozen(&mut self, frozen: bool) {
+        match (frozen, self.frozen_at) {
+            (true, None) => self.frozen_at = Some(Instant::now()),
+            (false, Some(at)) => {
+                self.frozen_at = None;
+                let gap = at.elapsed();
+                for p in [self.current.as_mut(), self.take.as_mut()].into_iter().flatten() {
+                    p.started += gap;
+                }
+                if let Some(r) = &mut self.rest {
+                    r.until += gap;
+                }
+                if let Some(t) = &mut self.idle_until {
+                    *t += gap;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Takes show size and rest from a (sanitized) calibration.
@@ -284,7 +327,7 @@ impl Program {
             source = Box::new(FxSource::open_ended(source, effects));
         }
         source.on_air();
-        self.take = Some(Playing { slot: None, item: None, visit: None, label, source, started: Instant::now() });
+        self.take = Some(Playing { slot: None, item: None, visit: None, label, source, started: self.now() });
         self.rest = None;
         Ok(())
     }
@@ -322,6 +365,7 @@ impl Program {
     }
 
     pub fn now_playing(&self) -> NowPlaying {
+        let now = self.now();
         let resting = self.rest.as_ref().filter(|_| self.take.is_none() && !self.blackout);
         let on = if self.blackout || resting.is_some() { None } else { self.take.as_ref().or(self.current.as_ref()) };
         let more_from = self.current.as_ref().and_then(|p| p.visit.as_ref()).filter(|v| v.left > 0);
@@ -343,13 +387,13 @@ impl Program {
                 (None, None) if self.blackout => "BLACKOUT".into(),
                 (None, None) => "nothing playable".into(),
             },
-            elapsed: on.map_or(0.0, |p| p.elapsed().as_secs_f32()),
+            elapsed: on.map_or(0.0, |p| p.elapsed(now).as_secs_f32()),
             remaining: match resting {
-                Some(r) => Some(r.until.saturating_duration_since(Instant::now()).as_secs_f32()),
+                Some(r) => Some(r.until.saturating_duration_since(now).as_secs_f32()),
                 None if self.take.is_some() || self.blackout => None,
-                None => self.current.as_ref().and_then(Playing::remaining),
+                None => self.current.as_ref().and_then(|p| p.remaining(now)),
             },
-            resting: resting.map(|r| r.until.saturating_duration_since(Instant::now()).as_secs_f32()),
+            resting: resting.map(|r| r.until.saturating_duration_since(now).as_secs_f32()),
             rest_percent: self.rest_percent,
             next,
             ..Default::default()
@@ -357,8 +401,9 @@ impl Program {
     }
 
     fn restart_current(&mut self) {
+        let now = self.now();
         if let Some(p) = &mut self.current {
-            p.started = Instant::now();
+            p.started = now;
         }
     }
 
@@ -370,7 +415,7 @@ impl Program {
             source = Box::new(FxSource::new(source, item.effects.clone(), item.seconds, DEFAULT_SECONDS));
         }
         source.on_air();
-        Ok(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: Instant::now() })
+        Ok(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: self.now() })
     }
 
     /// Starts a main-playlist item; a group slot starts a visit to its group.
@@ -456,7 +501,7 @@ impl Program {
             }
         }
         let had = self.current.take().is_some();
-        self.idle_until = Some(Instant::now() + IDLE_RETRY);
+        self.idle_until = Some(self.now() + IDLE_RETRY);
         had
     }
 
@@ -608,6 +653,27 @@ mod tests {
         p.set_blackout(false);
         assert!(p.active().is_some());
         assert!(p.take(Content::Pattern { name: "nope".into() }).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_frozen_show_waits_and_resumes_from_the_same_point() {
+        let (mut p, _store, dir) = program(vec![text("a", 0.2), text("b", 5.0)]);
+        p.update();
+        std::thread::sleep(Duration::from_millis(100));
+        p.set_frozen(true);
+        let at = p.now_playing().elapsed;
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(!p.update(), "nothing advances while frozen");
+        assert_eq!(on(&p).as_deref(), Some("a"), "still on the item, though its 0.2 s have passed");
+        assert_eq!(p.now_playing().elapsed, at, "its clock stood still");
+        assert!(p.active().is_some(), "and it's still drawn (the same frame)");
+        p.set_frozen(false);
+        let resumed = p.now_playing().elapsed;
+        assert!((resumed - at).abs() < 0.02, "resumed at {resumed}, frozen at {at}");
+        std::thread::sleep(Duration::from_millis(150));
+        p.update();
+        assert_eq!(on(&p).as_deref(), Some("b"), "then it finishes its time and moves on");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
