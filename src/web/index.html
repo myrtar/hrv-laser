@@ -24,11 +24,6 @@
       <div class="scope-wrap">
         <canvas id="scope" aria-label="Live view of what the galvos are drawing"></canvas>
         <span class="scope-label" id="scope-view" title="">On the wall</span>
-        <div class="scope-alert" id="scope-alert" hidden></div>
-        <div class="scope-hud">
-          <span id="refresh"></span>
-          <label class="chk"><input type="checkbox" id="show-blank"> blanked moves</label>
-        </div>
       </div>
     </div>
 
@@ -40,6 +35,14 @@
     <div class="transport">
       <button id="release" class="accent" hidden>Release take</button>
       <button id="blackout" class="danger">Blackout</button>
+    </div>
+    <div class="card status" aria-live="polite">
+      <div id="output-state">…</div>
+      <div id="output-note" class="note" hidden></div>
+      <div class="row">
+        <span id="refresh"></span>
+        <label class="chk"><input type="checkbox" id="show-blank"> blanked moves</label>
+      </div>
     </div>
   </section>
 

@@ -120,9 +120,14 @@ shapes (a cuboctahedron station, a Cobra-style trader), not the game's data.
   flips, keystone, pincushion and laser timing applied, and the mirror range dashed. It stays in view while the lists
   scroll: on a wide screen the whole left column (scope and transport) is pinned; on a
   phone, once you scroll past it, a small scope floats in the corner (tap it to go back
-  up). Shows points per frame and refresh
-  rate (amber under 30 Hz = visible flicker).
+  up). The scope shows what the program sends, so it keeps moving even if nothing reaches
+  the mirrors: see Status.
 - **Transport**: Prev / Hold / Next, **Blackout** (laser off, mirrors parked), Release take.
+- **Status** (under Blackout): the output and whether it's reaching the mirrors (red while
+  a Helios isn't responding and is being reconnected, then a count of dropouts since the
+  start), points per frame and refresh rate (amber under 30 Hz = visible flicker), and the
+  scope's blanked-moves switch. The header dot is green when the page is connected to the
+  laser, red when it isn't, and pulses red while the output isn't responding.
 - **Size**: show size (10–100 %, Setup tab slider, `size <pct>`, API `{"action": "size",
   "percent": 70}`, part of the calibration) × each item's own size (10–200 %, in the item
   editor). In a group, the slot's size multiplies its members'. Takes use the show size.

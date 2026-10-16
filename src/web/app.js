@@ -210,19 +210,22 @@ function renderNow(np) {
   }
 }
 
-/** Laser pin timing in effect (null: no laser pin, so nothing to adjust). */
-/** The scope shows what the program sends: say when that isn't reaching the mirrors. */
+const OUTPUT_NAMES = { helios: 'Helios DAC', audio: 'Headphone jack', sim: 'Simulator' };
+
+/** Whether the output is reaching the mirrors: in the status card and on the header dot.
+ *  (The scope shows what the program sends, so it can't tell.) */
 function renderOutputHealth(np) {
-  const alert = $('#scope-alert');
-  const name = np.output === 'helios' ? 'Helios' : 'output';
-  if (np.output_down) {
-    alert.className = 'scope-alert';
-    alert.textContent = `${name} not responding: nothing is reaching the mirrors (reconnecting…)`;
-  } else if (np.output_reconnects > 0) {
-    alert.className = 'scope-alert note';
-    alert.textContent = `${name} dropped out and reconnected ${np.output_reconnects}× since the show started`;
-  }
-  alert.hidden = !np.output_down && !(np.output_reconnects > 0);
+  const name = OUTPUT_NAMES[np.output] || np.output || 'Output';
+  const down = !!np.output_down;
+  const state = $('#output-state');
+  state.textContent = down ? `${name} not responding: nothing is reaching the mirrors (reconnecting…)` : `${name} · OK`;
+  state.className = down ? 'down' : '';
+  const note = $('#output-note');
+  note.hidden = !(np.output_reconnects > 0);
+  note.textContent = `Dropped out and reconnected ${np.output_reconnects}× since the show started`;
+  const dot = $('#conn');
+  dot.classList.toggle('down', down);
+  dot.title = down ? `${name} not responding: nothing is reaching the mirrors` : 'Connected to the laser';
 }
 
 /** Laser timing in effect; `step` is set when it moves in whole points (Helios), not µs. */
@@ -1161,6 +1164,7 @@ function connect() {
   scope.socket = ws;
   ws.onopen = () => {
     $('#conn').classList.add('ok');
+    $('#conn').title = 'Connected to the laser';
     ws.send(scope.view);
   };
   ws.onmessage = (m) => {
@@ -1168,7 +1172,8 @@ function connect() {
     else onPoints(m.data);
   };
   ws.onclose = () => {
-    $('#conn').classList.remove('ok');
+    $('#conn').classList.remove('ok', 'down');
+    $('#conn').title = 'Not connected to the laser: retrying';
     $('#now-label').textContent = 'disconnected — retrying';
     setTimeout(connect, 1500);
   };
