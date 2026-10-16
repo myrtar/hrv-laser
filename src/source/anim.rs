@@ -12,7 +12,7 @@ use crate::font::{StrokeFont, CAP_HEIGHT};
 use crate::geom::{Drawing, Polyline, Vec2};
 
 pub const NAMES: &[&str] =
-    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom", "lightcycles", "rickroll"];
+    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom", "lightcycles", "rickroll", "smith"];
 
 pub fn build(name: &str) -> Result<Box<dyn Source>> {
     Ok(match name {
@@ -29,6 +29,7 @@ pub fn build(name: &str) -> Result<Box<dyn Source>> {
         "headroom" => Box::new(Scene { name: "headroom", draw: headroom }),
         "lightcycles" => Box::new(Scene { name: "lightcycles", draw: lightcycles }),
         "rickroll" => Box::new(Scene { name: "rickroll", draw: rickroll }),
+        "smith" => Box::new(Scene { name: "smith", draw: smith }),
         _ => bail!("unknown animation {name:?} (expected one of {})", NAMES.join(", ")),
     })
 }
@@ -1151,6 +1152,157 @@ fn rickroll(t: f32) -> Vec<Polyline> {
     out
 }
 
+// ---------- smith chart ----------
+
+/// A complex number, for impedances and reflection coefficients.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct C {
+    re: f32,
+    im: f32,
+}
+
+const fn c(re: f32, im: f32) -> C {
+    C { re, im }
+}
+
+impl C {
+    fn add(self, o: C) -> C {
+        c(self.re + o.re, self.im + o.im)
+    }
+    fn sub(self, o: C) -> C {
+        c(self.re - o.re, self.im - o.im)
+    }
+    fn mul(self, o: C) -> C {
+        c(self.re * o.re - self.im * o.im, self.re * o.im + self.im * o.re)
+    }
+    fn div(self, o: C) -> C {
+        let d = o.re * o.re + o.im * o.im;
+        c((self.re * o.re + self.im * o.im) / d, (self.im * o.re - self.re * o.im) / d)
+    }
+    fn abs(self) -> f32 {
+        (self.re * self.re + self.im * self.im).sqrt()
+    }
+    fn polar(r: f32, a: f32) -> C {
+        c(r * a.cos(), r * a.sin())
+    }
+}
+
+/// Where the chart sits: its centre (Γ = 0) and radius (|Γ| = 1).
+const SMITH_CENTRE: Vec2 = Vec2::new(0.0, 0.0);
+const SMITH_R: f32 = 0.54;
+/// Reference impedance, ohms.
+const Z0: f32 = 50.0;
+
+fn gamma_at(g: C) -> Vec2 {
+    SMITH_CENTRE + v(g.re, g.im) * SMITH_R
+}
+
+/// Reflection coefficient of an impedance in ohms.
+fn gamma(z: C) -> C {
+    let z = c(z.re / Z0, z.im / Z0);
+    z.sub(c(1.0, 0.0)).div(z.add(c(1.0, 0.0)))
+}
+
+/// An antenna as the analyzer sees it: a label, the sweep either side of the centre
+/// frequency as a fraction, and its impedance across the sweep (`f` = frequency / centre).
+struct Antenna {
+    name: &'static str,
+    span: f32,
+    z: fn(f32) -> C,
+}
+
+/// A resonant antenna near resonance: series RLC, `r` ohms at resonance, quality `q`.
+fn series_rlc(r: f32, q: f32, f: f32) -> C {
+    c(r, r * q * (f - 1.0 / f))
+}
+
+const ANTENNAS: [Antenna; 4] = [
+    // Half-wave dipole: about 73 ohms at resonance, an arc round the r = 1.46 circle.
+    Antenna { name: "2M DIPOLE", span: 0.05, z: |f| series_rlc(73.0, 9.0, f) },
+    // Quarter-wave ground plane: about 36 ohms, an arc inside the r = 1 circle.
+    Antenna { name: "GROUND PLANE", span: 0.05, z: |f| series_rlc(36.0, 7.0, f) },
+    // A 25-ohm yagi brought to 50 through an L-network (series L, shunt C): the trace
+    // loops through the middle of the chart, a perfect match at the design frequency.
+    Antenna {
+        name: "MATCHED YAGI",
+        span: 0.06,
+        z: |f| {
+            let z1 = series_rlc(25.0, 10.0, f).add(c(0.0, 25.0 * f));
+            let y = c(1.0, 0.0).div(z1).add(c(0.0, f / Z0));
+            c(1.0, 0.0).div(y)
+        },
+    },
+    // An 80 m dipole swept wide through about 30 m of coax: the line turns the trace round
+    // the chart as frequency rises, and its loss pulls it in, a spiral towards the middle.
+    Antenna {
+        name: "80M VIA COAX",
+        span: 0.3,
+        z: |f| {
+            let g = gamma(series_rlc(60.0, 12.0, f));
+            let turns = 1.7 * f;
+            let loss = (-0.6 * f.sqrt()).exp();
+            let g = g.mul(C::polar(loss, -TAU * turns));
+            let one = c(1.0, 0.0);
+            let z = one.add(g).div(one.sub(g));
+            c(z.re * Z0, z.im * Z0)
+        },
+    },
+];
+
+/// The chart: the edge (|Γ| = 1), the real axis, the r = 1 circle and the ±j1 reactance
+/// arcs. Only the main lines: each costs scan time.
+fn smith_grid(out: &mut Vec<Polyline>) {
+    out.push(arc(SMITH_CENTRE, SMITH_R, 0.0, 360.0));
+    out.push(line(gamma_at(c(-1.0, 0.0)), gamma_at(c(1.0, 0.0))));
+    out.push(arc(gamma_at(c(0.5, 0.0)), SMITH_R * 0.5, 0.0, 360.0));
+    // x = ±1: circles centred on (1, ±1), radius 1, inside the chart from Γ = 1 to ±j.
+    out.push(arc(gamma_at(c(1.0, 1.0)), SMITH_R, 180.0, 270.0));
+    out.push(arc(gamma_at(c(1.0, -1.0)), SMITH_R, 90.0, 180.0));
+}
+
+const SMITH_DRAW: f32 = 3.5;
+const SMITH_HOLD: f32 = 1.5;
+const SMITH_CARD: f32 = 1.5;
+const SMITH_SAMPLES: usize = 120;
+
+/// A Smith chart, with antennas' impedance sweeps drawing in one after another, as on an
+/// antenna analyzer: a marker runs along each, then sits on its best match with the SWR
+/// circle through it; then a card with the antenna's name and that SWR. Text has a card of
+/// its own: the chart and a trace already fill the scan budget.
+fn smith(t: f32) -> Vec<Polyline> {
+    let per = SMITH_DRAW + SMITH_HOLD + SMITH_CARD;
+    let k = (t / per) as usize % ANTENNAS.len();
+    let u = t % per;
+    let ant = &ANTENNAS[k];
+    let sweep: Vec<C> = (0..=SMITH_SAMPLES)
+        .map(|i| gamma((ant.z)(1.0 - ant.span + 2.0 * ant.span * i as f32 / SMITH_SAMPLES as f32)))
+        .collect();
+    let best = *sweep.iter().min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap();
+    let mut out = Vec::new();
+    if u >= SMITH_DRAW + SMITH_HOLD {
+        let swr = (1.0 + best.abs()) / (1.0 - best.abs()).max(1e-3);
+        out.extend(label(ant.name, v(0.0, 0.15), 0.12));
+        out.extend(label(&format!("SWR {:.1}", swr.min(99.0)), v(0.0, -0.15), 0.12));
+        return out;
+    }
+    smith_grid(&mut out);
+    let shown = (smoothstep(u / SMITH_DRAW) * SMITH_SAMPLES as f32).round() as usize;
+    if shown > 0 {
+        out.push(Polyline::open(sweep[..=shown].iter().map(|&g| gamma_at(g)).collect()));
+    }
+    let marker = |g: C| ring_at(gamma_at(g), 0.025, 0.025, 8);
+    if u < SMITH_DRAW {
+        out.push(marker(sweep[shown]));
+    } else if best.abs() > 0.04 {
+        // The SWR circle through the best match: every impedance with that SWR lies on it.
+        out.push(arc(SMITH_CENTRE, SMITH_R * best.abs(), 0.0, 360.0));
+    } else {
+        // A perfect match: the marker sits in the middle.
+        out.push(marker(best));
+    }
+    out
+}
+
 // ---------- pong ----------
 
 /// Two imperfect computer players. Simulated in fixed steps so play is the same at any
@@ -1477,6 +1629,31 @@ mod tests {
             (arm[2].y + arm[3].y) / 2.0
         };
         assert!(hand_y(3.5) > hand_y(1.0) + 0.2, "arm up for the point");
+    }
+
+    #[test]
+    fn smith_chart_maths_and_each_antennas_best_match() {
+        let near = |a: C, b: C| (a.re - b.re).abs() < 1e-4 && (a.im - b.im).abs() < 1e-4;
+        assert!(near(gamma(c(50.0, 0.0)), c(0.0, 0.0)), "matched: the centre");
+        assert!(near(gamma(c(25.0, 0.0)), c(-1.0 / 3.0, 0.0)));
+        assert!(near(gamma(c(50.0, 50.0)), c(0.2, 0.4)), "inductive: the top half");
+        assert!(gamma(c(1e6, 0.0)).re > 0.999, "open circuit: the right edge");
+        let swr = |a: &Antenna| {
+            let best = (0..=SMITH_SAMPLES)
+                .map(|i| gamma((a.z)(1.0 - a.span + 2.0 * a.span * i as f32 / SMITH_SAMPLES as f32)).abs())
+                .fold(f32::MAX, f32::min);
+            (1.0 + best) / (1.0 - best)
+        };
+        let got: Vec<f32> = ANTENNAS.iter().map(swr).collect();
+        assert!((got[0] - 73.0 / 50.0).abs() < 0.02, "dipole {}", got[0]);
+        assert!((got[1] - 50.0 / 36.0).abs() < 0.02, "ground plane {}", got[1]);
+        assert!(got[2] < 1.05, "matched yagi {}", got[2]);
+        // Every trace stays on the chart (|Γ| <= 1 for any passive load).
+        for a in &ANTENNAS {
+            for i in 0..=SMITH_SAMPLES {
+                assert!(gamma((a.z)(1.0 - a.span + 2.0 * a.span * i as f32 / SMITH_SAMPLES as f32)).abs() <= 1.0);
+            }
+        }
     }
 
     #[test]
