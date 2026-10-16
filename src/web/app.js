@@ -461,6 +461,7 @@ const ANIMATION_NOTES = {
   'two-tone': 'oscilloscope: SSB two-tone test, two tones beating',
   keying: 'oscilloscope: CW keying, carrier bursts with soft edges',
   fsk: 'oscilloscope: FSK, hopping between two tones',
+  ft8: 'world map: FT8 contacts arcing back and forth between DX stations',
 };
 /** What the editor is working on: the item (null = new) and its list (group id, null = playlist). */
 let editing = null;

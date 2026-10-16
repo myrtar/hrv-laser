@@ -365,6 +365,7 @@ impl Show {
                         item("rickroll", 5.0, Content::Animation { name: "rickroll".into() }),
                         item("smith", 20.0, Content::Animation { name: "smith".into() }),
                         item("scope", 21.0, Content::Animation { name: "scope".into() }),
+                        item("ft8", 27.0, Content::Animation { name: "ft8".into() }),
                         item("shield-trace", 0.0, Content::Trace { file: "hrv-shield.svg".into(), seconds: 10.0 }),
                         Item {
                             // Just the beam, crawling slowly round the shield.

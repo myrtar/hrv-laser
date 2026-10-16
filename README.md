@@ -115,6 +115,7 @@ Animations (each kept under ~800 points a frame, 25–55 Hz at 20K pps):
 | `two-tone` | SSB two-tone test: two close tones beating, the envelope pinching to nothing |
 | `keying` | CW keying: carrier bursts with shaped (click-free) edges and flat gaps |
 | `fsk` | FSK: hopping between two tones, one or two cycles a symbol, no phase jumps |
+| `ft8` | FT8 contacts around the world: a low-poly map (Americas, Afro-Eurasia, Australia, Greenland, Britain), and for each contact two DX stations (picked from ham-dense places, far apart) trading four transmissions, A to B, B to A, A to B, B to A; each is a great-circle arc that grows from the sender and is wiped away from the sender's end, so the direction shows; then the next pair (5.4 s a contact) |
 | `rickroll` | 80s pop video homage (original drawing): a crooner with a pompadour, shades and a trench coat under a stone archway, singing, doing the side-to-side shuffle, then pointing at you; a seamless 5 s loop |
 
 The waveforms are just the trace, no graticule (a frame would cost scan time), and scroll

@@ -12,7 +12,7 @@ use crate::font::{StrokeFont, CAP_HEIGHT};
 use crate::geom::{Drawing, Polyline, Vec2};
 
 pub const NAMES: &[&str] =
-    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom", "lightcycles", "rickroll", "smith", "scope", "sine", "am", "fm", "bpsk", "two-tone", "keying", "fsk"];
+    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom", "lightcycles", "rickroll", "smith", "scope", "sine", "am", "fm", "bpsk", "two-tone", "keying", "fsk", "ft8"];
 
 pub fn build(name: &str) -> Result<Box<dyn Source>> {
     Ok(match name {
@@ -38,6 +38,7 @@ pub fn build(name: &str) -> Result<Box<dyn Source>> {
         "two-tone" => Box::new(Scene { name: "two-tone", draw: wave_two_tone }),
         "keying" => Box::new(Scene { name: "keying", draw: wave_keying }),
         "fsk" => Box::new(Scene { name: "fsk", draw: wave_fsk }),
+        "ft8" => Box::new(Scene { name: "ft8", draw: ft8 }),
         _ => bail!("unknown animation {name:?} (expected one of {})", NAMES.join(", ")),
     })
 }
@@ -1428,6 +1429,177 @@ fn wave_fsk(t: f32) -> Vec<Polyline> {
     scope_trace(WAVES[6], scope_scroll(6, t))
 }
 
+// ---------- ft8 ----------
+
+/// Low-poly coastlines, (longitude, latitude) in degrees, drawn by hand from a rough look
+/// at the continents' shapes: just enough to read as the world, cheap to scan. Land that
+/// touches is one outline (the Americas at Panama; Africa and Asia at Suez and the Bab el
+/// Mandeb, which drops the Red Sea): every separate shape costs a jump and its pauses.
+const LANDS: [&[(f32, f32)]; 5] = [
+    // The Americas: Alaska round North America to Panama, round South America, then up
+    // Central America's Pacific side and the west coast.
+    &[
+        (-168.0, 66.0), (-156.0, 71.0), (-128.0, 70.0), (-95.0, 72.0), (-82.0, 66.0), (-64.0, 60.0), (-56.0, 52.0),
+        (-67.0, 44.0), (-76.0, 38.0), (-81.0, 31.0), (-80.0, 25.0), (-83.0, 29.0), (-97.0, 27.0), (-96.0, 19.0),
+        (-87.0, 21.0), (-84.0, 15.0), (-79.0, 9.0), (-62.0, 11.0), (-50.0, 0.0), (-35.0, -6.0), (-40.0, -22.0),
+        (-48.0, -28.0), (-58.0, -36.0), (-65.0, -42.0), (-68.0, -55.0), (-74.0, -48.0), (-71.0, -20.0),
+        (-81.0, -5.0), (-80.0, 7.0), (-85.0, 10.0), (-105.0, 20.0), (-110.0, 23.0), (-118.0, 34.0),
+        (-124.0, 41.0), (-124.0, 48.0), (-134.0, 57.0), (-147.0, 61.0), (-158.0, 57.0), (-165.0, 60.0),
+    ],
+    // Greenland
+    &[(-44.0, 60.0), (-22.0, 70.0), (-18.0, 79.0), (-35.0, 83.0), (-62.0, 81.0), (-56.0, 70.0)],
+    // Europe, Asia and Africa: from Portugal north and east round Asia to Arabia, across to
+    // the Horn and round Africa, then along the Mediterranean back to Portugal.
+    &[
+        (-9.0, 37.0), (-9.0, 43.0), (-2.0, 47.0), (4.0, 52.0), (9.0, 57.0), (5.0, 60.0), (15.0, 69.0), (28.0, 71.0),
+        (42.0, 67.0), (70.0, 73.0), (100.0, 77.0), (140.0, 72.0), (180.0, 68.0), (180.0, 65.0), (162.0, 58.0),
+        (156.0, 51.0), (140.0, 54.0), (130.0, 42.0), (126.0, 35.0), (121.0, 31.0), (110.0, 20.0), (106.0, 9.0),
+        (103.0, 1.0), (98.0, 10.0), (92.0, 22.0), (80.0, 13.0), (77.0, 8.0), (72.0, 21.0), (57.0, 25.0),
+        (52.0, 16.0), (43.0, 13.0), (51.0, 11.0), (40.0, -5.0), (40.0, -15.0), (32.0, -29.0), (20.0, -35.0),
+        (12.0, -18.0), (9.0, 0.0), (-8.0, 5.0), (-17.0, 14.0), (-17.0, 21.0), (-6.0, 35.0), (10.0, 37.0),
+        (20.0, 32.0), (32.0, 31.0), (35.0, 36.0), (27.0, 37.0), (22.0, 40.0), (16.0, 38.0), (12.0, 44.0),
+        (3.0, 43.0), (0.0, 39.0),
+    ],
+    // Australia
+    &[
+        (114.0, -22.0), (115.0, -34.0), (129.0, -32.0), (140.0, -38.0), (150.0, -37.0), (153.0, -27.0),
+        (143.0, -11.0), (136.0, -12.0), (130.0, -12.0), (122.0, -17.0),
+    ],
+    // Britain
+    &[(-5.0, 50.0), (1.0, 51.0), (-2.0, 57.0), (-6.0, 58.0), (-5.0, 54.0)],
+];
+
+/// Places with plenty of hams, (longitude, latitude), for the stations at each end.
+const STATIONS: [(f32, f32); 22] = [
+    (-115.1, 36.2), // Las Vegas
+    (-78.9, 42.9),  // Buffalo
+    (-122.3, 47.6), // Seattle
+    (-80.2, 25.8),  // Miami
+    (-99.1, 19.4),  // Mexico City
+    (-149.9, 61.2), // Anchorage
+    (-157.9, 21.3), // Honolulu
+    (-46.6, -23.5), // São Paulo
+    (-58.4, -34.6), // Buenos Aires
+    (-0.1, 51.5),   // London
+    (13.4, 52.5),   // Berlin
+    (-3.7, 40.4),   // Madrid
+    (-21.9, 64.1),  // Reykjavik
+    (37.6, 55.8),   // Moscow
+    (31.2, 30.0),   // Cairo
+    (28.0, -26.2),  // Johannesburg
+    (36.8, -1.3),   // Nairobi
+    (72.9, 19.1),   // Mumbai
+    (103.8, 1.4),   // Singapore
+    (139.7, 35.7),  // Tokyo
+    (151.2, -33.9), // Sydney
+    (174.8, -36.8), // Auckland
+];
+
+/// Map position of a place: longitude across the field, latitude up it (2:1, as maps are).
+fn map_at(lon: f32, lat: f32) -> Vec2 {
+    v(lon / 180.0 * 0.88, lat / 90.0 * 0.5)
+}
+
+/// The coastlines on the map, simplified further: every corner costs a pause of the beam.
+fn world() -> Vec<Polyline> {
+    LANDS.iter().map(|land| Polyline::closed(simplify_loop(&land.iter().map(|&(lon, lat)| map_at(lon, lat)).collect::<Vec<_>>(), 0.016))).collect()
+}
+
+/// A point on the unit sphere.
+fn sphere(lon: f32, lat: f32) -> V3 {
+    let (lo, la) = (lon.to_radians(), lat.to_radians());
+    v3(la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin())
+}
+
+/// The great-circle path between two places, as map points, bowed a little so it reads as
+/// an arc even where the path itself runs straight on the map.
+fn path(a: (f32, f32), b: (f32, f32)) -> Vec<Vec2> {
+    const STEPS: usize = 32;
+    let (pa, pb) = (sphere(a.0, a.1), sphere(b.0, b.1));
+    let angle = pa.dot(pb).clamp(-1.0, 1.0).acos();
+    let (ma, mb) = (map_at(a.0, a.1), map_at(b.0, b.1));
+    let chord = mb - ma;
+    let len = (chord.x * chord.x + chord.y * chord.y).sqrt().max(1e-6);
+    // Bow towards the top of the map whichever way it's drawn, so both directions share it.
+    let mut n = v(-chord.y / len, chord.x / len);
+    if n.y < 0.0 {
+        n = n * -1.0;
+    }
+    (0..=STEPS)
+        .map(|i| {
+            let s = i as f32 / STEPS as f32;
+            // Slerp along the great circle.
+            let (wa, wb) = (((1.0 - s) * angle).sin() / angle.sin(), (s * angle).sin() / angle.sin());
+            let p = pa.mul(wa).add(pb.mul(wb));
+            let (lon, lat) = (p.y.atan2(p.x).to_degrees(), p.z.clamp(-1.0, 1.0).asin().to_degrees());
+            map_at(lon, lat) + n * (0.12 * len * (std::f32::consts::PI * s).sin())
+        })
+        .collect()
+}
+
+/// The part of `pts` from fraction `from` to `to` along it.
+fn stretch(pts: &[Vec2], from: f32, to: f32) -> Vec<Vec2> {
+    let n = (pts.len() - 1) as f32;
+    let (a, b) = (from * n, to * n);
+    let at = |x: f32| {
+        let i = (x.floor() as usize).min(pts.len() - 2);
+        pts[i].lerp(pts[i + 1], x - i as f32)
+    };
+    let mut out = vec![at(a)];
+    out.extend(((a.floor() as usize + 1)..=(b.ceil() as usize).min(pts.len() - 1)).filter(|&i| (i as f32) < b).map(|i| pts[i]));
+    out.push(at(b));
+    out
+}
+
+/// Two stations for exchange `k`: different places, a long way apart (a DX contact), on a
+/// path that doesn't cross the map's left and right edge.
+fn ft8_pair(k: u64) -> ((f32, f32), (f32, f32)) {
+    for attempt in 0.. {
+        let pick = |n: u64| STATIONS[(rand01(k * 977 + attempt * 31 + n) * STATIONS.len() as f32) as usize % STATIONS.len()];
+        let (a, b) = (pick(1), pick(2));
+        let apart = sphere(a.0, a.1).dot(sphere(b.0, b.1)).clamp(-1.0, 1.0).acos();
+        if (a.0 - b.0).abs() < 170.0 && apart > 0.6 && apart < 2.8 {
+            return (a, b);
+        }
+    }
+    unreachable!()
+}
+
+/// Seconds for one transmission: drawn in, then wiped away from the sender's end.
+const FT8_TX: f32 = 1.2;
+/// Transmissions a contact: CQ answered, reports exchanged, RR73.
+const FT8_OVERS: usize = 4;
+const FT8_PAUSE: f32 = 0.6;
+
+/// FT8 contacts around the world: a low-poly map, and for each contact two stations
+/// trading transmissions, each an arc that grows from the sender to the receiver and is
+/// then wiped away from the sender's end, A to B, B to A, A to B, B to A; then the next pair.
+fn ft8(t: f32) -> Vec<Polyline> {
+    let per = FT8_TX * FT8_OVERS as f32 + FT8_PAUSE;
+    let k = (t / per) as u64;
+    let u = t % per;
+    let mut out = world();
+    if u >= FT8_TX * FT8_OVERS as f32 {
+        return out;
+    }
+    let (a, b) = ft8_pair(k);
+    // The stations: bright dots (a tiny stroke), much cheaper than drawn rings.
+    for &(lon, lat) in [a, b].iter() {
+        let at = map_at(lon, lat);
+        out.push(line(at - v(0.005, 0.0), at + v(0.005, 0.0)));
+    }
+    let over = (u / FT8_TX) as usize;
+    let p = (u % FT8_TX) / FT8_TX;
+    let arc = if over % 2 == 0 { path(a, b) } else { path(b, a) };
+    // The front races ahead, the back follows: drawn in, then wiped from the sender.
+    let head = smoothstep(p / 0.6);
+    let tail = smoothstep((p - 0.4) / 0.6);
+    if head - tail > 0.01 {
+        out.push(Polyline::open(stretch(&arc, tail, head)));
+    }
+    out
+}
+
 // ---------- pong ----------
 
 /// Two imperfect computer players. Simulated in fixed steps so play is the same at any
@@ -1810,6 +1982,35 @@ mod tests {
                 let q = i as f32 / 37.0;
                 assert!((w(q) - w(q + SCOPE_PERIOD)).abs() < 2e-3, "wave {k} at {q}");
             }
+        }
+    }
+
+    #[test]
+    fn ft8_contacts_go_back_and_forth_from_the_sender_then_move_on() {
+        let per = FT8_TX * FT8_OVERS as f32 + FT8_PAUSE;
+        let near = |p: Vec2, q: Vec2| p.dist(q) < 0.03;
+        for k in 0..12u64 {
+            let (a, b) = ft8_pair(k);
+            assert_ne!(a, b);
+            assert!((a.0 - b.0).abs() < 170.0, "no path across the map's edge");
+            let (ma, mb) = (map_at(a.0, a.1), map_at(b.0, b.1));
+            for over in 0..FT8_OVERS {
+                let (from, to) = if over % 2 == 0 { (ma, mb) } else { (mb, ma) };
+                let t0 = k as f32 * per + over as f32 * FT8_TX;
+                // Early on, the arc starts at the sender and hasn't reached the receiver.
+                let arc = ft8(t0 + 0.3 * FT8_TX).pop().unwrap();
+                assert!(near(arc.points[0], from) && !near(*arc.points.last().unwrap(), to), "contact {k} over {over}: growing from the sender");
+                // Later, its start has left the sender and its end is at the receiver.
+                let arc = ft8(t0 + 0.8 * FT8_TX).pop().unwrap();
+                assert!(!near(arc.points[0], from) && near(*arc.points.last().unwrap(), to), "contact {k} over {over}: wiped from the sender");
+            }
+            // Between contacts: just the map.
+            assert_eq!(ft8(k as f32 * per + FT8_TX * FT8_OVERS as f32 + 0.1).len(), LANDS.len());
+        }
+        let pairs: std::collections::HashSet<String> = (0..12).map(|k| format!("{:?}", ft8_pair(k))).collect();
+        assert!(pairs.len() >= 8, "contacts change from one to the next");
+        for i in 0..600 {
+            assert!(ft8(i as f32 * 0.1).iter().flat_map(|p| &p.points).all(|p| p.x.abs() <= 1.0 && p.y.abs() <= 1.0));
         }
     }
 
