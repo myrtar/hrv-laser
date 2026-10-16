@@ -143,7 +143,9 @@ shapes (a cuboctahedron station, a Cobra-style trader), not the game's data.
   laser, red when it isn't, and pulses red while the output isn't responding.
 - **Size**: show size (10–100 %, Setup tab slider, `size <pct>`, API `{"action": "size",
   "percent": 70}`, part of the calibration) × each item's own size (10–200 %, in the item
-  editor). In a group, the slot's size multiplies its members'. Takes use the show size.
+  editor). In a group, the slot's size multiplies its members'. Taking an item (a group
+  member's ▶, or the editor's Take now) keeps its size; other takes are at 100 %. The API
+  takes `"scale": 0.5` alongside the content.
   Size is applied before the path is planned, so smaller draws less ink and redraws a bit
   faster, but only a bit (the HRV shield: 16 Hz at 100 %, 21 Hz at 60 %), since the
   pauses and jumps between strokes don't shrink. Over 100 % content can run off the

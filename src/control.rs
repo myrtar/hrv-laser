@@ -35,8 +35,9 @@ pub enum CalOp {
 pub enum Command {
     /// Show this now, over the playlist, until released.
     Take(Content),
-    /// The same, with effects (from the web editor's "Take now").
-    TakeFx(Content, Effects),
+    /// The same, with effects and a size (× the show size), as an item has: from the web
+    /// editor's "Take now" and a group member's ▶.
+    TakeWith(Content, Effects, f32),
     /// End the take; the playlist carries on.
     Release,
     Next,

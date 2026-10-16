@@ -75,6 +75,8 @@ struct Playing {
     label: String,
     source: Box<dyn Source>,
     started: Instant,
+    /// A take's own size (items carry theirs in `item`).
+    take_scale: f32,
 }
 
 impl Playing {
@@ -233,7 +235,7 @@ impl Program {
         }
         let (show_scale, now) = (self.size, self.now());
         let p = self.take.as_mut().or(self.current.as_mut())?;
-        let item_scale = p.item.as_ref().map_or(1.0, |i| i.scale) * p.visit.as_ref().map_or(1.0, |v| v.scale);
+        let item_scale = p.item.as_ref().map_or(p.take_scale, |i| i.scale) * p.visit.as_ref().map_or(1.0, |v| v.scale);
         let t = p.elapsed(now);
         Some((p.source.as_mut(), t, show_scale * item_scale))
     }
@@ -316,18 +318,19 @@ impl Program {
     }
 
     pub fn take(&mut self, content: Content) -> Result<(), String> {
-        self.take_with(content, crate::source::Effects::default())
+        self.take_with(content, crate::source::Effects::default(), 1.0)
     }
 
     /// A take with effects. It has no end, so a CRT effect comes on but never switches off.
-    pub fn take_with(&mut self, content: Content, effects: crate::source::Effects) -> Result<(), String> {
+    /// `scale`: its own size, as an item's (× the show size).
+    pub fn take_with(&mut self, content: Content, effects: crate::source::Effects, scale: f32) -> Result<(), String> {
         let label = content.label(&self.store.read());
         let mut source = content.build(&self.cfg, &self.store).map_err(|e| format!("{e:#}"))?;
         if !effects.is_none() {
             source = Box::new(FxSource::open_ended(source, effects));
         }
         source.on_air();
-        self.take = Some(Playing { slot: None, item: None, visit: None, label, source, started: self.now() });
+        self.take = Some(Playing { slot: None, item: None, visit: None, label, source, started: self.now(), take_scale: scale });
         self.rest = None;
         Ok(())
     }
@@ -415,7 +418,7 @@ impl Program {
             source = Box::new(FxSource::new(source, item.effects.clone(), item.seconds, DEFAULT_SECONDS));
         }
         source.on_air();
-        Ok(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: self.now() })
+        Ok(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: self.now(), take_scale: 1.0 })
     }
 
     /// Starts a main-playlist item; a group slot starts a visit to its group.
@@ -653,6 +656,20 @@ mod tests {
         p.set_blackout(false);
         assert!(p.active().is_some());
         assert!(p.take(Content::Pattern { name: "nope".into() }).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn takes_and_items_draw_at_their_own_size_times_the_show_size() {
+        let (mut p, _store, dir) = program(vec![Item { scale: 0.5, ..text("a", 5.0) }]);
+        p.set_scale(0.8).unwrap();
+        p.update();
+        let size = |p: &mut Program| p.active().map(|(_, _, s)| s).unwrap();
+        assert!((size(&mut p) - 0.4).abs() < 1e-6, "playlist item: its 50 % × the show's 80 %");
+        p.take_with(Content::text("T"), Default::default(), 0.25).unwrap();
+        assert!((size(&mut p) - 0.2).abs() < 1e-6, "a take with a size: 25 % × 80 %");
+        p.take(Content::text("T")).unwrap();
+        assert!((size(&mut p) - 0.8).abs() < 1e-6, "a plain take: the show size");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

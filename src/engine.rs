@@ -113,7 +113,7 @@ impl Engine {
         };
         match cmd {
             Command::Take(content) => report(self.program.take(content)),
-            Command::TakeFx(content, effects) => report(self.program.take_with(content, effects)),
+            Command::TakeWith(content, effects, scale) => report(self.program.take_with(content, effects, scale)),
             Command::Release => {
                 self.program.release();
             }

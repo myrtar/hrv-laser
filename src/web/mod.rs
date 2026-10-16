@@ -254,7 +254,8 @@ async fn take(State(app): State<App>, Json(b): Json<PreviewBody>) -> ApiResult<S
     clean_content(&mut content)?;
     // Build once here so a bad take is reported to the DJ, not just logged on the Pi.
     content.build(&app.cfg, &app.store)?;
-    send(&app, if b.effects.is_none() { Command::Take(content) } else { Command::TakeFx(content, b.effects) })
+    let scale = b.scale.map_or(1.0, item_scale);
+    send(&app, if b.effects.is_none() && scale == 1.0 { Command::Take(content) } else { Command::TakeWith(content, b.effects, scale) })
 }
 
 /// Previews at the size the item will be drawn (its own size × the show's), with its effects.
@@ -308,6 +309,9 @@ struct PreviewBody {
     content: Content,
     #[serde(default)]
     effects: Effects,
+    /// For a take: its size, as an item's (× the show size). Default 1.
+    #[serde(default)]
+    scale: Option<f32>,
 }
 
 async fn preview_content(State(app): State<App>, Query(q): Query<PreviewQuery>, Json(b): Json<PreviewBody>) -> ApiResult<Response> {

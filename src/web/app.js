@@ -351,7 +351,7 @@ function renderList(list, items, group) {
         group
           ? h('button', {
             title: 'Show now as a take',
-            onclick: () => takeContent(item.effects ? Object.assign({}, item.content, { effects: item.effects }) : item.content),
+            onclick: () => takeContent(Object.assign({}, item.content, item.effects ? { effects: item.effects } : {}, { scale: item.scale === undefined ? 1 : item.scale })),
           }, '▶')
           : h('button', { title: 'Play now', onclick: () => control('play', { id: item.id }) }, '▶'),
         h('button', {
@@ -1221,7 +1221,7 @@ function wire() {
   const ed = $('#editor');
   $('#add-item').onclick = () => openEditor(null);
   $('#editor-cancel').onclick = closeEditor;
-  $('#editor-take').onclick = () => takeContent(contentWithEffects());
+  $('#editor-take').onclick = () => takeContent(Object.assign(contentWithEffects(), { scale: editorScale() }));
   ed.kind.addEventListener('change', () => {
     ed.seconds.value = DEFAULT_SECONDS[ed.kind.value];
     $('#fx').hidden = ed.kind.value === 'group';
