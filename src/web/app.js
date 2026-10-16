@@ -453,7 +453,14 @@ const ANIMATION_NOTES = {
   lightcycles: 'light cycles racing on a grid until one derezzes',
   rickroll: 'a crooner in shades and a trench coat dances under an archway (5 s loop)',
   smith: 'Smith chart: four antennas\' impedance sweeps draw in (20 s for all four)',
-  scope: 'oscilloscope: a clean sine, then AM, FM, BPSK, SSB two-tone, CW and FSK (21 s)',
+  scope: 'oscilloscope medley: each of the waveforms below for 3 s (21 s)',
+  sine: 'oscilloscope: a clean sine, drifting slowly',
+  am: 'oscilloscope: AM, the carrier swelling and shrinking',
+  fm: 'oscilloscope: FM, cycles bunching and spreading',
+  bpsk: 'oscilloscope: BPSK, the carrier flipping phase',
+  'two-tone': 'oscilloscope: SSB two-tone test, two tones beating',
+  keying: 'oscilloscope: CW keying, carrier bursts with soft edges',
+  fsk: 'oscilloscope: FSK, hopping between two tones',
 };
 /** What the editor is working on: the item (null = new) and its list (group id, null = playlist). */
 let editing = null;

@@ -12,7 +12,7 @@ use crate::font::{StrokeFont, CAP_HEIGHT};
 use crate::geom::{Drawing, Polyline, Vec2};
 
 pub const NAMES: &[&str] =
-    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom", "lightcycles", "rickroll", "smith", "scope"];
+    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom", "lightcycles", "rickroll", "smith", "scope", "sine", "am", "fm", "bpsk", "two-tone", "keying", "fsk"];
 
 pub fn build(name: &str) -> Result<Box<dyn Source>> {
     Ok(match name {
@@ -31,6 +31,13 @@ pub fn build(name: &str) -> Result<Box<dyn Source>> {
         "rickroll" => Box::new(Scene { name: "rickroll", draw: rickroll }),
         "smith" => Box::new(Scene { name: "smith", draw: smith }),
         "scope" => Box::new(Scene { name: "scope", draw: scope }),
+        "sine" => Box::new(Scene { name: "sine", draw: wave_sine }),
+        "am" => Box::new(Scene { name: "am", draw: wave_am }),
+        "fm" => Box::new(Scene { name: "fm", draw: wave_fm }),
+        "bpsk" => Box::new(Scene { name: "bpsk", draw: wave_bpsk }),
+        "two-tone" => Box::new(Scene { name: "two-tone", draw: wave_two_tone }),
+        "keying" => Box::new(Scene { name: "keying", draw: wave_keying }),
+        "fsk" => Box::new(Scene { name: "fsk", draw: wave_fsk }),
         _ => bail!("unknown animation {name:?} (expected one of {})", NAMES.join(", ")),
     })
 }
@@ -1303,14 +1310,19 @@ const SCOPE_MODE: f32 = 3.0;
 const SCOPE_SAMPLES: usize = 240;
 /// How fast modulated signals move across the screen, screens a second.
 const SCOPE_SCROLL: f32 = 0.25;
+/// Every waveform repeats exactly after this many screens (all its frequencies are whole
+/// cycles over it, and its symbol patterns repeat), so a trace that's been scrolling for
+/// hours wraps round seamlessly instead of losing precision.
+const SCOPE_PERIOD: f32 = 100.0;
 
 /// One waveform: y (−1..1) at `q`, a position along the signal in screen widths; the
 /// screen shows `q` from `scroll` to `scroll + 1`.
 type Wave = fn(f32) -> f32;
 
-/// On/off for symbol `k` of a pseudo-random message.
-fn bit(k: i64) -> bool {
-    rand01(k as u64 ^ 0x5eed) < 0.5
+/// On/off for symbol `k` of a pseudo-random message sent `per_screen` symbols a screen,
+/// repeating every `SCOPE_PERIOD` screens.
+fn bit(k: i64, per_screen: i64) -> bool {
+    rand01(k.rem_euclid(SCOPE_PERIOD as i64 * per_screen) as u64 ^ 0x5eed) < 0.5
 }
 
 /// The waveforms, in the order shown: a clean carrier, then modulations of it.
@@ -1326,7 +1338,7 @@ const WAVES: [Wave; 7] = [
         let k = (q * 4.0).floor() as i64;
         // Alternating, with about one symbol in three inverted at random: a flip at most
         // boundaries, so nearly every screen shows one, but not a regular pattern.
-        let flipped = (k.rem_euclid(2) == 1) != (rand01(k as u64 ^ 0xb95c) < 0.3);
+        let flipped = (k.rem_euclid(2) == 1) != (rand01(k.rem_euclid(SCOPE_PERIOD as i64 * 4) as u64 ^ 0xb95c) < 0.3);
         (TAU * 4.5 * q + if flipped { std::f32::consts::PI } else { 0.0 }).sin()
     },
     // SSB two-tone test: two close tones beating, the envelope pinching to nothing.
@@ -1335,25 +1347,20 @@ const WAVES: [Wave; 7] = [
     |q| {
         let (k, f) = ((q * 6.0).floor() as i64, (q * 6.0).fract());
         let edge = |x: f32| smoothstep(x / 0.15);
-        let on = |k| bit(k * 3 + 1);
+        let on = |k| bit(k, 6);
         let env = match (on(k - 1), on(k), on(k + 1)) {
             (_, false, _) => 0.0,
             (before, true, after) => (if before { 1.0 } else { edge(f) }) * (if after { 1.0 } else { edge(1.0 - f) }),
         };
         env * (TAU * 5.5 * q).sin()
     },
-    // FSK: two frequencies, switching without a jump in phase.
+    // FSK: two frequencies, switching without a jump in phase. Each symbol holds exactly
+    // one cycle of the low tone or two of the high, so every symbol starts at zero phase.
     |q| {
-        const SYMBOL: f32 = 0.2;
-        let freq = |k: i64| if bit(k * 5 + 2) { 6.0 } else { 3.0 };
+        const SYMBOL: f32 = 1.0 / 3.0;
         let k = (q / SYMBOL).floor() as i64;
-        // Phase so far: whole symbols from the start of the message, then this one.
-        let mut phase = 0.0;
-        for j in 0..k {
-            phase += freq(j) * SYMBOL;
-        }
-        phase += freq(k) * (q - k as f32 * SYMBOL);
-        (TAU * phase).sin()
+        let freq = if bit(k, 3) { 6.0 } else { 3.0 };
+        (TAU * freq * (q - k as f32 * SYMBOL)).sin()
     },
 ];
 
@@ -1374,32 +1381,51 @@ fn simplify_line(pts: &[Vec2], tol: f32) -> Vec<Vec2> {
     out
 }
 
-/// Corner brackets marking the screen (a full graticule would eat the scan budget).
-fn scope_frame(out: &mut Vec<Polyline>) {
-    let (x, y, arm) = (0.95, 0.62, 0.12);
-    for (sx, sy) in [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
-        out.push(Polyline::open(vec![v(sx * x, sy * (y - arm)), v(sx * x, sy * y), v(sx * (x - arm), sy * y)]));
-    }
-}
-
-/// An oscilloscope: a clean sine, then the same carrier modulated as AM, FM, BPSK, an SSB
-/// two-tone test, keyed CW and FSK, each scrolling by as a live signal would.
-fn scope(t: f32) -> Vec<Polyline> {
-    let k = (t / SCOPE_MODE) as usize % WAVES.len();
-    let (wave, u) = (WAVES[k], t % SCOPE_MODE);
-    // The clean carrier drifts slowly, as an untriggered trace does; the rest scroll. Each
-    // on its own clock, so FSK's running phase stays a short sum however long it's up.
-    let scroll = if k == 0 { u * 0.05 } else { u * SCOPE_SCROLL };
-    let mut out = Vec::new();
-    scope_frame(&mut out);
+/// One waveform across the screen, `scroll` screens along the signal.
+fn scope_trace(wave: Wave, scroll: f32) -> Vec<Polyline> {
     let trace: Vec<Vec2> = (0..=SCOPE_SAMPLES)
         .map(|i| {
             let s = i as f32 / SCOPE_SAMPLES as f32;
             v(-SCOPE_W + 2.0 * SCOPE_W * s, SCOPE_A * wave(scroll + s))
         })
         .collect();
-    out.push(Polyline::open(simplify_line(&trace, 0.002)));
-    out
+    vec![Polyline::open(simplify_line(&trace, 0.002))]
+}
+
+/// How far along a waveform shown on its own is: the clean carrier drifts slowly, as an
+/// untriggered trace does; modulated ones scroll by like a live signal.
+fn scope_scroll(k: usize, t: f32) -> f32 {
+    (t * if k == 0 { 0.05 } else { SCOPE_SCROLL }) % SCOPE_PERIOD
+}
+
+/// An oscilloscope: a clean sine, then the same carrier modulated as AM, FM, BPSK, an SSB
+/// two-tone test, keyed CW and FSK, 3 s each, each from the start of its own signal.
+fn scope(t: f32) -> Vec<Polyline> {
+    let k = (t / SCOPE_MODE) as usize % WAVES.len();
+    scope_trace(WAVES[k], scope_scroll(k, t % SCOPE_MODE))
+}
+
+/// Each waveform on its own, running on.
+fn wave_sine(t: f32) -> Vec<Polyline> {
+    scope_trace(WAVES[0], scope_scroll(0, t))
+}
+fn wave_am(t: f32) -> Vec<Polyline> {
+    scope_trace(WAVES[1], scope_scroll(1, t))
+}
+fn wave_fm(t: f32) -> Vec<Polyline> {
+    scope_trace(WAVES[2], scope_scroll(2, t))
+}
+fn wave_bpsk(t: f32) -> Vec<Polyline> {
+    scope_trace(WAVES[3], scope_scroll(3, t))
+}
+fn wave_two_tone(t: f32) -> Vec<Polyline> {
+    scope_trace(WAVES[4], scope_scroll(4, t))
+}
+fn wave_keying(t: f32) -> Vec<Polyline> {
+    scope_trace(WAVES[5], scope_scroll(5, t))
+}
+fn wave_fsk(t: f32) -> Vec<Polyline> {
+    scope_trace(WAVES[6], scope_scroll(6, t))
 }
 
 // ---------- pong ----------
@@ -1776,7 +1802,15 @@ mod tests {
         });
         assert!(flips.count() >= 10, "BPSK flips at most boundaries");
         // Clean, simplified: few points on straight runs, but a smooth sine.
-        assert!(scope(0.5)[4].points.len() < 200);
+        assert!(scope(0.5)[0].points.len() < 200);
+        assert_eq!(scope(0.5).len(), 1, "just the trace: no frame");
+        // Wraps round seamlessly: the same picture one period on.
+        for (k, w) in WAVES.iter().enumerate() {
+            for i in 0..=100 {
+                let q = i as f32 / 37.0;
+                assert!((w(q) - w(q + SCOPE_PERIOD)).abs() < 2e-3, "wave {k} at {q}");
+            }
+        }
     }
 
     #[test]
