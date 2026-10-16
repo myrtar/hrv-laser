@@ -114,6 +114,9 @@ impl HeliosConfig {
 pub struct Info {
     pub name: String,
     pub firmware: u32,
+    /// Where it is on USB ("bus 1 address 3"). The address changes when the device
+    /// restarts (or is replugged) and is detected again.
+    pub place: String,
 }
 
 /// The device as the DAC sees it, so the logic here can be tested without one.
@@ -226,7 +229,12 @@ impl HeliosDac {
             match (self.open)() {
                 Ok((mut link, info)) => {
                     if link.command(CMD_SHUTTER, 1).is_ok() {
-                        eprintln!("helios: reconnected ({}, firmware {}) in {} ms", info.name, info.firmware, t.elapsed().as_millis());
+                        let restarted = if info.place != self.info.place {
+                            format!("; it had restarted or been replugged (USB {} before, {} now)", self.info.place, info.place)
+                        } else {
+                            String::from("; same USB address, so it didn't restart")
+                        };
+                        eprintln!("helios: reconnected ({}, firmware {}) in {} ms{restarted}", info.name, info.firmware, t.elapsed().as_millis());
                         self.info = info;
                         self.link = Some(link);
                         self.reconnects += 1;
@@ -309,13 +317,20 @@ impl HeliosDac {
             }
             Err(e) => {
                 self.next_ask = None;
+                let reset = reset.map_or(String::new(), |(took, _)| format!(", a reset of its USB interface ({} ms) didn't help", took.as_millis()));
                 eprintln!(
-                    "helios: {e:#} after {} ms ({busy} busy answers, {failed} failed checks{}; {since_last}, {} frames sent); reconnecting",
+                    "helios: {e:#} after {} ms ({busy} busy answers, {failed} failed checks{}{reset}; {since_last}, {} frames sent); reconnecting",
                     start.elapsed().as_millis(),
                     last_error.map_or(String::new(), |e| format!(", last: {e}")),
                     self.frames_sent,
                 );
+                // Letting go of a stuck device can itself take a while; say so if it does.
+                let t = Instant::now();
                 self.link = None;
+                let closing = t.elapsed();
+                if closing > Duration::from_millis(100) {
+                    eprintln!("helios: letting go of it took {} ms", closing.as_millis());
+                }
                 self.retry_at = Instant::now() + Duration::from_millis(250);
                 self.pacer = Pacer::new(self.pps);
                 self.pacer.wait_points(points.len());
@@ -451,7 +466,8 @@ mod usb {
                 .ask(CMD_NAME)
                 .map(|r| String::from_utf8_lossy(&r[1..r.iter().skip(1).position(|&b| b == 0).map_or(r.len(), |n| n + 1)]).trim().to_string())
                 .unwrap_or_default();
-            Ok((usb, Info { name, firmware }))
+            let place = format!("bus {} address {}", info.bus_id(), info.device_address());
+            Ok((usb, Info { name, firmware, place }))
         }
 
         fn eps(&mut self) -> Result<&mut Endpoints> {
@@ -558,6 +574,9 @@ mod usb {
             let mut last = None;
             for d in &found {
                 match Usb::open(d) {
+                    // Opened, but not answering: still starting up after a restart. Treated as
+                    // not there yet, so it's tried again rather than used half-awake.
+                    Ok((_, info)) if info.firmware == 0 => last = Some(anyhow!("found at {}, but not answering yet", info.place)),
                     Ok((usb, info)) if name.is_empty() || info.name == name => return Ok((Box::new(usb) as Box<dyn Link>, info)),
                     Ok((_, info)) => last = Some(anyhow!("found {:?}, not {name:?}", info.name)),
                     Err(e) => last = Some(e),
@@ -662,7 +681,7 @@ mod tests {
                 bail!("no Helios DAC on USB");
             }
             f.opens += 1;
-            Ok((Box::new(FakeLink(s.clone())) as Box<dyn Link>, Info { name: "Test".into(), firmware: 6 }))
+            Ok((Box::new(FakeLink(s.clone())) as Box<dyn Link>, Info { name: "Test".into(), firmware: 6, place: "bus 1 address 3".into() }))
         });
         (state, open)
     }
