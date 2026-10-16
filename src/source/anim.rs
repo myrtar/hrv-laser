@@ -12,7 +12,7 @@ use crate::font::{StrokeFont, CAP_HEIGHT};
 use crate::geom::{Drawing, Polyline, Vec2};
 
 pub const NAMES: &[&str] =
-    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom", "lightcycles", "rickroll", "smith"];
+    &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom", "lightcycles", "rickroll", "smith", "scope"];
 
 pub fn build(name: &str) -> Result<Box<dyn Source>> {
     Ok(match name {
@@ -30,6 +30,7 @@ pub fn build(name: &str) -> Result<Box<dyn Source>> {
         "lightcycles" => Box::new(Scene { name: "lightcycles", draw: lightcycles }),
         "rickroll" => Box::new(Scene { name: "rickroll", draw: rickroll }),
         "smith" => Box::new(Scene { name: "smith", draw: smith }),
+        "scope" => Box::new(Scene { name: "scope", draw: scope }),
         _ => bail!("unknown animation {name:?} (expected one of {})", NAMES.join(", ")),
     })
 }
@@ -1203,10 +1204,9 @@ fn gamma(z: C) -> C {
     z.sub(c(1.0, 0.0)).div(z.add(c(1.0, 0.0)))
 }
 
-/// An antenna as the analyzer sees it: a label, the sweep either side of the centre
-/// frequency as a fraction, and its impedance across the sweep (`f` = frequency / centre).
+/// An antenna as the analyzer sees it: the sweep either side of the centre frequency as a
+/// fraction, and its impedance across the sweep (`f` = frequency / centre).
 struct Antenna {
-    name: &'static str,
     span: f32,
     z: fn(f32) -> C,
 }
@@ -1218,13 +1218,12 @@ fn series_rlc(r: f32, q: f32, f: f32) -> C {
 
 const ANTENNAS: [Antenna; 4] = [
     // Half-wave dipole: about 73 ohms at resonance, an arc round the r = 1.46 circle.
-    Antenna { name: "2M DIPOLE", span: 0.05, z: |f| series_rlc(73.0, 9.0, f) },
+    Antenna { span: 0.05, z: |f| series_rlc(73.0, 9.0, f) },
     // Quarter-wave ground plane: about 36 ohms, an arc inside the r = 1 circle.
-    Antenna { name: "GROUND PLANE", span: 0.05, z: |f| series_rlc(36.0, 7.0, f) },
+    Antenna { span: 0.05, z: |f| series_rlc(36.0, 7.0, f) },
     // A 25-ohm yagi brought to 50 through an L-network (series L, shunt C): the trace
     // loops through the middle of the chart, a perfect match at the design frequency.
     Antenna {
-        name: "MATCHED YAGI",
         span: 0.06,
         z: |f| {
             let z1 = series_rlc(25.0, 10.0, f).add(c(0.0, 25.0 * f));
@@ -1235,7 +1234,6 @@ const ANTENNAS: [Antenna; 4] = [
     // An 80 m dipole swept wide through about 30 m of coax: the line turns the trace round
     // the chart as frequency rises, and its loss pulls it in, a spiral towards the middle.
     Antenna {
-        name: "80M VIA COAX",
         span: 0.3,
         z: |f| {
             let g = gamma(series_rlc(60.0, 12.0, f));
@@ -1262,15 +1260,13 @@ fn smith_grid(out: &mut Vec<Polyline>) {
 
 const SMITH_DRAW: f32 = 3.5;
 const SMITH_HOLD: f32 = 1.5;
-const SMITH_CARD: f32 = 1.5;
 const SMITH_SAMPLES: usize = 120;
 
 /// A Smith chart, with antennas' impedance sweeps drawing in one after another, as on an
-/// antenna analyzer: a marker runs along each, then sits on its best match with the SWR
-/// circle through it; then a card with the antenna's name and that SWR. Text has a card of
-/// its own: the chart and a trace already fill the scan budget.
+/// antenna analyzer: a marker runs along each, then the SWR circle through its best match
+/// shows for a moment. No text: it's there for the look.
 fn smith(t: f32) -> Vec<Polyline> {
-    let per = SMITH_DRAW + SMITH_HOLD + SMITH_CARD;
+    let per = SMITH_DRAW + SMITH_HOLD;
     let k = (t / per) as usize % ANTENNAS.len();
     let u = t % per;
     let ant = &ANTENNAS[k];
@@ -1279,12 +1275,6 @@ fn smith(t: f32) -> Vec<Polyline> {
         .collect();
     let best = *sweep.iter().min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap();
     let mut out = Vec::new();
-    if u >= SMITH_DRAW + SMITH_HOLD {
-        let swr = (1.0 + best.abs()) / (1.0 - best.abs()).max(1e-3);
-        out.extend(label(ant.name, v(0.0, 0.15), 0.12));
-        out.extend(label(&format!("SWR {:.1}", swr.min(99.0)), v(0.0, -0.15), 0.12));
-        return out;
-    }
     smith_grid(&mut out);
     let shown = (smoothstep(u / SMITH_DRAW) * SMITH_SAMPLES as f32).round() as usize;
     if shown > 0 {
@@ -1300,6 +1290,115 @@ fn smith(t: f32) -> Vec<Polyline> {
         // A perfect match: the marker sits in the middle.
         out.push(marker(best));
     }
+    out
+}
+
+// ---------- oscilloscope ----------
+
+/// Half the trace's width and its peak height.
+const SCOPE_W: f32 = 0.9;
+const SCOPE_A: f32 = 0.4;
+const SCOPE_MODE: f32 = 3.0;
+/// Plenty a cycle at the fastest carrier; points on straight stretches are dropped after.
+const SCOPE_SAMPLES: usize = 240;
+/// How fast modulated signals move across the screen, screens a second.
+const SCOPE_SCROLL: f32 = 0.25;
+
+/// One waveform: y (−1..1) at `q`, a position along the signal in screen widths; the
+/// screen shows `q` from `scroll` to `scroll + 1`.
+type Wave = fn(f32) -> f32;
+
+/// On/off for symbol `k` of a pseudo-random message.
+fn bit(k: i64) -> bool {
+    rand01(k as u64 ^ 0x5eed) < 0.5
+}
+
+/// The waveforms, in the order shown: a clean carrier, then modulations of it.
+const WAVES: [Wave; 7] = [
+    // Clean: three cycles.
+    |q| (TAU * 3.0 * q).sin(),
+    // AM, 80 %: the carrier's height follows a slower tone.
+    |q| (1.0 + 0.8 * (TAU * 1.2 * q).sin()) / 1.8 * (TAU * 6.0 * q).sin(),
+    // FM: the cycles bunch up and spread out as the frequency swings.
+    |q| (TAU * 4.0 * q + 5.0 * (TAU * q).sin()).sin(),
+    // BPSK: the carrier flips half a cycle at most symbol boundaries.
+    |q| {
+        let k = (q * 4.0).floor() as i64;
+        // Alternating, with about one symbol in three inverted at random: a flip at most
+        // boundaries, so nearly every screen shows one, but not a regular pattern.
+        let flipped = (k.rem_euclid(2) == 1) != (rand01(k as u64 ^ 0xb95c) < 0.3);
+        (TAU * 4.5 * q + if flipped { std::f32::consts::PI } else { 0.0 }).sin()
+    },
+    // SSB two-tone test: two close tones beating, the envelope pinching to nothing.
+    |q| 0.5 * ((TAU * 5.5 * q).sin() + (TAU * 7.0 * q).sin()),
+    // CW: the carrier keyed on and off, with shaped edges (no key clicks).
+    |q| {
+        let (k, f) = ((q * 6.0).floor() as i64, (q * 6.0).fract());
+        let edge = |x: f32| smoothstep(x / 0.15);
+        let on = |k| bit(k * 3 + 1);
+        let env = match (on(k - 1), on(k), on(k + 1)) {
+            (_, false, _) => 0.0,
+            (before, true, after) => (if before { 1.0 } else { edge(f) }) * (if after { 1.0 } else { edge(1.0 - f) }),
+        };
+        env * (TAU * 5.5 * q).sin()
+    },
+    // FSK: two frequencies, switching without a jump in phase.
+    |q| {
+        const SYMBOL: f32 = 0.2;
+        let freq = |k: i64| if bit(k * 5 + 2) { 6.0 } else { 3.0 };
+        let k = (q / SYMBOL).floor() as i64;
+        // Phase so far: whole symbols from the start of the message, then this one.
+        let mut phase = 0.0;
+        for j in 0..k {
+            phase += freq(j) * SYMBOL;
+        }
+        phase += freq(k) * (q - k as f32 * SYMBOL);
+        (TAU * phase).sin()
+    },
+];
+
+/// Douglas-Peucker on an open line: drops points within `tol` of the line through their
+/// neighbours, so straight stretches cost two points and curves keep their detail.
+fn simplify_line(pts: &[Vec2], tol: f32) -> Vec<Vec2> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let (a, b) = (pts[0], pts[pts.len() - 1]);
+    let (k, d) = pts[1..pts.len() - 1].iter().enumerate().map(|(k, &p)| (k + 1, seg_dist(p, a, b))).fold((0, 0.0), |m, x| if x.1 > m.1 { x } else { m });
+    if d <= tol {
+        return vec![a, b];
+    }
+    let mut out = simplify_line(&pts[..=k], tol);
+    out.pop();
+    out.extend(simplify_line(&pts[k..], tol));
+    out
+}
+
+/// Corner brackets marking the screen (a full graticule would eat the scan budget).
+fn scope_frame(out: &mut Vec<Polyline>) {
+    let (x, y, arm) = (0.95, 0.62, 0.12);
+    for (sx, sy) in [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        out.push(Polyline::open(vec![v(sx * x, sy * (y - arm)), v(sx * x, sy * y), v(sx * (x - arm), sy * y)]));
+    }
+}
+
+/// An oscilloscope: a clean sine, then the same carrier modulated as AM, FM, BPSK, an SSB
+/// two-tone test, keyed CW and FSK, each scrolling by as a live signal would.
+fn scope(t: f32) -> Vec<Polyline> {
+    let k = (t / SCOPE_MODE) as usize % WAVES.len();
+    let (wave, u) = (WAVES[k], t % SCOPE_MODE);
+    // The clean carrier drifts slowly, as an untriggered trace does; the rest scroll. Each
+    // on its own clock, so FSK's running phase stays a short sum however long it's up.
+    let scroll = if k == 0 { u * 0.05 } else { u * SCOPE_SCROLL };
+    let mut out = Vec::new();
+    scope_frame(&mut out);
+    let trace: Vec<Vec2> = (0..=SCOPE_SAMPLES)
+        .map(|i| {
+            let s = i as f32 / SCOPE_SAMPLES as f32;
+            v(-SCOPE_W + 2.0 * SCOPE_W * s, SCOPE_A * wave(scroll + s))
+        })
+        .collect();
+    out.push(Polyline::open(simplify_line(&trace, 0.002)));
     out
 }
 
@@ -1654,6 +1753,30 @@ mod tests {
                 assert!(gamma((a.z)(1.0 - a.span + 2.0 * a.span * i as f32 / SMITH_SAMPLES as f32)).abs() <= 1.0);
             }
         }
+    }
+
+    #[test]
+    fn scope_waveforms_stay_on_screen_and_modulate() {
+        for (k, w) in WAVES.iter().enumerate() {
+            for i in 0..=1000 {
+                let y = w(i as f32 / 250.0);
+                assert!(y.abs() <= 1.0 + 1e-4, "wave {k} at {i}: {y}");
+            }
+        }
+        // AM's peaks rise and fall; CW goes quiet between elements; BPSK flips phase.
+        let peak = |w: Wave, from: f32| (0..60).map(|i| w(from + i as f32 / 600.0).abs()).fold(0.0, f32::max);
+        let am: Vec<f32> = (0..10).map(|j| peak(WAVES[1], j as f32 * 0.1)).collect();
+        assert!(am.iter().cloned().fold(0.0, f32::max) - am.iter().cloned().fold(1.0, f32::min) > 0.5, "AM envelope {am:?}");
+        assert!((0..30).any(|j| peak(WAVES[5], j as f32 / 6.0 + 0.04) < 1e-3), "CW has gaps");
+        let flips = (1..40).filter(|&k| {
+            let at = |q: f32| WAVES[3](q);
+            let edge = k as f32 / 4.0;
+            // Just either side of a boundary: same carrier phase unless the symbol flipped.
+            (at(edge - 1e-3) - at(edge + 1e-3)).abs() > 0.1
+        });
+        assert!(flips.count() >= 10, "BPSK flips at most boundaries");
+        // Clean, simplified: few points on straight runs, but a smooth sine.
+        assert!(scope(0.5)[4].points.len() < 200);
     }
 
     #[test]

@@ -106,7 +106,8 @@ Animations (each kept under ~800 points a frame, 25–55 Hz at 20K pps):
 | `headroom` | an 80s CG talking-head homage: angular head, shades, talking grin, the stutter, a sweeping background |
 | `snow` | static over the whole field (`static` has the TV around it) |
 | `lightcycles` | TRON homage: two light cycles race on a perspective grid, walls of light behind them, until one is boxed in and derezzes; a new race every 10 s; seen from off to one side so no rider ever heads straight at the camera |
-| `smith` | a Smith chart (edge, real axis, r = 1 circle, ±j1 arcs) where four antennas' impedance sweeps draw in as on an analyzer: a 2 m dipole, a ground plane, an L-matched yagi looping through the centre, and an 80 m dipole seen through coax spiralling inward; each holds with its SWR circle, then a card with its name and SWR (6.5 s each, 26 s for all four) |
+| `smith` | a Smith chart (edge, real axis, r = 1 circle, ±j1 arcs) where four antennas' impedance sweeps draw in as on an analyzer: a 2 m dipole, a ground plane, an L-matched yagi looping through the centre, and an 80 m dipole seen through coax spiralling inward; each holds with its SWR circle (5 s each, 20 s for all four); no text |
+| `scope` | an oscilloscope trace inside corner brackets: a clean sine, then AM, FM, BPSK, an SSB two-tone test, keyed CW and FSK, each scrolling by as a live signal (3 s each, 21 s for all seven); no text |
 | `rickroll` | 80s pop video homage (original drawing): a crooner with a pompadour, shades and a trench coat under a stone archway, singing, doing the side-to-side shuffle, then pointing at you; a seamless 5 s loop |
 
 The starter show's shuffled ANIMATIONS group plays one each time round, including a
