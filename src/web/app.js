@@ -446,7 +446,7 @@ const DEFAULT_SECONDS = { text: 5, marquee: 0, cw: 0, pings: 20, countdown: 5, l
 const ANIMATION_NOTES = {
   tower: 'radio tower with rippling waves', rain: 'digital rain', pong: 'computer vs computer pong',
   static: 'TV full of static', scanlines: 'rolling CRT scanlines with glitches',
-  lissajous: 'turning oscilloscope figure', spectrum: 'spectrum analyzer with a frequency hopper',
+  lissajous: 'oscilloscope figure turning continuously', spectrum: 'spectrum analyzer with a frequency hopper',
   docking: 'Cobra docking at a spinning Coriolis station',
   snow: 'static over the whole field', dancer: 'the spinning dancer illusion: which way is she turning?',
   headroom: '80s CG talking head with a stutter',

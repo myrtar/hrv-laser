@@ -246,17 +246,32 @@ fn scanlines(t: f32) -> Vec<Polyline> {
 // ---------- lissajous ----------
 
 /// The 3:2 oscilloscope figure, its phase drifting so it seems to turn in 3D.
+///
+/// The sliding phase is what makes it turn: it's the flat view of a curve wound round a
+/// spinning cylinder. Seen exactly side on, the cylinder's front and back strands line up
+/// four times a turn, and the figure collapses into an open curve traced out and back,
+/// which looks like it breaks and reverses. Tilting the cylinder a little towards the
+/// viewer (some of its depth showing as height) keeps the strands apart, so it turns
+/// one way, continuously.
 fn lissajous(t: f32) -> Vec<Polyline> {
-    const SAMPLES: usize = 160;
-    let phase = t * 0.6;
-    vec![Polyline::closed(
-        (0..SAMPLES)
-            .map(|i| {
-                let th = TAU * i as f32 / SAMPLES as f32;
-                v(0.75 * (3.0 * th + phase).sin(), 0.75 * (2.0 * th).sin())
-            })
-            .collect(),
-    )]
+    vec![Polyline::closed(lissajous_points(t * LISSAJOUS_TURN))]
+}
+
+const LISSAJOUS_SAMPLES: usize = 160;
+/// Phase speed, radians a second: a full turn every 10.5 s.
+const LISSAJOUS_TURN: f32 = 0.6;
+const LISSAJOUS_SIZE: f32 = 0.75;
+/// How much of the cylinder's depth shows as height.
+const LISSAJOUS_TILT: f32 = 0.2;
+
+fn lissajous_points(phase: f32) -> Vec<Vec2> {
+    (0..LISSAJOUS_SAMPLES)
+        .map(|i| {
+            let th = TAU * i as f32 / LISSAJOUS_SAMPLES as f32;
+            let a = 3.0 * th + phase;
+            v(LISSAJOUS_SIZE * a.sin(), (LISSAJOUS_SIZE - LISSAJOUS_TILT) * (2.0 * th).sin() + LISSAJOUS_TILT * a.cos())
+        })
+        .collect()
 }
 
 // ---------- spectrum analyzer ----------
@@ -2016,6 +2031,30 @@ mod tests {
         assert!(pairs.len() >= 8, "contacts change from one to the next");
         for i in 0..600 {
             assert!(ft8(i as f32 * 0.1).iter().flat_map(|p| &p.points).all(|p| p.x.abs() <= 1.0 && p.y.abs() <= 1.0));
+        }
+    }
+
+    #[test]
+    fn lissajous_turns_continuously_without_folding_flat() {
+        // A figure that folds flat retraces itself: some reflection of the curve parameter
+        // (θ to c − θ) lands every point back on the curve. Check every phase of a turn,
+        // including 45°, where the untilted figure did exactly that.
+        let point = |th: f32, phase: f32| {
+            let a = 3.0 * th + phase;
+            v(LISSAJOUS_SIZE * a.sin(), (LISSAJOUS_SIZE - LISSAJOUS_TILT) * (2.0 * th).sin() + LISSAJOUS_TILT * a.cos())
+        };
+        for deg in (0..360).step_by(5) {
+            let phase = (deg as f32).to_radians();
+            let closest = (0..180)
+                .map(|k| TAU * k as f32 / 180.0)
+                .map(|c| (0..60).map(|i| TAU * i as f32 / 60.0).map(|th| point(th, phase).dist(point(c - th, phase))).fold(0.0, f32::max))
+                .fold(f32::MAX, f32::min);
+            assert!(closest > 0.2, "at {deg}° it nearly folds flat ({closest})");
+        }
+        // A seamless loop: one full turn later, the same picture.
+        let turn = TAU / LISSAJOUS_TURN;
+        for (a, b) in lissajous(1.3)[0].points.iter().zip(&lissajous(1.3 + turn)[0].points) {
+            assert!(a.dist(*b) < 1e-3);
         }
     }
 
