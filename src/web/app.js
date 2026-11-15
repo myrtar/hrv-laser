@@ -1147,13 +1147,57 @@ function onPoints(buf) {
   if (scope.queue.length > 60000) scope.queue.splice(0, scope.queue.length - 60000);
 }
 
-/** Phosphor-style: old strokes fade, new ones add light. */
-function drawScope() {
+/** The scope's background colour, which old strokes fade back to. */
+const SCOPE_BG = [2, 4, 3];
+/** How faint a pixel has to be (levels above the background, every channel) to count as a
+ *  leftover shadow rather than part of the live trace. */
+const SHADOW_LEVELS = 20;
+/** Seconds for the sweep to cover the whole screen once; each pass takes shadows down a
+ *  level, so even the brightest of them (20 levels) is black in 20 passes = 28 s. */
+const SHADOW_PASS_SECONDS = 1.4;
+
+/**
+ * Clears the shadows the fade leaves behind. Fading a quarter of the way to the
+ * background each frame stalls a couple of levels above it (in 8-bit colour, a quarter of
+ * 2 rounds to nothing), which shows as gray ghosts in a dark room. This walks down the
+ * screen a band of rows at a time, stepping faint pixels a level closer to black.
+ */
+function decayShadows(ctx, w, ht, now) {
+  // Ten times a second, not every frame: reading pixels back can stall the graphics.
+  if (scope.shadowAt && now - scope.shadowAt < 100) return;
+  const rows = Math.max(1, Math.ceil(ht * Math.min(1, (now - (scope.shadowAt || now)) / 1000 / SHADOW_PASS_SECONDS)));
+  scope.shadowAt = now;
+  const y = scope.shadowRow || 0;
+  const band = Math.min(rows, ht - y);
+  if (band <= 0 || w <= 0) {
+    scope.shadowRow = 0;
+    return;
+  }
+  const img = ctx.getImageData(0, y, w, band);
+  const d = img.data;
+  const [br, bg, bb] = SCOPE_BG;
+  let changed = false;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    if ((r > br || g > bg || b > bb) && r <= br + SHADOW_LEVELS && g <= bg + SHADOW_LEVELS && b <= bb + SHADOW_LEVELS) {
+      d[i] = r > br ? r - 1 : br;
+      d[i + 1] = g > bg ? g - 1 : bg;
+      d[i + 2] = b > bb ? b - 1 : bb;
+      changed = true;
+    }
+  }
+  if (changed) ctx.putImageData(img, 0, y);
+  scope.shadowRow = y + band >= ht ? 0 : y + band;
+}
+
+/** Phosphor-style: old strokes fade, new ones add light; their shadows are gone in 30 s. */
+function drawScope(now) {
   const { canvas, ctx } = scope;
   const w = canvas.width, ht = canvas.height;
   ctx.globalCompositeOperation = 'source-over';
-  ctx.fillStyle = 'rgba(2, 4, 3, 0.25)';
+  ctx.fillStyle = `rgba(${SCOPE_BG.join(', ')}, 0.25)`;
   ctx.fillRect(0, 0, w, ht);
+  decayShadows(ctx, w, ht, now || performance.now());
   if (scope.view === 'dac') {
     ctx.setLineDash([4, 6]);
     ctx.lineWidth = 1;
