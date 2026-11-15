@@ -611,7 +611,7 @@ mod tests {
     fn cycles_skips_disabled_and_unplayable_and_wraps() {
         let mut off = text("b", 1.0);
         off.enabled = false;
-        let orphan = Item { id: "c".into(), enabled: true, seconds: 1.0, scale: 1.0, effects: Default::default(), content: Content::Countdown { event: "gone".into(), after_text: "X".into() } };
+        let orphan = Item { id: "c".into(), enabled: true, seconds: 1.0, scale: 1.0, effects: Default::default(), content: Content::Countdown { event: "gone".into(), after_text: "X".into(), font: None } };
         let (mut p, _store, dir) = program(vec![text("a", 1.0), off, orphan, text("d", 1.0)]);
         assert!(p.update());
         assert_eq!(on(&p).as_deref(), Some("a"));

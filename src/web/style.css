@@ -98,6 +98,10 @@ label.chk input { width: auto; margin: 0; }
 .slider { margin: 12px 0; }
 fieldset.fx { border: 1px solid var(--line); border-radius: 8px; margin: 4px 0 10px; padding: 8px 12px; }
 fieldset.fx legend { color: var(--muted); font-size: 13px; padding: 0 4px; }
+/* Font: Hershey | Laser, side by side. */
+fieldset.font-switch { border: 1px solid var(--line); border-radius: 8px; margin: 4px 0 10px; padding: 6px 12px; display: flex; gap: 18px; }
+fieldset.font-switch legend { color: var(--muted); font-size: 13px; padding: 0 4px; }
+fieldset.font-switch label.chk { margin: 0; }
 label.look span { display: flex; justify-content: space-between; }
 label.look b { color: var(--text); font-weight: 500; }
 label.look input[type=range] { padding: 0; border: 0; background: transparent; accent-color: var(--accent); }

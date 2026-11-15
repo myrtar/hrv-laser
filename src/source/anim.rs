@@ -83,9 +83,14 @@ pub(crate) fn rand01(seed: u64) -> f32 {
     (hash(seed) >> 40) as f32 / (1u64 << 24) as f32
 }
 
-/// Text centred on `at`, caps `height` tall.
+/// Text centred on `at`, caps `height` tall, in the default font.
 pub(crate) fn label(text: &str, at: Vec2, height: f32) -> Vec<Polyline> {
-    let (strokes, width) = StrokeFont::text().layout(text);
+    label_in(StrokeFont::text(), text, at, height)
+}
+
+/// Text centred on `at`, caps `height` tall.
+pub(crate) fn label_in(font: &StrokeFont, text: &str, at: Vec2, height: f32) -> Vec<Polyline> {
+    let (strokes, width) = font.layout(text);
     let k = height / CAP_HEIGHT;
     strokes
         .into_iter()

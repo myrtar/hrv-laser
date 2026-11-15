@@ -337,9 +337,9 @@ impl Show {
                 item("invite", 0.0, Content::marquee("FOX HUNT AND ANTENNA BUILDING CONTEST TODAY")),
                 // One animation each time round.
                 item("animations", 0.0, Content::Group { group: "animations".into(), count: 1 }),
-                item("foxhunt-clock", 5.0, Content::Countdown { event: "foxhunt".into(), after_text: default_after() }),
+                item("foxhunt-clock", 5.0, Content::Countdown { event: "foxhunt".into(), after_text: default_after(), font: None }),
                 item("foxhunt-board", 0.0, Content::board("foxhunt", 5)),
-                item("antenna-clock", 5.0, Content::Countdown { event: "antenna".into(), after_text: default_after() }),
+                item("antenna-clock", 5.0, Content::Countdown { event: "antenna".into(), after_text: default_after(), font: None }),
                 item("antenna-board", 0.0, Content::board("antenna", 5)),
                 // One of the extras each time round.
                 item("variety", 0.0, Content::Group { group: "variety".into(), count: 1 }),
@@ -384,7 +384,7 @@ impl Show {
                         item("more-wire", 0.0, Content::marquee("ANTENNAS: THE ONLY HOBBY WHERE MORE WIRE IS THE ANSWER")),
                         item("tower", 0.0, Content::marquee("NOW RECRUITING: VOLUNTEER TOWER CLIMBERS")),
                         item("qrv", 5.0, Content::text("QRV?")),
-                        item("cq", 0.0, Content::Cw { text: "CQ CQ DE K0HRV K".into(), wpm: 15.0 }),
+                        item("cq", 0.0, Content::Cw { text: "CQ CQ DE K0HRV K".into(), wpm: 15.0, font: None }),
                         item("spin", 6.0, Content::Pattern { name: "spin".into() }),
                     ],
                 },

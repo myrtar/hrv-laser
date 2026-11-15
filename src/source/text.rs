@@ -45,7 +45,7 @@ pub fn lines(text: &str) -> Vec<&str> {
 /// Lines of text centred in the field, each line centred on its own, shrunk to fit.
 /// Normalized units.
 pub fn block(lines: &[&str], cfg: &TextConfig) -> Vec<Polyline> {
-    let font = StrokeFont::text();
+    let font = StrokeFont::named(cfg.font);
     let laid: Vec<(Vec<Polyline>, f32)> = lines.iter().map(|l| font.layout(l)).collect();
     let Some(widest) = laid.iter().map(|(_, w)| *w).reduce(f32::max) else { return Vec::new() };
     let pitch = CAP_HEIGHT * LINE_PITCH;
@@ -97,7 +97,7 @@ impl Text {
     pub fn marquee_between(text: &str, cfg: &TextConfig, left: f32, right: f32) -> Self {
         // A marquee is one line; line breaks become spaces.
         let one_line = lines(text).join("   ");
-        let (mut strokes, units) = StrokeFont::text().layout(&one_line);
+        let (mut strokes, units) = StrokeFont::named(cfg.font).layout(&one_line);
         let scale = cfg.height / CAP_HEIGHT;
         for s in &mut strokes {
             for p in &mut s.points {

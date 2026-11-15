@@ -381,12 +381,12 @@ fn clamp_y(y: f32) -> f32 {
 /// Cleans the free text inside content before it's stored.
 fn clean_content(content: &mut Content) -> anyhow::Result<()> {
     match content {
-        Content::Text { text, height, y } => {
+        Content::Text { text, height, y, .. } => {
             *text = clean_text(text, TEXT_MAX, true, "text")?;
             *height = height.map(clamp_height);
             *y = y.map(clamp_y);
         }
-        Content::Marquee { text, height, speed, y } => {
+        Content::Marquee { text, height, speed, y, .. } => {
             *text = clean_text(text, TEXT_MAX, true, "text")?;
             *height = height.map(clamp_height);
             *speed = speed.map(clamp_speed);
@@ -405,7 +405,7 @@ fn clean_content(content: &mut Content) -> anyhow::Result<()> {
             let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
             (b.x, b.y) = (unit(b.x), unit(b.y));
         }
-        Content::Cw { text, wpm } => {
+        Content::Cw { text, wpm, .. } => {
             *text = clean_text(text, TEXT_MAX, false, "text")?.to_uppercase();
             if !text.chars().any(|c| crate::source::cw::code(c).is_some()) {
                 bail!("nothing in that text can be sent in Morse");

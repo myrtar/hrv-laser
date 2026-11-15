@@ -16,6 +16,7 @@ pub use svg::{SvgConfig, SvgSource};
 pub use test_pattern::TestPattern;
 pub use text::{Text, TextConfig};
 
+use crate::font::FontName;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -78,6 +79,9 @@ pub enum Content {
         /// Middle of the text, field units; unset = its top at the top of the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         y: Option<f32>,
+        /// "laser" or "hershey"; unset = `[text] font`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<FontName>,
     },
     /// `height` as for text; `speed` in field units per second, default from `[text]`.
     Marquee {
@@ -88,12 +92,18 @@ pub enum Content {
         speed: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         y: Option<f32>,
+        /// "laser" or "hershey"; unset = `[text] font`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<FontName>,
     },
     /// Counts down to an event's start, then its end, then shows `after_text`.
     Countdown {
         event: String,
         #[serde(default = "crate::show::default_after")]
         after_text: String,
+        /// "laser" or "hershey"; unset = `[text] font`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<FontName>,
     },
     Leaderboard {
         board: String,
@@ -112,6 +122,9 @@ pub enum Content {
         /// Best first, or by team name (each with its place).
         #[serde(default)]
         order: Order,
+        /// "laser" or "hershey"; unset = `[text] font`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<FontName>,
     },
     /// The top few places of a board, the same ones every visit.
     Leaders {
@@ -124,12 +137,18 @@ pub enum Content {
         style: BoardStyle,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed: Option<f32>,
+        /// "laser" or "hershey"; unset = `[text] font`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<FontName>,
     },
     /// Text keyed as Morse code: the keying signal scrolling by, letters under it.
     Cw {
         text: String,
         #[serde(default = "default_wpm")]
         wpm: f32,
+        /// "laser" or "hershey"; unset = `[text] font`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<FontName>,
     },
     /// A map (an SVG floorplan) with pings popping up inside it every 1.5-2 s.
     Pings {
@@ -192,21 +211,21 @@ fn default_page_seconds() -> f32 {
 
 impl Content {
     pub fn text(text: impl Into<String>) -> Self {
-        Self::Text { text: text.into(), height: None, y: None }
+        Self::Text { text: text.into(), height: None, y: None, font: None }
     }
 
     pub fn marquee(text: impl Into<String>) -> Self {
-        Self::Marquee { text: text.into(), height: None, speed: None, y: None }
+        Self::Marquee { text: text.into(), height: None, speed: None, y: None, font: None }
     }
 
     /// A leaderboard showing `per_visit` places a visit, everything else default.
     pub fn board(board: impl Into<String>, per_visit: usize) -> Self {
-        Self::Leaderboard { board: board.into(), per_page: 1, page_seconds: 3.0, per_visit, style: BoardStyle::Auto, speed: None, order: Order::Rank }
+        Self::Leaderboard { board: board.into(), per_page: 1, page_seconds: 3.0, per_visit, style: BoardStyle::Auto, speed: None, order: Order::Rank, font: None }
     }
 
     /// The board's top `top` places, everything else default.
     pub fn leaders(board: impl Into<String>, top: usize) -> Self {
-        Self::Leaders { board: board.into(), top, page_seconds: 3.0, style: BoardStyle::Auto, speed: None }
+        Self::Leaders { board: board.into(), top, page_seconds: 3.0, style: BoardStyle::Auto, speed: None, font: None }
     }
 
     /// The board a leaderboard or leaders item shows.
@@ -218,8 +237,24 @@ impl Content {
     }
 
     /// The text settings this content draws with: `[text]` with its own overrides.
+    /// The font this item asks for, if it's a kind that draws text and has chosen one.
+    pub fn font(&self) -> Option<FontName> {
+        match self {
+            Self::Text { font, .. }
+            | Self::Marquee { font, .. }
+            | Self::Countdown { font, .. }
+            | Self::Leaderboard { font, .. }
+            | Self::Leaders { font, .. }
+            | Self::Cw { font, .. } => *font,
+            _ => None,
+        }
+    }
+
     pub fn text_config(&self, cfg: &TextConfig) -> TextConfig {
         let mut c = cfg.clone();
+        if let Some(f) = self.font() {
+            c.font = f;
+        }
         match self {
             Self::Text { height, .. } => c.height = height.unwrap_or(c.height),
             Self::Marquee { height, speed, .. } => {
@@ -237,7 +272,7 @@ impl Content {
             Self::Pattern { name } => Box::new(TestPattern::parse(name)?),
             Self::Svg { file } => Box::new(SvgSource::load(&media_or_path(store, file), &cfg.svg)?),
             Self::Animation { name } => anim::build(name)?,
-            Self::Cw { text, wpm } => Box::new(cw::Cw::new(text, *wpm)),
+            Self::Cw { text, wpm, .. } => Box::new(cw::Cw::new(text, *wpm, self.text_config(&cfg.text).font)),
             Self::Pings { file, booth } => {
                 let map = SvgSource::load(&media_or_path(store, file), &cfg.svg)?;
                 Box::new(pings::Pings::new(file.clone(), map.into_drawing(), *booth)?)
@@ -248,11 +283,11 @@ impl Content {
             }
             Self::Text { text, y, .. } => Box::new(Text::new(text, false, &self.text_config(&cfg.text)).placed(*y)),
             Self::Marquee { text, y, .. } => Box::new(Text::new(text, true, &self.text_config(&cfg.text)).placed(*y)),
-            Self::Countdown { event, after_text } => {
+            Self::Countdown { event, after_text, .. } => {
                 if store.read().event(event).is_none() {
                     bail!("no event {event:?}");
                 }
-                Box::new(Countdown::new(store.clone(), event, after_text, &cfg.text))
+                Box::new(Countdown::new(store.clone(), event, after_text, &self.text_config(&cfg.text)))
             }
             Self::Leaderboard { board, per_page, page_seconds, per_visit, style, order, .. } => {
                 if store.read().board(board).is_none() {
@@ -278,7 +313,7 @@ impl Content {
             Self::Pattern { name } => format!("pattern {name}"),
             Self::Svg { file } => file.clone(),
             Self::Animation { name } => format!("animation {name}"),
-            Self::Cw { text, wpm } => format!("CW {wpm:.0} wpm: {text}"),
+            Self::Cw { text, wpm, .. } => format!("CW {wpm:.0} wpm: {text}"),
             Self::Pings { file, booth } => format!("pings on {file}{}", if booth.is_some() { " + booth" } else { "" }),
             Self::Trace { file, .. } => format!("trace {file}"),
             Self::Text { text, .. } | Self::Marquee { text, .. } => text.replace('\n', " | "),
@@ -332,13 +367,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_items_font_choice_reaches_the_drawing_and_defaults_to_the_configs() {
+        let item: Content = serde_json::from_str(r#"{"kind":"text","text":"50% @","font":"laser"}"#).unwrap();
+        assert_eq!(item.font(), Some(FontName::Laser));
+        let plain: Content = serde_json::from_str(r#"{"kind":"text","text":"50% @"}"#).unwrap();
+        assert_eq!(plain.font(), None);
+        assert!(!serde_json::to_string(&plain).unwrap().contains("font"), "unset stays out of show.json");
+        let cfg = TextConfig::default();
+        assert_eq!(item.text_config(&cfg).font, FontName::Laser);
+        assert_eq!(plain.text_config(&cfg).font, cfg.font, "no choice: the config's font");
+        let laser_cfg = TextConfig { font: FontName::Laser, ..cfg.clone() };
+        assert_eq!(plain.text_config(&laser_cfg).font, FontName::Laser);
+        // The two fonts really draw differently.
+        let draw = |c: &TextConfig| text::block(&["50% @"], c);
+        assert_ne!(draw(&item.text_config(&cfg)), draw(&plain.text_config(&cfg)));
+        for kind in [
+            r#"{"kind":"marquee","text":"A","font":"laser"}"#,
+            r#"{"kind":"cw","text":"A","font":"laser"}"#,
+            r#"{"kind":"countdown","event":"e","font":"laser"}"#,
+            r#"{"kind":"leaders","board":"b","font":"laser"}"#,
+            r#"{"kind":"leaderboard","board":"b","font":"laser"}"#,
+        ] {
+            assert_eq!(serde_json::from_str::<Content>(kind).unwrap().font(), Some(FontName::Laser), "{kind}");
+        }
+    }
+
+    #[test]
     fn content_json_is_tagged_and_defaults_fill_in() {
         let c: Content = serde_json::from_str(r#"{"kind":"leaderboard","board":"b"}"#).unwrap();
-        assert_eq!(c, Content::Leaderboard { board: "b".into(), per_page: 1, page_seconds: 3.0, per_visit: 0, style: BoardStyle::Auto, speed: None, order: Order::Rank });
+        assert_eq!(c, Content::Leaderboard { board: "b".into(), per_page: 1, page_seconds: 3.0, per_visit: 0, style: BoardStyle::Auto, speed: None, order: Order::Rank, font: None });
         let c: Content = serde_json::from_str(r#"{"kind":"leaders","board":"b"}"#).unwrap();
         assert_eq!(c, Content::leaders("b", 3));
         let c: Content = serde_json::from_str(r#"{"kind":"countdown","event":"e"}"#).unwrap();
-        assert_eq!(c, Content::Countdown { event: "e".into(), after_text: "COMPLETE".into() });
+        assert_eq!(c, Content::Countdown { event: "e".into(), after_text: "COMPLETE".into(), font: None });
         assert_eq!(serde_json::to_string(&Content::text("HI")).unwrap(), r#"{"kind":"text","text":"HI"}"#, "unset looks are left out");
         let m: Content = serde_json::from_str(r#"{"kind":"marquee","text":"GO","speed":1.5}"#).unwrap();
         let cfg = TextConfig::default();

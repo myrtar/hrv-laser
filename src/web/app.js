@@ -346,7 +346,7 @@ function renderList(list, items, group) {
       h('img', { src: `${path}/preview?v=${thumbVersion}`, alt: '', loading: 'lazy' }),
       h('div', { class: 'what' },
         h('b', {}, contentLabel(item.content)),
-        h('small', {}, `${KIND_NAMES[item.content.kind] || item.content.kind} · ${secs}${size}${fxSummary(item.effects)}${item.enabled ? '' : ' · skipped'}`)),
+        h('small', {}, `${KIND_NAMES[item.content.kind] || item.content.kind}${item.content.font === 'laser' ? ' · laser font' : ''} · ${secs}${size}${fxSummary(item.effects)}${item.enabled ? '' : ' · skipped'}`)),
       h('div', { class: 'acts' },
         group
           ? h('button', {
@@ -528,6 +528,21 @@ function lookValue(name, base) {
   return pct === 100 ? null : (base * pct) / 100;
 }
 
+/** Kinds that draw text, which can each pick the font they're drawn in. */
+const FONT_KINDS = new Set(['text', 'marquee', 'cw', 'countdown', 'leaders', 'leaderboard']);
+
+/** The font switch for a text-drawing kind: the item's own choice, or for a new item the
+ *  config's default. */
+function fontField(kind, c) {
+  if (!FONT_KINDS.has(kind)) return [];
+  const chosen = (c && c.font) || state.text.font || 'hershey';
+  const option = (value, label, note) => h('label', { class: 'chk', title: note },
+    h('input', { type: 'radio', name: 'font', value, checked: chosen === value, onchange: updatePreview }), label);
+  return [h('fieldset', { class: 'font-switch' }, h('legend', {}, 'Font'),
+    option('hershey', 'Hershey', 'Classic Hershey Roman, with lowercase'),
+    option('laser', 'Laser', 'Capitals only, quicker to scan: higher refresh rate, less flicker'))];
+}
+
 function kindFields(kind, c) {
   c = c || {};
   const ev = state.show.events, bd = state.show.boards;
@@ -615,7 +630,15 @@ function kindFields(kind, c) {
   }
 }
 
+/** The editor's content, with the font chosen for kinds that draw text. */
 function collectContent() {
+  const c = collectKindContent();
+  const font = $('#editor').querySelector('input[name="font"]:checked');
+  if (FONT_KINDS.has(c.kind) && font) c.font = font.value;
+  return c;
+}
+
+function collectKindContent() {
   const f = $('#editor');
   const kind = f.kind.value;
   const val = (n) => (f.elements[n] ? f.elements[n].value : '');
@@ -721,7 +744,7 @@ function editorScale() {
 }
 
 function setKind(kind, content) {
-  $('#kind-fields').replaceChildren(...kindFields(kind, content));
+  $('#kind-fields').replaceChildren(...kindFields(kind, content), ...fontField(kind, content));
   updatePreview();
 }
 

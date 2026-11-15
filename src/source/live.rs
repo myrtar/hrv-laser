@@ -188,7 +188,7 @@ impl Ticker {
     fn new(places: &[Place], slots: usize, cfg: &TextConfig) -> Self {
         let tcfg = TextConfig { height: cfg.height * 0.75, speed: cfg.ticker_speed, ..cfg.clone() };
         let scale = tcfg.height / CAP_HEIGHT;
-        let font = StrokeFont::text();
+        let font = StrokeFont::named(tcfg.font);
         let labels: Vec<(Vec<Polyline>, f32)> = places.iter().map(|p| font.layout(&p.rank.to_string())).collect();
         // A column as wide as the widest number this visit, numbers flush left in it.
         let gap = tcfg.height * 0.4;
@@ -338,7 +338,7 @@ impl Leaderboard {
 /// Whether a line shown still (shrunk to fit the width) keeps its capitals at least
 /// `min_height` tall; if not, it should scroll instead.
 pub fn readable_static(line: &str, cfg: &TextConfig) -> bool {
-    let (_, units) = StrokeFont::text().layout(line);
+    let (_, units) = StrokeFont::named(cfg.font).layout(line);
     let full = units * cfg.height / CAP_HEIGHT;
     let shrink = if full > 2.0 * cfg.window { 2.0 * cfg.window / full } else { 1.0 };
     cfg.height * shrink >= cfg.min_height

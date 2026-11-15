@@ -83,7 +83,7 @@ impl Command {
                 "text" => Some(Content::text(rest)),
                 "marquee" => Some(Content::marquee(rest)),
                 "trace" => Some(Content::Trace { file: rest, seconds: 8.0 }),
-                "cw" => Some(Content::Cw { text: rest, wpm: crate::source::cw::DEFAULT_WPM }),
+                "cw" => Some(Content::Cw { text: rest, wpm: crate::source::cw::DEFAULT_WPM, font: None }),
                 "pings" => Some(Content::Pings { file: rest, booth: None }),
                 _ => None,
             };
@@ -98,7 +98,7 @@ impl Command {
             ["pattern", name] => Self::Take(Content::Pattern { name: name.to_string() }),
             ["anim", name] => Self::Take(Content::Animation { name: name.to_string() }),
             ["countdown", event] => {
-                Self::Take(Content::Countdown { event: event.to_string(), after_text: crate::show::default_after() })
+                Self::Take(Content::Countdown { event: event.to_string(), after_text: crate::show::default_after(), font: None })
             }
             ["board", id] => Self::Take(Content::board(*id, 5)),
             ["leaders", id] => Self::Take(Content::leaders(*id, 3)),

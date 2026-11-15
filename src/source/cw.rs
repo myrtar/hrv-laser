@@ -4,7 +4,8 @@
 
 use std::time::Duration;
 
-use super::anim::label;
+use super::anim::label_in;
+use crate::font::{FontName, StrokeFont};
 use super::text::clip_x;
 use super::Source;
 use crate::geom::{Drawing, Polyline, Vec2};
@@ -130,12 +131,14 @@ pub struct Cw {
     text: String,
     keying: Keying,
     unit_seconds: f32,
+    /// For the letters under the signal.
+    font: &'static StrokeFont,
 }
 
 impl Cw {
-    pub fn new(text: &str, wpm: f32) -> Self {
+    pub fn new(text: &str, wpm: f32, font: FontName) -> Self {
         let wpm = wpm.clamp(*WPM_RANGE.start(), *WPM_RANGE.end());
-        Self { text: text.to_string(), keying: keying(text), unit_seconds: 1.2 / wpm }
+        Self { text: text.to_string(), keying: keying(text), unit_seconds: 1.2 / wpm, font: StrokeFont::named(font) }
     }
 }
 
@@ -170,7 +173,7 @@ impl Source for Cw {
                 continue;
             }
             let centre = Vec2::new((x(a) + x(b)) / 2.0, LETTER_Y);
-            for stroke in label(&c.to_string(), centre, LETTER_HEIGHT) {
+            for stroke in label_in(self.font, &c.to_string(), centre, LETTER_HEIGHT) {
                 paths.extend(clip_x(&stroke.points, LEFT, RIGHT).into_iter().map(Polyline::open));
             }
         }
@@ -209,7 +212,7 @@ mod tests {
 
     #[test]
     fn signal_has_two_levels_and_letters_scroll_with_it() {
-        let mut cw = Cw::new("CQ CQ DE K0HRV", DEFAULT_WPM);
+        let mut cw = Cw::new("CQ CQ DE K0HRV", DEFAULT_WPM, FontName::Hershey);
         let d = cw.drawing(Duration::from_secs(2));
         let wave = &d.paths[0];
         assert!(wave.points.iter().all(|p| p.y == LOW || p.y == HIGH), "a clean square wave");
@@ -221,10 +224,10 @@ mod tests {
 
     #[test]
     fn faster_sends_take_less_time_and_frames_stay_in_budget() {
-        let slow = Cw::new("CQ CQ DE K0HRV", 15.0).duration().unwrap();
-        let fast = Cw::new("CQ CQ DE K0HRV", 30.0).duration().unwrap();
+        let slow = Cw::new("CQ CQ DE K0HRV", 15.0, FontName::Hershey).duration().unwrap();
+        let fast = Cw::new("CQ CQ DE K0HRV", 30.0, FontName::Hershey).duration().unwrap();
         assert!((slow.as_secs_f32() / fast.as_secs_f32() - 2.0).abs() < 1e-3);
-        let mut cw = Cw::new("CQ CQ DE K0HRV QRV? 73 = 5NN TU", DEFAULT_WPM);
+        let mut cw = Cw::new("CQ CQ DE K0HRV QRV? 73 = 5NN TU", DEFAULT_WPM, FontName::Hershey);
         let worst = (0..200)
             .map(|k| optimize(&cw.drawing(Duration::from_secs_f32(k as f32 * 0.1)), &OptimizerConfig::default()).len())
             .max()

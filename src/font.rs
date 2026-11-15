@@ -297,7 +297,14 @@ pub fn set_text_font(font: FontName) {
 }
 
 impl StrokeFont {
-    /// The font text is drawn in, as chosen at startup.
+    pub fn named(name: FontName) -> &'static StrokeFont {
+        match name {
+            FontName::Hershey => Self::roman_simplex(),
+            FontName::Laser => Self::laser(),
+        }
+    }
+
+    /// The font text is drawn in by default, as chosen at startup (`[text] font`).
     pub fn text() -> &'static StrokeFont {
         if TEXT_FONT.load(std::sync::atomic::Ordering::Relaxed) {
             Self::laser()
