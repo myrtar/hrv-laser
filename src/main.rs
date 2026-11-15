@@ -97,6 +97,7 @@ fn main() -> Result<()> {
         cfg.output.backend = backend;
     }
     cfg.validate()?;
+    font::set_text_font(cfg.text.font);
 
     match cli.cmd {
         Cmd::Run { no_web, content } => {

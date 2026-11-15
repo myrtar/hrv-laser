@@ -21,12 +21,14 @@ pub struct TextConfig {
     /// Smallest capital height still readable on the wall. Leaderboard lines that would
     /// have to shrink below this to fit scroll instead.
     pub min_height: f32,
+    /// "hershey" (default) or "laser": capitals only, quicker to scan.
+    pub font: crate::font::FontName,
 }
 
 impl Default for TextConfig {
     fn default() -> Self {
         // 1.0 units/s is about 2.7 letters a second at the default height (0.6 crawled at 1.6).
-        Self { height: 0.4, speed: 1.0, ticker_speed: 1.0, window: 1.0, min_height: 0.12 }
+        Self { height: 0.4, speed: 1.0, ticker_speed: 1.0, window: 1.0, min_height: 0.12, font: Default::default() }
     }
 }
 
@@ -43,7 +45,7 @@ pub fn lines(text: &str) -> Vec<&str> {
 /// Lines of text centred in the field, each line centred on its own, shrunk to fit.
 /// Normalized units.
 pub fn block(lines: &[&str], cfg: &TextConfig) -> Vec<Polyline> {
-    let font = StrokeFont::roman_simplex();
+    let font = StrokeFont::text();
     let laid: Vec<(Vec<Polyline>, f32)> = lines.iter().map(|l| font.layout(l)).collect();
     let Some(widest) = laid.iter().map(|(_, w)| *w).reduce(f32::max) else { return Vec::new() };
     let pitch = CAP_HEIGHT * LINE_PITCH;
@@ -95,7 +97,7 @@ impl Text {
     pub fn marquee_between(text: &str, cfg: &TextConfig, left: f32, right: f32) -> Self {
         // A marquee is one line; line breaks become spaces.
         let one_line = lines(text).join("   ");
-        let (mut strokes, units) = StrokeFont::roman_simplex().layout(&one_line);
+        let (mut strokes, units) = StrokeFont::text().layout(&one_line);
         let scale = cfg.height / CAP_HEIGHT;
         for s in &mut strokes {
             for p in &mut s.points {

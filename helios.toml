@@ -16,6 +16,9 @@ name = ""                             # a particular Helios by name; empty = the
 [laser]
 modulation = "ttl"
 
+[text]
+# font = "laser"        # capitals only, about 10-25 % quicker to scan than "hershey" (the default)
+
 # No [laser_pin]: the laser's on/off comes from the Helios, in step with the mirrors.
 
 [calibration]
