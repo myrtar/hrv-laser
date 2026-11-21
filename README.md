@@ -18,33 +18,17 @@ cargo build --no-default-features                 # without ALSA/GPIO
 
 - **Items**: the cycle. Each is some content plus how long it stays up (`seconds`; 0 =
   until done: one marquee pass, all leaderboard pages) and whether it's in the cycle.
-- **Events**: name, start, end, in **UTC** (24-hour entry: `1400`, `14:00` or `1400Z`).
-  Shows saved before times were UTC hold Pi-local times; they're converted once on load. A **countdown** item shows
+- **Events**: name, start, end (the Pi's local time). A **countdown** item shows
   `NAME / IN 1:02:03` before, `NAME LIVE / ENDS 12:34` during, and its after-text after.
-- **Boards**: leaderboards/team scores, shown two ways:
-  - **Leaders** (`leaders`) shows the title (FOX HUNT LEADERS), then the top places
-    (**top**, default 3, up to 10), the same ones every visit.
-  - **Participants rank** (`leaderboard`) shows everyone's place, **by rank** or
-    **alphabetically** (`"order": "alpha"`, each team with its place, so teams can find
-    themselves). It shows **places per visit** (default 5; 0 counts as 5) and the next visit
-    carries on from there (FOX HUNT 1-5, then 6-10, ...; alphabetically FOX HUNT A-E, F-J,
-    ...; back to the top after the last), so with 40 teams everyone comes round every 8
-    visits. The two orders keep separate rotations.
-
-  Both kinds share the following. Style **auto** shows short names
+- **Boards**: leaderboards/team scores. A **leaderboard** item shows the title, then the
+  ranking. For big contests it shows **places per visit** (default 5) and the next visit
+  carries on from there (FOX HUNT 1-5, then 6-10, ...; back to the top after the last),
+  so with 40 teams everyone comes round every 8 visits. Style **auto** shows short names
   as pages (1 per page; 2 lines of small text flicker) and switches to a **ticker** when
   a line would be too small to read still (`[text] min_height`): the visit's places
-  scroll by one at a time, each place on its own row (first at the top of the field,
-  the last of the visit at the bottom), the place number fixed flush left (no period, so
-  1 and 40 start at the same edge) while the team
-  name and score scroll beside it; the title is at the top; fixed at the start of the visit so score updates can't make it
-  jump. 5 long names take about a minute; the editor shows the visit's
-  length; `[text] ticker_speed` speeds up board tickers without touching other marquees
-  (worst case, 5 places like `40 TEAM TRASH(L)PANDA 40  9959 POINTS`: about 1:36 at the
-  default speed). The rotation restarts from the top when the program restarts.
-  Scores are whole points, 0 to 9999; anything else is refused. Ties share a rank and
-  stay in sign-up order, so a sign-up rush (everyone on 0, all ranked 1) still brings
-  every team round once.
+  scroll by once, like a sports ticker, fixed at the start of the visit so score updates
+  can't make it jump. 5 long names take about a minute; the editor shows the visit's
+  length. The rotation restarts from the top when the program restarts.
 
 - **Groups**: sub-playlists. A `group` item is a slot in the main cycle: each time
   round it plays the group's next item (or `count` of them), in order or shuffled
@@ -52,41 +36,7 @@ cargo build --no-default-features                 # without ALSA/GPIO
   drawings) in a group so they add variety without showing as often as status info.
   Groups can't contain groups. The starter show's VARIETY group works this way.
 
-**Effects** (any playlist or group item, and takes from the editor; combine freely):
-
-| | |
-|---|---|
-| Glitch | every ~1.7 s, sometimes, one or two bands of the picture jump sideways for a moment |
-| Scanline | a blank stripe a tenth of the picture tall rolls down through it (cutting lines costs a little refresh rate) |
-| CRT on / off | comes on as a dot, a line, then the picture; at the item's end goes off the same way |
-| Draw as trace | the picture draws itself over *seconds per pass*, then holds |
-| Draw as beam | only a short streak crawls along the lines: you can follow the dot (very cheap to draw) |
-
-A take has no end, so a CRT take comes on but doesn't switch off. In show.json:
-`"effects": {"glitch": true, "crt": true, "reveal": "beam", "reveal_seconds": 20}`.
-
-Text, marquee and leaderboard items can override the `[text]` defaults in the editor:
-**letter height** (25–250 %) for text and marquees, **scroll speed** (25–400 %, shown as
-letters per second) for marquees and board tickers. Defaults: capital height 0.4 of the
-half-field, 1.0 field units per second ≈ 2.7 letters/s. Unchanged sliders keep following
-`laser.toml`.
-
-**CW** items send their text as International Morse code at a chosen speed (default
-15 WPM, standard PARIS timing): the keying signal scrolls right to left as a clean square
-wave, key down high, with each letter under its dits and dahs. One pass per showing.
-Terminal: `cw CQ CQ DE K0HRV`.
-
-**Pings** items draw an uploaded SVG outline (e.g. the venue floorplan,
-`examples/lvcc.svg`) at 85 % size with a ping popping up at a random spot *inside* the
-outline every 1.5–2 s, a flash and two spreading rings, as clues to where a fox just
-transmitted. They keep coming as long as the item is up (20 s by default). The outline
-needs to be a closed shape. Terminal: `pings lvcc.svg`.
-Tick **Contest booth** in the editor to mark your booth on the map with a steady marker,
-the five-sided club shield outline or a small dot, placed with the **Across** / **Up**
-sliders (percent of the map's width from the left and height from the bottom). In the API
-it's `"booth": {"x": 0.62, "y": 0.3, "marker": "shield"}` (or `"dot"`).
-
-Content kinds: `text` (`|` or newline = new line), `marquee`, `cw`, `pings`, `countdown`, `leaders`, `leaderboard`,
+Content kinds: `text` (`|` or newline = new line), `marquee`, `countdown`, `leaderboard`,
 `svg` (from `show/media`), `trace` (draws an SVG slowly, then holds it), `animation`,
 `pattern` (`ilda` is the scanner-tuning frame), `group`.
 
@@ -101,74 +51,39 @@ Animations (each kept under ~800 points a frame, 25–55 Hz at 20K pps):
 | `scanlines` | rolling CRT scanlines that tear now and then |
 | `lissajous` | the 3:2 oscilloscope figure, turning |
 | `spectrum` | spectrum analyzer: noise floor, two carriers, a frequency hopper |
-| `docking` | Elite-style: a Cobra matches a spinning Coriolis station's roll and docks; hidden lines removed (15 s) |
-| `dancer` | the spinning dancer illusion: a silhouette turning with no depth cues, so either direction fits |
-| `headroom` | an 80s CG talking-head homage: angular head, shades, talking grin, the stutter, a sweeping background |
-| `snow` | static over the whole field (`static` has the TV around it) |
-| `lightcycles` | TRON homage: two light cycles race on a perspective grid, walls of light behind them, until one is boxed in and derezzes; a new race every 10 s; seen from off to one side so no rider ever heads straight at the camera |
-| `smith` | a Smith chart (edge, real axis, r = 1 circle, ±j1 arcs) where four antennas' impedance sweeps draw in as on an analyzer: a 2 m dipole, a ground plane, an L-matched yagi looping through the centre, and an 80 m dipole seen through coax spiralling inward; each holds with its SWR circle (5 s each, 20 s for all four); no text |
-| `scope` | oscilloscope medley: the seven waveforms below, 3 s each (21 s) |
-| `sine` | oscilloscope: a clean sine, three cycles, drifting slowly as an untriggered trace does |
-| `am` | AM at 80 %: the carrier swelling and shrinking under a slower tone, scrolling by |
-| `fm` | FM: the cycles bunching up and spreading out as the frequency swings |
-| `bpsk` | BPSK: the carrier flipping half a cycle at most symbol boundaries |
-| `two-tone` | SSB two-tone test: two close tones beating, the envelope pinching to nothing |
-| `keying` | CW keying: carrier bursts with shaped (click-free) edges and flat gaps |
-| `fsk` | FSK: hopping between two tones, one or two cycles a symbol, no phase jumps |
-| `ft8` | FT8 contacts around the world: a low-poly map (Americas, Afro-Eurasia, Australia, Greenland, Britain), and for each contact two DX stations (picked from ham-dense places, far apart) trading four transmissions, A to B, B to A, A to B, B to A; each is a great-circle arc that grows from the sender and is wiped away from the sender's end, so the direction shows; then the next pair (5.4 s a contact) |
-| `rickroll` | 80s pop video homage (original drawing): a crooner with a pompadour, shades and a trench coat under a stone archway, singing, doing the side-to-side shuffle, then pointing at you; a seamless 5 s loop |
-
-The waveforms are just the trace, no graticule (a frame would cost scan time), and scroll
-on indefinitely: each repeats exactly every 100 screens, so they wrap round seamlessly.
 
 The starter show's shuffled ANIMATIONS group plays one each time round, including a
-`trace` of the club shield. The docking models are original wireframes of the classic
-shapes (a cuboctahedron station, a Cobra-style trader), not the game's data.
+`trace` of the club shield.
 
 ## Web UI (DJ console)
 
 - **Live scope**: the points as they're sent, in two views. Normally **on the wall**: the
-  content as the audience sees it, rectified (calibration and laser timing taken out). On
-  the **Setup** tab, **to the mirrors**: exactly what the DAC gets, with scale, offset,
-  flips, keystone, pincushion and laser timing applied, and the mirror range dashed. It stays in view while the lists
-  scroll: on a wide screen the whole left column (scope and transport) is pinned; on a
-  phone, once you scroll past it, a small scope floats in the corner (tap it to go back
-  up). The scope shows what the program sends, so it keeps moving even if nothing reaches
-  the mirrors: see Status.
+  content as the audience sees it, rectified (calibration taken out). On the **Setup**
+  tab, **to the mirrors**: exactly what the DAC gets, with scale, offset, flips, keystone
+  and pincushion applied, and the mirror range dashed. Shows points per frame and refresh
+  rate (amber under 30 Hz = visible flicker).
 - **Transport**: Prev / Hold / Next, **Blackout** (laser off, mirrors parked), Release take.
-- **Status** (under Blackout): the output and whether it's reaching the mirrors (red while
-  a Helios isn't responding and is being reconnected, then a count of dropouts since the
-  start), points per frame and refresh rate (amber under 30 Hz = visible flicker), and the
-  scope's blanked-moves switch. The header dot is green when the page is connected to the
-  laser, red when it isn't, and pulses red while the output isn't responding.
-- **Size**: show size (10–100 %, Setup tab slider, `size <pct>`, API `{"action": "size",
-  "percent": 70}`, part of the calibration) × each item's own size (10–200 %, in the item
-  editor). In a group, the slot's size multiplies its members'. Taking an item (a group
-  member's ▶, or the editor's Take now) keeps its size; other takes are at 100 %. The API
-  takes `"scale": 0.5` alongside the content.
+- **Size**: show size (10–100 %, deck slider, `size <pct>`, API `{"action": "size",
+  "percent": 70}`, saved with the show) × each item's own size (10–200 %, in the item
+  editor). In a group, the slot's size multiplies its members'. Takes use the show size.
   Size is applied before the path is planned, so smaller draws less ink and redraws a bit
   faster, but only a bit (the HRV shield: 16 Hz at 100 %, 21 Hz at 60 %), since the
   pauses and jumps between strokes don't shrink. Over 100 % content can run off the
   field; the editor preview warns.
-- **Rest between slides** (0–75 % on the Setup tab, `rest <pct>` in the terminal, part of
-  the calibration): after each item the mirrors park at centre with the laser off, for a share of the
+- **Rest between slides** (0–75 % in the UI, `rest <pct>` in the terminal, saved with the
+  show): after each item the mirrors park at centre with the laser off, for a share of the
   time, e.g. 25 % = 3 s after a 9 s slide. For a galvo driver or laser that runs hot. A
   held item repeats with rests too; DJ actions (next, prev, play, take) cut a rest short.
 - **Playlist**: add/edit/reorder/skip items with a live preview and its refresh rate;
-  ▶ jumps to an item. Reorder by dragging a row's ⠿ grip (mouse or touch; the page
-  scrolls near the edges), or focus the grip and press ↑/↓. **Groups**: build
-  sub-playlists the same way, then "+ Slot in cycle"; click a group's title to fold it
-  away (remembered in that browser), or Collapse all / Expand all. **Take**: fire quick text, a pattern, drawing, clock or board now
+  ▶ jumps to an item. **Groups**: build sub-playlists the same way, then "+ Slot in cycle". **Take**: fire quick text, a pattern, drawing, clock or board now
   (it holds until released). **Events**, **Boards** (+1/−1 buttons for scoring),
-  **Media** (upload SVGs), **Setup** (show size and rest, ILDA pattern and grid, live calibration).
-
-- **Backup**: *Download backup* saves the whole show (playlist, groups, events, boards and
-  scores, settings, and the SVGs) as one `.json` file. *Snapshots* keep named copies on the
-  laser (`show/snapshots/`, which deploys never touch). *Restore* from a snapshot or a file,
-  choosing which parts come back (e.g. last year's playlist without last year's scores);
-  the current show is saved as a `before-restore-…` snapshot first, so a restore can be
-  undone. Restored files get the same checks as live edits. Without the web UI, copying
-  the Pi's `show/` folder (`scp -r pi:~/hrv-laser/show ./backup`) backs up everything too.
+  **Media** (upload SVGs), **Setup** (network, ILDA pattern, live calibration).
+- **Network** (Setup tab): each interface with its addresses, MAC, gateway, the Wi-Fi
+  network it's joined to, and the DHCP lease behind its address (server, length, expiry);
+  the host name and resolvers; and the browsers on the panel right now, with their
+  addresses and how long they've been on. The addresses, MACs, gateways and SSID come
+  from the kernel, so they show on any host; the lease needs NetworkManager (the Pi has
+  it) and says so when there's none.
 
 Set `[web] password` before the event: without one, anyone on the network can drive the laser.
 
@@ -179,17 +94,16 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 | | |
 |---|---|
 | `GET /api/state` | show, now playing, patterns, media |
+| `GET /api/network` | interfaces, addresses, MACs, DHCP leases, SSID, and the live panel sessions |
 | `POST /api/boards/{id}/entries` | `{"name": "K2ABC", "score": 5}` sets, `{"name": "K2ABC", "add": 1}` adds |
 | `PUT /api/boards/{id}` | replace a whole board `{"title", "unit", "ascending", "entries": [{"name", "score"}, ...]}` |
 | `POST /api/take` | content, e.g. `{"kind": "text", "text": "QRV"}` |
 | `POST /api/control` | `{"action": "next"}`, `prev`, `release`, `{"action": "play", "id": ...}`, `{"action": "hold", "on": true}`, `{"action": "blackout", "on": true}`, `{"action": "rest", "percent": 25}` |
 | `POST /api/items`, `PUT`/`DELETE /api/items/{id}`, `PUT /api/order` | playlist |
 | `POST /api/groups` `{"name", "shuffle"}`, `PUT`/`DELETE /api/groups/{id}` | groups |
-| `POST /api/groups/{id}/items`, `PUT`/`DELETE /api/groups/{id}/items/{item}`, `PUT /api/groups/{id}/order` | a group's items |
-| `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` in UTC, e.g. `2026-10-17T14:00:00`) |
+| `POST /api/groups/{id}/items`, `PUT`/`DELETE /api/groups/{id}/items/{item}`, `PUT /api/groups/{id}/order` | a group's points/items |
+| `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` as `2026-10-17T09:00:00`) |
 | `POST /api/preview` | content → SVG of the optimized frame (`X-Refresh-Hz` header) |
-| `GET /api/backup`, `POST /api/restore` `{"bundle", "parts"}` | whole-show backup file / restore (parts: `playlist`, `events`, `boards`, `settings`) |
-| `GET`/`POST /api/snapshots`, `GET`/`DELETE /api/snapshots/{name}`, `POST /api/snapshots/{name}/restore` | snapshots on the laser |
 | `GET /ws` | binary scope points (5 bytes: x, y as i16 LE, drive u8) + JSON status; send text `dac` or `floor` to pick the view |
 
 ```
@@ -264,107 +178,110 @@ On the Pi (`cd hrv-laser`):
 ./target/release/hrv-laser --config pi.toml run pattern circle               # galvo + laser
 ```
 
-- **Start at boot**: `scripts/pi-helios-setup.sh user@pi-host` installs the show service
-  (and the Helios USB rule), or by hand: `sudo cp scripts/hrv-laser@.service
-  /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now
-  hrv-laser@<user>` (logs: `journalctl -u hrv-laser@<user> -f`). Then the DJ only needs
-  the web UI. It runs `pi.toml` unless `~/hrv-laser/output.env` says otherwise
-  (`scripts/pi-output.sh`, see Helios DAC).
+- **Start at boot**: `sudo cp scripts/hrv-laser@.service /etc/systemd/system/ && sudo systemctl enable --now hrv-laser@<user>`
+  (logs: `journalctl -u hrv-laser@<user> -f`). Then the DJ only needs the web UI.
 - Deploys never touch `show/` (playlist, scores, uploads) or configs already on the Pi.
-  Each deploy stamps a build (git commit + time); the web UI header and the startup log
-  show which build is running, and the UI asks you to reload a page from an older one.
-  The deploy restarts the show service if it's running (or prints the command, if sudo
-  needs a password); until then the old program keeps running.
 - Galvo X/Y come from the 3.5 mm jack (`plughw:CARD=Headphones`), laser on/off from
-  GPIO 12 (`[laser_pin]`). The user needs to be in the `gpio` and `audio` groups (default user is).
+  GPIO 12 (`[laser_pin]`). The user needs to be in the `gpio` and `audio` groups (default user is),
+  plus `input` and `netdev` for Wi-Fi setup (below); the service unit asks for all four.
 - The laser pin goes low on `quit`, Ctrl-C, `kill`, and SSH disconnect, and the watchdog
   turns it off if output stalls. A hard kill (`kill -9`, power loss of the Pi but not the
   laser supply) can leave it on: `pinctrl 12 dl` turns it off by hand.
-- **Laser timing**: the Setup tab's Laser timing slider (with a Show dots button), `shift <us>`
-  in the terminal, or API `{"action": "shift", "us": -500}`; `status` shows the current
-  value. It's part of the calibration (Save calibration keeps it, as `laser_shift_us`);
-  until one is saved, `shift_us` under `[laser_pin]` applies. With a GPIO laser pin it
-  lines the pin up with the mirror signal from the sound card, to the microsecond. Without
-  one (the Helios), the laser drive is moved against the positions in the stream itself,
-  a whole point at a time (50 µs at 20K pps): the galvos still lag their input while the
-  laser doesn't, so expect a small positive value, typically +100 to +300 µs. Find which
-  way it's off:
+- **Laser timing** (`shift_us`, or live with `shift <us>`; `status` shows the current value
+  and the DAC latency it's measured against). Find which way it's off:
   - **Laser late** — starts of strokes missing, lit lines trailing *out of* a stroke into
     the jump that follows → make it more negative (`shift -500`, `shift -1000`, …).
   - **Laser early** — ends of strokes cut short, lit lines leading *into* a stroke from
     the jump before it → make it more positive.
   `pattern dots` (two circles, two jumps per frame) shows it clearly. When it's clean,
-  Save calibration.
+  put the value in `pi.toml`; redeploys keep configs already on the Pi.
 
-## Helios DAC
+## x86 laptop (standing in for the Pi)
 
-The `helios` backend (`helios.toml`) drives a Helios USB laser DAC: 12-bit X/Y at ILDA
-levels and the laser on its colour channels, in the same stream as the mirror positions.
-The GPIO laser pin is then unneeded. Laser timing still matters, since the galvos lag
-their input and the laser doesn't: tune it on the Setup tab as usual (see Laser timing
-under Raspberry Pi); it moves in whole points here.
+Any Debian-ish laptop can run the show instead of the Pi — useful when the Pi's USB is the
+thing under suspicion. The Helios is the whole output, so nothing is lost but the GPIO
+laser pin, which the Helios's ILDA pin 6 replaces anyway. Config: `thinkpad.toml`.
 
-**Before it arrives** (done once, safe to repeat):
+From the dev machine (`pi-deploy.sh` is host-agnostic; it just copies and builds over ssh):
 
-1. `scripts/pi-deploy.sh user@pi-host`
-2. `scripts/pi-helios-setup.sh user@pi-host` — installs the USB permission rule
-   (`scripts/70-helios.rules`: the show's user, in `plugdev`, may open it) and the show
-   service that can switch outputs. It ends by looking for a Helios; none yet is fine.
+```
+scripts/pi-deploy.sh user@laptop-host                              # copies; says it can't build yet
+ssh -t user@laptop-host 'cd hrv-laser && scripts/laptop-setup.sh'  # installs Rust, builds, sets up
+scripts/pi-deploy.sh user@laptop-host                              # again, for the build stamp
+```
 
-**When it arrives:**
+The first deploy copies the files and then stops, because a fresh host has no Rust to build
+with and `laptop-setup.sh` is what installs it — so the setup script builds as well, and a
+second deploy is only to stamp the build with its git version. Later deploys are the usual
+one command.
 
-1. Plug it into the Pi. On the Pi, `./target/release/hrv-laser helios` should list it with
-   its name and firmware. "No permission" means the USB rule isn't in place (step 2 above,
-   then unplug and replug).
-2. Power off the galvo and laser supplies, then **rewire to the ILDA connector** (DB-25):
+`laptop-setup.sh` runs on the laptop and is safe to run again. It installs the build
+dependencies and Rust, builds, installs the Helios udev rule, and then does the parts a
+laptop needs that a Pi doesn't:
 
-   | Signal | ILDA pins | To |
-   |---|---|---|
-   | X | 1 (+), 14 (−) | galvo driver X+ / X− |
-   | Y | 2 (+), 15 (−) | galvo driver Y+ / Y− |
-   | Green (laser drive) | 6 (+), 19 (−) | green TTL module signal / signal ground |
-   | Ground | 25 | driver ground |
-   | Interlock | 4 ↔ 17 | bridge them if anything in the chain checks the interlock |
+- **Stops it sleeping.** `HandleLidSwitch=ignore` and `IdleAction=ignore` in
+  `/etc/systemd/logind.conf.d/hrv-laser.conf`, and the four sleep targets masked. Without
+  this the show dies when the lid shuts.
+- **Stops the kernel autosuspending the DAC** (`scripts/70-helios.rules` sets
+  `power/control=on`). On battery, or under `tlp`, a suspended DAC looks exactly like the
+  device going deaf mid-show.
+- **Installs the service with only the groups that exist.** A laptop has no `gpio` group,
+  and systemd refuses to start a unit that asks for a group that isn't there.
+- Writes `output.env` so the service runs `thinkpad.toml`.
 
-   The sound card wiring grounds X− and Y−. **Undo that**: with the Helios, those pins are
-   driven, and grounding them shorts its outputs.
+Then move the show across. Deploys never touch `show/`, and the playlist, the boards, the
+uploaded SVGs **and the dialled-in Helios calibration** all live in `show/show.json`:
 
-   Levels, from the Helios schematic (open hardware, `hardware/Kicad_PCB_helios` in its
-   repo): each X/Y pin swings about ±5 V against ground, so a + / − pair is ±10 V; every
-   colour pin is 0 V off to 5 V on. `helios.toml` drives only green (`[helios] channels`);
-   the other colour pins stay at 0 V. All go through 150 Ω at the connector.
-   - A galvo driver with a single-ended ±5 V input (one signal wire and ground, as on the
-     jack) takes pins 1 and 2 against pin 25, with 14 and 15 left unconnected; full scale
-     is then exactly ±5 V.
-   - A differential driver takes both pins of each pair: ±10 V at full scale, which is
-     ILDA, but twice the range of one rated ±5 V differential (keep scale ≤ 0.5 for that).
-   - A TTL laser module sees 5 V for on. Made for 5 V logic, that's fine; for one rated
-     3.3 V at most, set `[laser] modulation = "analog"`, `min = 0.66`, `max = 0.66` (on ≈ 3.3 V).
-3. `scripts/pi-output.sh user@pi-host helios` — checks the Helios answers, then switches the
-   show service to `helios.toml` and restarts it.
-4. Setup tab: show the grid. `helios.toml` starts at 40 % scale, because the Helios swings far
-   wider than the jack did. Set scale, offset and flips (the jack's `swap_xy` is likely
-   wrong here), then keystone, then **Save calibration**. It's saved for the Helios on its
-   own: the jack's calibration stays as it was.
+```
+sudo systemctl stop hrv-laser@<user>        # on both boxes first
+scripts/show-copy.sh user@pi-host user@laptop-host
+sudo systemctl start hrv-laser@<user>       # on the laptop
+```
 
-**Fallback**: `scripts/pi-output.sh user@pi-host jack` puts the show back on the headphone
-jack and GPIO laser pin, with the jack's own calibration, if the Helios fails mid-event
-(the wiring has to go back too).
+It keeps the destination's old `show/` as `show.before-<timestamp>`, so a wrong-way copy
+is recoverable. Without it the laptop starts with an empty playlist and
+`thinkpad.toml`'s cautious `scale_x`/`scale_y` of 0.4.
 
-The program asks the Helios whether it's ready only when it's due (once or twice a frame).
-On the Pi, firmware 5 sometimes stops taking commands; the program then resets its USB
-interface in place (back in about 0.1 s) and only reopens it if that fails.
-If the Helios stops taking frames (stuck, or the USB cable pulled), the show freezes:
-the item on air, any rest and the playlist all wait, and pick up from the same point once
-it's reconnected (within about a second of it coming back). The log says why it stopped:
-how long it waited, how often it answered "busy", how many status checks failed. Each frame sent to the Helios plays once, so
-if the program hangs or the Pi crashes the laser goes off within a frame rather than
-looping a fragment. The protocol follows the official SDK (github.com/Grix/helios_dac),
-including its workaround for frame sizes the firmware mis-receives. The USB Helios is
-12-bit X/Y and 8-bit colour, all of which is used; the SDK's 16-bit point formats only
-help its network models (HeliosPRO). `[helios] frame_points` trades how soon
-changes reach the mirrors (500 = 25 ms frames) against USB round trips; `channels` picks
-which colours carry the laser drive (all four by default).
+- `[setup]` is **off** in `thinkpad.toml`: setup mode grabs every keyboard the kernel knows,
+  which on a laptop means the built-in one. Join Wi-Fi with `nmcli` or the desktop instead.
+- If `ufw` is active, the web UI needs `sudo ufw allow 8080/tcp`; the setup script says so
+  rather than opening the port itself.
+- The laptop's own headphone jack still works as a fallback output if the Helios is the
+  problem: copy `pi.toml`'s `[audio]` block, with the device from `aplay -L`.
+
+## Wi-Fi setup from the laser
+
+The Pi has no screen, so getting it onto a new network used to mean a monitor or a serial
+cable. Plug a USB keyboard into the Pi instead: the laser becomes the screen.
+
+- It starts by itself the moment a keyboard appears, pauses the show where it is, and lists
+  the networks the radio can see — strongest first, the one it's already on at the top.
+- **Up/Down** picks a network, **Enter** takes it, **R** scans again, **Esc** hands the laser
+  back to the show. Then type the password and **Enter** to join; **Tab** shows what you
+  typed (it's stars by default — the wall is a public place), **Esc** goes back to the list.
+- It shows the address it got, which is where the web UI now is (`http://<address>:8080`).
+- Open networks join with no password. Enterprise (802.1X) networks are turned down: they
+  want a user name and usually a certificate, which is more than this screen can ask for.
+- The show comes back on its own if the screen is left alone (20 s once joined, 90 s
+  otherwise), and the moment the keyboard is unplugged. **Esc** brings setup back again
+  without re-plugging anything; while the show has the laser the keyboard is the host's
+  again, so the Pi's console still works.
+- While it's up, the web UI's mode badge reads SETUP and says what it's doing; `status`
+  on the console says the same.
+
+The networks are joined through NetworkManager (`nmcli`), which keeps the password and
+rejoins the network at boot, so this is a one-time thing per network. Requirements:
+
+- `[setup] enabled = true` (set in `pi.toml` and `helios.toml`; off in the dev-box configs,
+  which always have a keyboard attached).
+- The show's user in `input` (read `/dev/input/event*`) and `netdev` (let `nmcli` add a
+  connection without a password prompt). Without `input` no keyboard is ever found; without
+  `netdev` the join fails with NetworkManager's own refusal on the wall.
+- The keyboard is taken over exclusively while setup has it, so a typed password can't also
+  land in the Pi's console login prompt. That only happens when the show has no terminal of
+  its own (how the service runs): started from a shell it shares the keyboard instead, so
+  that shell keeps its Ctrl-C. If the kernel refuses the grab it says so in the log and
+  carries on.
 
 ## Hardware: IQaudio DAC+ (PCM5122)
 
@@ -387,7 +304,7 @@ resampled from `pps` to the card rate. Things to know:
 
 ## Roadmap
 
-1. **Helios DAC**: written and tested against a pretend device; needs its first run on the real one.
+1. **Helios DAC backend** (USB, ILDA levels, has a blanking channel) once the galvo checks out on a sound card.
 2. **Calibration extras**: rotation, keystone, safety clip zone.
 3. **Show extras**: ILDA (.ild) file import (the official ILDA test frame), transitions, per-item position.
 4. **Pi extras**: RT priority / CPU isolation for the output thread.
@@ -413,21 +330,15 @@ stays inside the scan field. Web: Setup tab sliders apply live; terminal:
 
 ### Keeping calibration
 
-All calibration (scale, offset, flips, keystone, pincushion, the show size and rest
-between slides, and laser timing) is adjusted live. To keep it:
+All calibration (scale, offset, flips, keystone, pincushion) is adjusted live. To keep it:
 
 - **Save calibration** (Setup tab, `cal save`, API `{"action": "calibration", "op": "save"}`)
-  stores it in `show/show.json`, for the output in use (headphone jack, Helios, ...): each
-  has its own, as levels and wiring differ. Every start with that output then uses it,
-  *instead of* the config file's `[calibration]`; the startup log says so. A calibration
-  saved before they were per output counts as the jack's.
+  stores it in `show/show.json`. Every start then uses it, *instead of* the config
+  file's `[calibration]`; the startup log says so.
 - **Revert** (`cal revert`) drops unsaved changes. **Use config file** (`cal forget`)
   deletes the saved copy so the config's `[calibration]` applies again.
 - The Setup tab shows **Unsaved changes** whenever the live values differ from what a
-  restart would load. `cal` prints the current values as a `[calibration]` block
-  (`size = 0.80`, `rest_percent = 25` included), ready to paste into the config file.
-- Shows saved by v0.2.0 and earlier kept size and rest on their own; those values still
-  apply until the calibration is next saved, which folds them in.
+  restart would load. `cal` prints the current values as a `[calibration]` block.
 
 ## Scan budget
 
@@ -435,27 +346,6 @@ Refresh rate = pps / points per frame; below ~30 Hz the image visibly flickers.
 `preview` prints it. Long static text is the usual offender (a 43-character line is
 ~1200 points ≈ 17 Hz at 20K pps); marquees only draw what's inside the window.
 Raising `optimizer.max_lit_step` or lowering dwell counts trades sharpness for rate.
-
-## Hostile input (DEF CON-proof)
-
-There's no database: the show is `show/show.json`, written by a JSON serializer, and no
-user text is ever put into a query, a shell command, a file path or HTML. Team names like
-`ROBERT'); DROP TABLE TEAMS;--` or `<SCRIPT>…` are stored and drawn as plain text.
-
-- Text from outside is cleaned: control characters (terminal escape sequences, NUL) and
-  invisible formatting characters (zero-width, right-to-left overrides) are removed, so
-  look-alike names collapse into one. Names (teams, boards, events, groups) are at most
-  40 characters, item text 300, units 12; a board holds at most 500 teams; scores are
-  whole points 0–9999. Characters the laser font lacks (emoji, accents) draw as `?`.
-- Two sign-ups with the same name are the same team (the entry API sets a team's score).
-- The web UI shows user text only as text (never as HTML) and server previews only as
-  images. Requests from other web sites (`Origin` not this host) are refused: no
-  cross-site requests or websocket hijacking from a page open in the DJ's browser.
-- SVG uploads: file names are reduced to safe names in `show/media`; entity bombs and
-  drawings over 20,000 points are refused. Uploads are never served back.
-- **Network**: the password is HTTP Basic over plain HTTP, readable by anyone sniffing a
-  shared network. At a conference, put the Pi on its own Wi-Fi access point (WPA2) or
-  Ethernet, not the venue Wi-Fi, and set `[web] password`.
 
 ## Safety
 

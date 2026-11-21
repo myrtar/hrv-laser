@@ -64,6 +64,8 @@ pub struct NowPlaying {
     pub output_reconnects: u64,
     /// The show is frozen until the output reaches the mirrors again.
     pub frozen: bool,
+    /// Setup mode has the laser (a keyboard is plugged into the host): what it's doing.
+    pub setup: Option<String>,
 }
 
 struct Playing {

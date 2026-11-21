@@ -23,6 +23,23 @@ pub struct Config {
     pub svg: SvgConfig,
     pub text: TextConfig,
     pub web: WebConfig,
+    pub setup: SetupConfig,
+}
+
+/// Setup mode: the laser used as a screen to join a Wi-Fi network, for a host with no
+/// screen of its own.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct SetupConfig {
+    /// Watch for a keyboard on this host, and take the laser over when one appears. Turn it
+    /// off on a machine that always has a keyboard, or the show never gets to start.
+    pub enabled: bool,
+}
+
+impl Default for SetupConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// The web UI and the show data it edits.

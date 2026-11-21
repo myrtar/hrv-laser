@@ -1,0 +1,45 @@
+# An x86 laptop (a ThinkPad on Parrot OS) with the Helios USB laser DAC, standing in for
+# the Raspberry Pi: galvos and laser both on the Helios's ILDA connector.
+#   ./target/release/hrv-laser helios                              # is it there? name, firmware
+#   ./target/release/hrv-laser --config thinkpad.toml run pattern grid
+# One-time setup of the laptop: scripts/laptop-setup.sh (see "x86 laptop" in README.md).
+# Wiring (ILDA DB-25): see "Helios DAC" in README.md. X- and Y- must NOT stay grounded.
+
+[output]
+backend = "helios"
+pps = 20000
+
+[helios]
+frame_points = 500                    # 25 ms frames at 20K pps
+channels = ["green"]                  # the green TTL laser on ILDA pin 6 (19 = its ground)
+name = ""                             # a particular Helios by name; empty = the first found
+
+[laser]
+modulation = "ttl"
+
+# No [laser_pin]: a laptop has no GPIO header, and with the Helios the laser's on/off comes
+# down the ILDA cable in step with the mirrors anyway.
+
+[text]
+# font = "laser"        # capitals only, about 10-25 % quicker to scan than "hershey" (the default)
+
+[calibration]
+# Only a starting point. The dialled-in values live in the saved calibration, under the
+# "helios" key in show/show.json -- so copying the Pi's show/ across (scripts/show-copy.sh)
+# brings its calibration with the playlist, and these are then ignored. Without that, show
+# the grid, dial it in and Save calibration on the Setup tab.
+scale_x = 0.4
+scale_y = 0.4
+
+[web]
+enabled = true
+bind = "0.0.0.0:8080"   # every interface: Ethernet and Wi-Fi
+password = ""           # set one before the event; empty = anyone on the network can drive the laser
+data_dir = "show"       # playlist, events, boards (show.json) and uploaded SVGs
+
+[setup]
+# Off here, unlike the Pi. Setup mode opens every keyboard the kernel knows and grabs it,
+# which on a laptop is the built-in one: anyone sitting at the console would take the laser
+# over by typing. Join Wi-Fi with nmcli or the desktop instead. Turn it on only if the
+# laptop runs headless with a USB keyboard as its only input.
+enabled = false

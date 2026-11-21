@@ -34,3 +34,11 @@ enabled = true
 bind = "0.0.0.0:8080"   # every interface: Ethernet and Wi-Fi
 password = ""           # set one before the event; empty = anyone on the network can drive the laser
 data_dir = "show"       # playlist, events, boards (show.json) and uploaded SVGs
+
+[setup]
+# A USB keyboard plugged into the Pi takes the laser over and uses it as a screen to pick
+# a Wi-Fi network and type its password (arrow keys, Enter, Esc; Tab shows the password).
+# The show pauses where it is and carries on afterwards. Needs the show's user in the
+# `input` group (to read the keyboard) and `netdev` (to let nmcli join a network);
+# scripts/hrv-laser@.service asks for both.
+enabled = true

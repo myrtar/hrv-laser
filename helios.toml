@@ -33,3 +33,11 @@ enabled = true
 bind = "0.0.0.0:8080"
 password = ""           # set one before the event
 data_dir = "show"       # the same show as pi.toml
+
+[setup]
+# A USB keyboard plugged into the Pi takes the laser over and uses it as a screen to pick
+# a Wi-Fi network and type its password (arrow keys, Enter, Esc; Tab shows the password).
+# The show pauses where it is and carries on afterwards. Needs the show's user in the
+# `input` group (to read the keyboard) and `netdev` (to let nmcli join a network);
+# scripts/hrv-laser@.service asks for both.
+enabled = true

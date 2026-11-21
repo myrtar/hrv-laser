@@ -14,7 +14,7 @@ pub use fx::{Effects, FxSource};
 pub use live::{BoardStyle, BoardView, Countdown, Leaderboard, Order};
 pub use svg::{SvgConfig, SvgSource};
 pub use test_pattern::TestPattern;
-pub use text::{Text, TextConfig};
+pub use text::{block, Text, TextConfig};
 
 use crate::font::FontName;
 use std::path::PathBuf;

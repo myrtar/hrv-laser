@@ -24,3 +24,6 @@ buffer_ms = 20
 swap_xy = true
 scale_x = 0.5
 scale_y = 1.0
+
+[setup]
+enabled = false      # dev box: it always has a keyboard, and the show should just run

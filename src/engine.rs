@@ -14,6 +14,8 @@ use crate::geom::Drawing;
 use crate::optimizer;
 use crate::output::Streamer;
 use crate::program::{NowPlaying, Program};
+use crate::setup::keyboard::Hold;
+use crate::setup::{Key, Setup};
 use crate::show::ShowStore;
 
 pub struct Engine {
@@ -33,6 +35,15 @@ pub struct Engine {
     store: Arc<ShowStore>,
     /// Output progress: points sent so far, and when that last moved.
     sent: (u64, Instant),
+    /// Whether the output was last seen stalled, so it's reported once each way.
+    stalled: bool,
+    /// Setup mode: a keyboard on the host has the laser, and the show waits.
+    setup: Option<Setup>,
+    /// What setup mode joins networks with. A field so a test can hand it a fake radio
+    /// instead of the host's NetworkManager.
+    wifi: Arc<dyn crate::setup::wifi::Wifi>,
+    /// Tells the keyboard watcher whether setup still wants the keys to itself.
+    hold: Hold,
 }
 
 /// The output thread waits on the DAC for at most about a frame (25 ms on the Helios);
@@ -58,7 +69,7 @@ pub fn stored_calibration(cfg: &Config, store: &ShowStore) -> (Calibration, &'st
 }
 
 impl Engine {
-    pub fn new(streamer: Streamer, cfg: Config, store: Arc<ShowStore>, now_playing: Arc<Mutex<NowPlaying>>) -> Self {
+    pub fn new(streamer: Streamer, cfg: Config, store: Arc<ShowStore>, now_playing: Arc<Mutex<NowPlaying>>, hold: Hold) -> Self {
         let (cal, source) = stored_calibration(&cfg, &store);
         streamer.set_calibration(&cal);
         if source == "show" {
@@ -79,6 +90,10 @@ impl Engine {
             dirty: true,
             now_playing,
             sent: (0, Instant::now()),
+            stalled: false,
+            setup: None,
+            wifi: Arc::new(crate::setup::wifi::Nmcli),
+            hold,
         };
         engine.apply_laser_shift();
         engine
@@ -166,6 +181,19 @@ impl Engine {
                     None => eprintln!("laser shift {us} µs (`cal save` to keep it)"),
                 }
             }
+            Command::SetupOpen => self.open_setup(),
+            Command::SetupClose => self.close_setup(),
+            Command::Key(key) => match &mut self.setup {
+                Some(s) => {
+                    if !s.key(key) {
+                        self.close_setup();
+                    }
+                }
+                // Once setup has been left, Esc asks for it back: a keyboard left plugged in
+                // is still useful, without a knocked key taking the laser off the show.
+                None if key == Key::Esc => self.open_setup(),
+                None => {}
+            },
             Command::Status => self.print_status(),
             Command::Quit => {}
         }
@@ -173,6 +201,22 @@ impl Engine {
         self.dirty = true;
         self.streamer.set_calibration(&self.cal);
         self.apply_laser_shift();
+    }
+
+    /// Opens setup mode, which then owns the laser until it's finished or the keyboard goes.
+    fn open_setup(&mut self) {
+        if self.setup.is_none() {
+            self.setup = Some(Setup::new(self.wifi.clone(), &self.cfg.text));
+            self.hold.set(true);
+            eprintln!("setup mode has the laser; the show is paused where it is");
+        }
+    }
+
+    /// Gives the laser back to the show, and the keyboard back to the host, so whoever is
+    /// standing at the Pi can still use its console.
+    fn close_setup(&mut self) {
+        self.setup = None;
+        self.hold.set(false);
     }
 
     /// Freezes the show while the output isn't reaching the mirrors (the DAC stuck or
@@ -184,13 +228,19 @@ impl Engine {
             self.sent = (points, Instant::now());
         }
         let stuck = stats.dac_down.load(std::sync::atomic::Ordering::Relaxed) || self.sent.1.elapsed() > STALL;
-        if stuck != self.program.frozen() {
-            self.program.set_frozen(stuck);
+        if stuck != self.stalled {
+            self.stalled = stuck;
             if stuck {
                 eprintln!("output stuck: show frozen until it's back");
             } else {
                 eprintln!("output back: show resumed");
             }
+        }
+        // Setup mode holds the show in the same way the stall does, so whatever was on
+        // comes back where it left off.
+        let wait = stuck || self.setup.is_some();
+        if wait != self.program.frozen() {
+            self.program.set_frozen(wait);
         }
     }
 
@@ -203,6 +253,26 @@ impl Engine {
     fn render(&mut self) {
         if self.program.update() {
             self.dirty = true;
+        }
+        // Setup mode draws over everything, take and blackout included: it's the only thing
+        // the person standing at the keyboard can see.
+        if let Some(s) = &mut self.setup {
+            if !s.poll() {
+                self.close_setup();
+                eprintln!("setup mode finished; the show has the laser back");
+            } else {
+                if s.take_changed() {
+                    self.dirty = true;
+                }
+                // At the show's size, so a laser tuned to a small patch of wall still puts
+                // the setup screen where it can be read.
+                let drawing = s.drawing().scaled(self.cal.size);
+                if !self.dirty && self.last.as_ref() == Some(&drawing) {
+                    return;
+                }
+                self.submit(drawing);
+                return;
+            }
         }
         let drawing = match self.program.active() {
             Some((src, t, scale)) => {
@@ -220,6 +290,10 @@ impl Engine {
         if !self.dirty && self.last.as_ref() == Some(&drawing) {
             return;
         }
+        self.submit(drawing);
+    }
+
+    fn submit(&mut self, drawing: Drawing) {
         let frame = optimizer::optimize(&drawing, &self.cfg.optimizer);
         self.frame_points = frame.len();
         self.streamer.submit(frame);
@@ -265,13 +339,16 @@ impl Engine {
         np.output_down = stats.dac_down.load(std::sync::atomic::Ordering::Relaxed);
         np.output_reconnects = stats.dac_reconnects.load(std::sync::atomic::Ordering::Relaxed);
         np.frozen = self.program.frozen();
+        np.setup = self.setup.as_ref().map(Setup::status);
         *self.now_playing.lock().unwrap_or_else(|e| e.into_inner()) = np;
     }
 
     fn print_status(&self) {
         let np = self.program.now_playing();
         let stats = self.streamer.stats();
-        let mode = if np.blackout {
+        let mode = if np.setup.is_some() {
+            "SETUP"
+        } else if np.blackout {
             "BLACKOUT"
         } else if np.take.is_some() {
             "TAKE"
@@ -289,6 +366,9 @@ impl Engine {
             np.remaining.map_or(String::new(), |r| format!(", {r:.0}s left")),
             np.next.as_deref().unwrap_or("-"),
         );
+        if let Some(what) = &np.setup {
+            eprintln!("setup mode has the laser ({what}); the show is paused");
+        }
         if !np.calibration_saved {
             eprintln!("calibration has unsaved changes (`cal save` to keep them)");
         }
@@ -388,6 +468,90 @@ mod tests {
         assert!(json.contains(r#""size": 0.6"#) || json.contains(r#""size":0.6"#), "{json}");
         assert!(!json.contains(r#""scale""#), "{json}");
         assert_eq!(stored_calibration(&cfg, &store), (cal, "show"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A show on the sim output, as the engine drives it.
+    fn engine(dir: &std::path::Path) -> (Engine, Arc<Mutex<NowPlaying>>) {
+        let store = ShowStore::open(dir).unwrap();
+        let cfg = Config::default();
+        let o = &cfg.output;
+        let streamer = crate::output::Streamer::spawn(
+            Box::new(crate::dac::SimDac::new(o.pps, o.bits)),
+            None,
+            None,
+            cfg.optimizer.clone(),
+            cfg.laser.clone(),
+            o.pps,
+            o.chunk,
+        )
+        .unwrap();
+        let now = Arc::new(Mutex::new(NowPlaying::default()));
+        (Engine::new(streamer, cfg, store, now.clone(), Hold::default()), now)
+    }
+
+    #[test]
+    fn setup_mode_takes_the_laser_pauses_the_show_and_gives_both_back() {
+        use crate::setup::wifi::{Network, Wifi};
+        use crate::setup::Key;
+
+        struct Fake;
+        impl Wifi for Fake {
+            fn scan(&self) -> Result<Vec<Network>> {
+                Ok(vec![Network { ssid: "clubhouse".into(), signal: 70, security: "WPA2".into(), in_use: false }])
+            }
+            fn join(&self, _: &str, _: &str) -> Result<Option<String>> {
+                Ok(Some("192.168.1.42".into()))
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("hrv-engine-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut e, now) = engine(&dir);
+        e.wifi = Arc::new(Fake);
+        e.render();
+        let playing = e.last.clone();
+        assert!(!e.program.frozen(), "the show is running");
+
+        // A keyboard appearing takes the laser and holds the show where it is.
+        e.apply(Command::SetupOpen);
+        e.watch_output();
+        assert!(e.program.frozen(), "the show waits while setup has the laser");
+        for _ in 0..200 {
+            e.render();
+            if e.setup.as_ref().is_some_and(|s| s.status().starts_with("picking")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        e.publish();
+        let np = now.lock().unwrap().clone();
+        assert_eq!(np.setup.as_deref(), Some("picking a network (1 of 1)"), "and says so to the web UI");
+        assert_ne!(e.last, playing, "the laser is drawing the setup screen, not the show");
+        assert!(e.last.as_ref().is_some_and(|d| !d.paths.is_empty()));
+        // Drawn at the show's size, so it lands on the same patch of wall the show uses.
+        e.apply(Command::Size(50.0));
+        e.render();
+        let half = e.last.clone().unwrap();
+        let widest = |d: &Drawing| d.paths.iter().flat_map(|p| &p.points).fold(0.0f32, |w, p| w.max(p.x.abs()));
+        e.apply(Command::Size(100.0));
+        e.render();
+        assert!(widest(&half) < widest(e.last.as_ref().unwrap()) * 0.6, "the setup screen follows the show size");
+
+        // Esc at the picker hands it back, and the show starts moving again.
+        e.apply(Command::Key(Key::Esc));
+        assert!(e.setup.is_none());
+        e.watch_output();
+        assert!(!e.program.frozen(), "the show carries on from where it was");
+        e.render();
+        e.publish();
+        assert!(now.lock().unwrap().setup.is_none());
+
+        // With no keyboard attached, Esc asks for setup back.
+        e.apply(Command::Key(Key::Esc));
+        assert!(e.setup.is_some());
+        e.apply(Command::SetupClose);
+        assert!(e.setup.is_none(), "unplugging the keyboard ends it");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

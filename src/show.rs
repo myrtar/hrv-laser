@@ -28,7 +28,7 @@ pub struct Item {
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub scale: f32,
     pub content: Content,
-    /// Glitch, scanline, CRT on/off, trace or beam drawing.
+    /// Glitch, tear, ripple, scanline, CRT on/off, trace or beam drawing.
     #[serde(default, skip_serializing_if = "Effects::is_none")]
     pub effects: Effects,
 }

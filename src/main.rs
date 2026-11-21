@@ -8,11 +8,13 @@ mod frame;
 mod gate;
 mod geom;
 mod laser;
+mod net;
 mod optimizer;
 mod output;
 mod preview;
 mod program;
 mod scope;
+mod setup;
 mod show;
 mod source;
 mod web;
@@ -170,6 +172,7 @@ fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
     }
     eprintln!("{}", Command::HELP);
 
+    let keyboard_hold = setup::keyboard::Hold::default();
     let scope = Arc::new(scope::Scope::default());
     let streamer = Streamer::spawn(dac, gate, Some(scope.clone()), cfg.optimizer.clone(), cfg.laser.clone(), o.pps, o.chunk)?;
     let (tx, rx) = mpsc::channel();
@@ -182,6 +185,7 @@ fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
             now: now_playing.clone(),
             scope,
             cfg: Arc::new(cfg.clone()),
+            sessions: Default::default(),
         };
         let addr = web::spawn(app, &cfg.web.bind, cfg.web.password.clone())?;
         eprintln!(
@@ -204,8 +208,13 @@ fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
     if let Some(content) = initial {
         tx.send(Command::Take(content))?;
     }
+    if cfg.setup.enabled {
+        // No screen on the Pi: a keyboard plugged in turns the laser into one.
+        setup::keyboard::spawn(tx.clone(), keyboard_hold.clone())?;
+        eprintln!("setup mode: plug a USB keyboard into this host to join a Wi-Fi network");
+    }
     control::spawn_stdin(tx, web_on)?;
-    Engine::new(streamer, cfg, store, now_playing).run(rx)
+    Engine::new(streamer, cfg, store, now_playing, keyboard_hold).run(rx)
 }
 
 fn preview(cfg: Config, content: &Content, out: &PathBuf, t: f32) -> Result<()> {

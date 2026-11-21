@@ -1,6 +1,7 @@
-//! Effects any playlist item can carry: glitch, a rolling blank-out stripe, CRT power
-//! on/off, and drawing the picture as a trace or as a slow beam. They work on the drawing
-//! (content space), so they combine with each other and with any content.
+//! Effects any playlist item can carry: glitch, rolling tear rows, a rolling ripple, a
+//! rolling blank-out stripe, CRT power on/off, and drawing the picture as a trace or as a
+//! slow beam. They work
+//! on the drawing (content space), so they combine with each other and with any content.
 
 use std::time::Duration;
 
@@ -28,6 +29,11 @@ pub enum Reveal {
 pub struct Effects {
     /// Bands of the picture jump sideways now and then.
     pub glitch: bool,
+    /// Two rows roll down the picture a picture apart, so one at a time, each sliding
+    /// sideways what it crosses.
+    pub tear: bool,
+    /// A row rolls up the picture, pulling what it crosses into a small, pointy chevron.
+    pub ripple: bool,
     /// A blank stripe (a tenth of the picture's height) rolls down through it.
     pub scanline: bool,
     /// Comes on like a CRT (dot, line, picture) and goes off the same way.
@@ -104,6 +110,12 @@ impl Source for FxSource {
         }
         if self.fx.glitch {
             d = glitch(d, secs);
+        }
+        if self.fx.tear {
+            d = tear(d, secs);
+        }
+        if self.fx.ripple {
+            d = ripple(d, secs);
         }
         if self.fx.scanline {
             d = scanline(d, secs);
@@ -278,6 +290,63 @@ fn glitch(d: Drawing, t: f32) -> Drawing {
     d
 }
 
+/// Two rows rolling top to bottom a whole picture apart, sliding what they cross to opposite
+/// sides: the glitch's sideways jump held steady, so the picture always carries a tear. That
+/// far apart they can't both be on the picture, so they take it in turns: one row crosses,
+/// then the other, leaning the other way.
+fn tear(d: Drawing, t: f32) -> Drawing {
+    /// Seconds for a row to roll from the top of the picture to the bottom.
+    const CROSS: f32 = 2.6;
+    /// Row height, as a share of the picture's height.
+    const THICK: f32 = 0.09;
+    /// How far a row slides, in normalized units.
+    const SHIFT: f32 = 0.12;
+    const ROWS: usize = 2;
+    let Some((lo, hi)) = bounds(&d) else { return d };
+    let row = ((hi.y - lo.y) * THICK).max(0.04);
+    // The rows share the cycle evenly, so stretching it to ROWS pictures' worth of roll
+    // spaces them a picture apart, each off the picture while the other crosses it.
+    let travel = ROWS as f32 * (hi.y - lo.y + row);
+    let mut d = d;
+    for k in 0..ROWS {
+        let rolled = (t / (CROSS * ROWS as f32) + k as f32 / ROWS as f32).fract();
+        let top = hi.y + row - rolled * travel;
+        let dx = if k % 2 == 0 { SHIFT } else { -SHIFT };
+        d = band(d, top - row, top, |pts| Some(pts.into_iter().map(|p| Vec2::new((p.x + dx).clamp(-1.0, 1.0), p.y)).collect()));
+    }
+    d
+}
+
+/// One row rolling bottom to top every 2.6 s, pulling sideways what it crosses: furthest at
+/// the row's middle, not at all at its edges, so a line comes through it as a pointy `>`.
+fn ripple(d: Drawing, t: f32) -> Drawing {
+    /// Seconds for the row to roll from the bottom of the picture to the top.
+    const ROLL: f32 = 2.6;
+    /// Row height, as a share of the picture's height.
+    const THICK: f32 = 0.12;
+    /// How far the row's middle slides, in normalized units. Under half the row's height, so
+    /// the chevron comes out taller than it is wide: a point, not a bulge.
+    const SHIFT: f32 = 0.08;
+    let Some((lo, hi)) = bounds(&d) else { return d };
+    let row = ((hi.y - lo.y) * THICK).max(0.05);
+    let travel = hi.y - lo.y + row;
+    let bottom = lo.y - row + (t / ROLL).fract() * travel;
+    let mid = bottom + row / 2.0;
+    // Cut the lines along the row's middle first: a band only cuts them at its own edges, so
+    // without this a line crossing the row would come out leaning, with no point to it.
+    let d = band(d, bottom, mid, Some);
+    band(d, bottom, bottom + row, |pts| {
+        Some(
+            pts.into_iter()
+                .map(|p| {
+                    let peak = 1.0 - ((p.y - mid).abs() / (row / 2.0)).min(1.0);
+                    Vec2::new((p.x + SHIFT * peak).clamp(-1.0, 1.0), p.y)
+                })
+                .collect(),
+        )
+    })
+}
+
 /// A blank stripe a tenth of the picture tall, rolling top to bottom every 3 s.
 fn scanline(d: Drawing, t: f32) -> Drawing {
     let Some((lo, hi)) = bounds(&d) else { return d };
@@ -385,9 +454,66 @@ mod tests {
     }
 
     #[test]
+    fn tear_rows_take_turns_a_picture_apart() {
+        let mut s = wrap(Effects { tear: true, ..Default::default() });
+        let plain = TestPattern::parse("square").unwrap().drawing(Duration::ZERO);
+        // The square spans ±0.8, so anything past that has been slid sideways. Highest first,
+        // to follow a row down the picture.
+        let slid = |d: &Drawing, side: f32| {
+            let ys = d.paths.iter().flat_map(|p| &p.points).filter(|p| p.x * side > 0.8 + 1e-3);
+            ys.map(|p| p.y).max_by(f32::total_cmp)
+        };
+        // A row apart, so one is always off the picture: a tear at every moment, but never two.
+        for k in 0..104 {
+            let d = s.drawing(Duration::from_secs_f32(k as f32 * 0.05));
+            assert!((ink(&d) - ink(&plain)).abs() < 1e-3, "it slides the picture about, it doesn't blank any of it");
+            let (right, left) = (slid(&d, 1.0), slid(&d, -1.0));
+            assert!(right.is_some() != left.is_some(), "one row on the picture, one off it");
+        }
+        // Each row rolls on down, taking 2.6 s to cross; then the other one, leaning the other
+        // way; and the pair comes back round in 5.2 s.
+        let mut at = |t: f32, side: f32| slid(&s.drawing(Duration::from_secs_f32(t)), side).unwrap();
+        let row = [at(0.1, 1.0), at(1.2, 1.0), at(2.3, 1.0)];
+        assert!(row[0] > row[1] && row[1] > row[2], "rolling downward: {row:?}");
+        let left = [at(2.8, -1.0), at(5.0, -1.0)];
+        assert!(left[0] > left[1], "then the same again on the left: {left:?}");
+        let (before, after) = (at(0.3, 1.0), at(5.5, 1.0));
+        assert!((before - after).abs() < 1e-3, "one cycle later, the same picture");
+    }
+
+    #[test]
+    fn ripple_rolls_up_pulling_a_chevron_through_the_picture() {
+        let mut s = wrap(Effects { ripple: true, ..Default::default() });
+        let plain = TestPattern::parse("square").unwrap().drawing(Duration::ZERO);
+        // The square spans ±0.8, so the furthest-right point is the chevron's own point.
+        let point = |d: &Drawing| *d.paths.iter().flat_map(|p| &p.points).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        let tip = point(&s.drawing(Duration::from_secs_f32(1.3)));
+        assert!((tip.x - 0.88).abs() < 1e-3 && tip.y.abs() < 1e-3, "pulled 0.08 right, halfway up: {tip:?}");
+        // Pointy: everything pulled off the right edge lies within a tenth of the middle, so
+        // the chevron is 0.08 wide against nearly 0.2 tall.
+        let side = s.drawing(Duration::from_secs_f32(1.3));
+        let pulled = side.paths.iter().flat_map(|p| &p.points).filter(|p| p.x > 0.8 + 1e-3);
+        assert!(pulled.clone().count() >= 2 && pulled.map(|p| p.y.abs()).all(|y| y < 0.1), "taller than it is wide");
+        // Rolling up, one pass every 2.6 s, and it only moves the picture about: nothing is
+        // blanked, and the chevron adds no more than a little length.
+        let mut was = -1.0;
+        for k in 0..26 {
+            let d = s.drawing(Duration::from_secs_f32(0.3 + k as f32 * 0.08));
+            let at = point(&d).y;
+            assert!(at > was, "the row climbs: {at} after {was}");
+            was = at;
+            assert!(ink(&d) >= ink(&plain) && ink(&d) < ink(&plain) * 1.05, "ink {} against {}", ink(&d), ink(&plain));
+        }
+        let (now, later) = (point(&s.drawing(Duration::from_secs_f32(0.7))), point(&s.drawing(Duration::from_secs_f32(3.3))));
+        assert!(now.dist(later) < 1e-3, "one pass later, the same picture");
+    }
+    #[test]
     fn effects_json_is_compact_and_defaults() {
         assert!(Effects::default().is_none());
-        let fx: Effects = serde_json::from_str(r#"{"crt":true,"reveal":"beam"}"#).unwrap();
-        assert!(fx.crt && fx.reveal == Reveal::Beam && !fx.glitch);
+        let fx: Effects = serde_json::from_str(r#"{"crt":true,"tear":true,"ripple":true,"reveal":"beam"}"#).unwrap();
+        assert!(fx.crt && fx.tear && fx.ripple && fx.reveal == Reveal::Beam && !fx.glitch);
     }
 }
+
+
+

@@ -92,6 +92,8 @@
             <fieldset class="fx" id="fx">
               <legend>Effects</legend>
               <label class="chk"><input type="checkbox" name="fx_glitch"> Glitch (bands jump sideways)</label>
+              <label class="chk"><input type="checkbox" name="fx_tear"> Tear (rows roll down one at a time, sliding sideways)</label>
+              <label class="chk"><input type="checkbox" name="fx_ripple"> Ripple (a row rolls up, pulling a chevron)</label>
               <label class="chk"><input type="checkbox" name="fx_scanline"> Scanline (rolling blank stripe)</label>
               <label class="chk"><input type="checkbox" name="fx_crt"> CRT on / off</label>
               <div class="row">
@@ -201,6 +203,10 @@
           <button type="button" id="cal-revert">Revert</button>
           <button type="button" id="cal-forget">Use config file</button>
         </div>
+      </div>
+      <div class="card" id="network">
+        <h3>Network</h3>
+        <div id="network-body"><p class="hint">Reading the network…</p></div>
       </div>
       <div class="card rest">
         <h3>Show size &amp; rest</h3>

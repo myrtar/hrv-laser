@@ -2,15 +2,16 @@
 //! edits the show store and sends the same `Command`s stdin does. `/ws` streams the
 //! scope points (binary) and now-playing status (JSON text).
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -42,6 +43,62 @@ pub struct App {
     pub now: Arc<Mutex<NowPlaying>>,
     pub scope: Arc<Scope>,
     pub cfg: Arc<Config>,
+    /// Who has the panel open; filled in by `/ws` as browsers come and go.
+    pub sessions: Arc<Sessions>,
+}
+
+/// The browsers with the control panel open. Each one holds `/ws` open for as long as its
+/// page is loaded, so the live sockets are the sessions. The address is the one the socket
+/// came from, which is the browser's own on a club LAN (behind a proxy it would be the
+/// proxy's, and this program isn't meant to be run behind one).
+#[derive(Default)]
+pub struct Sessions {
+    live: Mutex<Vec<Live>>,
+    next: AtomicU64,
+}
+
+struct Live {
+    id: u64,
+    ip: IpAddr,
+    since: Instant,
+}
+
+#[derive(Serialize)]
+struct SessionView {
+    ip: String,
+    /// How long it's been connected.
+    seconds: u64,
+}
+
+impl Sessions {
+    /// Adds a session. It leaves again when the guard drops, however the socket ends.
+    fn join(self: &Arc<Self>, ip: IpAddr) -> Joined {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.lock().push(Live { id, ip, since: Instant::now() });
+        Joined { sessions: self.clone(), id }
+    }
+
+    /// Longest-connected first, so the list doesn't reshuffle as pages come and go.
+    fn view(&self) -> Vec<SessionView> {
+        let mut live = self.lock();
+        live.sort_by_key(|l| l.id);
+        live.iter().map(|l| SessionView { ip: l.ip.to_string(), seconds: l.since.elapsed().as_secs() }).collect()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Live>> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+struct Joined {
+    sessions: Arc<Sessions>,
+    id: u64,
+}
+
+impl Drop for Joined {
+    fn drop(&mut self) {
+        self.sessions.lock().retain(|l| l.id != self.id);
+    }
 }
 
 /// Binds now (so a busy port fails at startup) and serves on a background thread.
@@ -52,8 +109,10 @@ pub fn spawn(app: App, bind: &str, password: String) -> anyhow::Result<SocketAdd
         .with_context(|| format!("web UI: can't listen on {bind}"))?;
     let addr = listener.local_addr()?;
     let router = router(app, password);
+    // Served with the connect info, so `/ws` can tell the panel which addresses are on it.
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
     std::thread::Builder::new().name("web".into()).spawn(move || {
-        if let Err(e) = rt.block_on(async { axum::serve(listener, router).await }) {
+        if let Err(e) = rt.block_on(async { axum::serve(listener, service).await }) {
             eprintln!("web UI stopped: {e}");
         }
     })?;
@@ -67,6 +126,7 @@ fn router(app: App, password: String) -> Router {
         .route("/style.css", get(|| async { asset("text/css; charset=utf-8", include_str!("style.css")) }))
         .route("/ws", get(ws))
         .route("/api/state", get(state))
+        .route("/api/network", get(network))
         .route("/api/control", post(control))
         .route("/api/take", post(take))
         .route("/api/preview", post(preview_content))
@@ -179,6 +239,21 @@ async fn state(State(app): State<App>) -> ApiResult<Json<StateView>> {
         text: app.cfg.text.clone(),
         media: media_files(&app.store)?,
     }))
+}
+
+#[derive(Serialize)]
+struct NetworkView {
+    #[serde(flatten)]
+    network: crate::net::Report,
+    /// The browsers on the panel right now, this one among them.
+    sessions: Vec<SessionView>,
+}
+
+/// What the host's network looks like, and who else has the panel open. Gathering it reads
+/// files and may run `nmcli`, so it happens off the async threads and is cached briefly.
+async fn network(State(app): State<App>) -> ApiResult<Json<NetworkView>> {
+    let network = tokio::task::spawn_blocking(crate::net::cached).await?;
+    Ok(Json(NetworkView { network, sessions: app.sessions.view() }))
 }
 
 #[derive(Deserialize)]
@@ -816,8 +891,11 @@ async fn delete_media(State(app): State<App>, Path(name): Path<String>) -> ApiRe
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn ws(ws: WebSocketUpgrade, State(app): State<App>) -> Response {
-    ws.on_upgrade(move |socket| stream(socket, app))
+async fn ws(ws: WebSocketUpgrade, ConnectInfo(who): ConnectInfo<SocketAddr>, State(app): State<App>) -> Response {
+    ws.on_upgrade(move |socket| async move {
+        let _session = app.sessions.join(who.ip());
+        stream(socket, app).await;
+    })
 }
 
 /// Scope points every 33 ms (binary, see `scope::ScopePoint`), status every ~250 ms (JSON).

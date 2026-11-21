@@ -248,11 +248,13 @@ fn scanlines(t: f32) -> Vec<Polyline> {
 /// The 3:2 oscilloscope figure, its phase drifting so it seems to turn in 3D.
 ///
 /// The sliding phase is what makes it turn: it's the flat view of a curve wound round a
-/// spinning cylinder. Seen exactly side on, the cylinder's front and back strands line up
-/// four times a turn, and the figure collapses into an open curve traced out and back,
-/// which looks like it breaks and reverses. Tilting the cylinder a little towards the
-/// viewer (some of its depth showing as height) keeps the strands apart, so it turns
-/// one way, continuously.
+/// spinning cylinder. The curve itself never breaks, but the view of it does: four times
+/// a turn the beam's sideways motion stops, and if its up-and-down motion stops in the
+/// same instant the figure has a cusp there, drawn as a stall and a reversal. Tilting the
+/// cylinder towards the viewer (some of its depth showing as height) leaves 3*TILT of
+/// vertical motion where the sideways motion dies, against 2*(SIZE - TILT) from the
+/// figure itself, so the two cancel somewhere unless the tilt carries the larger term.
+/// Hence the tilt has to be a good fraction of the size, not merely a hint of one.
 fn lissajous(t: f32) -> Vec<Polyline> {
     vec![Polyline::closed(lissajous_points(t * LISSAJOUS_TURN))]
 }
@@ -261,8 +263,9 @@ const LISSAJOUS_SAMPLES: usize = 160;
 /// Phase speed, radians a second: a full turn every 10.5 s.
 const LISSAJOUS_TURN: f32 = 0.6;
 const LISSAJOUS_SIZE: f32 = 0.75;
-/// How much of the cylinder's depth shows as height.
-const LISSAJOUS_TILT: f32 = 0.2;
+/// How much of the cylinder's depth shows as height. Above two fifths of the size the beam
+/// never stalls; 0.4 of 0.75 also keeps every turn under the optimizer's corner angle.
+const LISSAJOUS_TILT: f32 = 0.4;
 
 fn lissajous_points(phase: f32) -> Vec<Vec2> {
     (0..LISSAJOUS_SAMPLES)
@@ -2035,21 +2038,23 @@ mod tests {
     }
 
     #[test]
-    fn lissajous_turns_continuously_without_folding_flat() {
-        // A figure that folds flat retraces itself: some reflection of the curve parameter
-        // (θ to c − θ) lands every point back on the curve. Check every phase of a turn,
-        // including 45°, where the untilted figure did exactly that.
-        let point = |th: f32, phase: f32| {
-            let a = 3.0 * th + phase;
-            v(LISSAJOUS_SIZE * a.sin(), (LISSAJOUS_SIZE - LISSAJOUS_TILT) * (2.0 * th).sin() + LISSAJOUS_TILT * a.cos())
-        };
+    fn lissajous_never_stalls_or_reverses() {
+        // Drawn in one unbroken stroke, so a visible break can only be the beam stopping and
+        // turning back. Measured on the points actually emitted: at every phase of the turn
+        // each step keeps a useful share of the longest step, and each heading change stays
+        // under the 35° the optimizer calls a corner.
+        assert!(LISSAJOUS_TILT > 0.4 * LISSAJOUS_SIZE, "below this the beam still stalls");
         for deg in (0..360).step_by(5) {
-            let phase = (deg as f32).to_radians();
-            let closest = (0..180)
-                .map(|k| TAU * k as f32 / 180.0)
-                .map(|c| (0..60).map(|i| TAU * i as f32 / 60.0).map(|th| point(th, phase).dist(point(c - th, phase))).fold(0.0, f32::max))
-                .fold(f32::MAX, f32::min);
-            assert!(closest > 0.2, "at {deg}° it nearly folds flat ({closest})");
+            let pts = lissajous_points((deg as f32).to_radians());
+            let seg = |k: usize| pts[(k + 1) % pts.len()] - pts[k];
+            let steps = (0..pts.len()).map(|k| seg(k).len());
+            let (short, long) = steps.fold((f32::MAX, 0.0f32), |(lo, hi), l| (lo.min(l), hi.max(l)));
+            assert!(short > 0.15 * long, "at {deg}° the beam nearly stalls ({short} against {long})");
+            for k in 0..pts.len() {
+                let (u, w) = (seg(k), seg((k + 1) % pts.len()));
+                let cos = (u.x * w.x + u.y * w.y) / (u.len() * w.len());
+                assert!(cos > 35f32.to_radians().cos(), "at {deg}° the beam turns back on itself");
+            }
         }
         // A seamless loop: one full turn later, the same picture.
         let turn = TAU / LISSAJOUS_TURN;

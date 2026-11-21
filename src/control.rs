@@ -62,6 +62,12 @@ pub enum Command {
     /// Laser pin timing relative to the mirrors, µs (+ = later).
     Shift(i64),
     Calibration(CalOp),
+    /// A keyboard appeared on the host: setup mode takes the laser (`crate::setup`).
+    SetupOpen,
+    /// The keyboard went away, or setup is done with: the show comes back.
+    SetupClose,
+    /// A keypress from that keyboard, for whatever setup mode is asking.
+    Key(crate::setup::Key),
     Status,
     Quit,
 }

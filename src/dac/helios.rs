@@ -51,10 +51,8 @@ const FLAG_SINGLE: u8 = 1 << 1;
 /// The device's firmware mis-receives a frame that's an exact multiple of the 64-byte USB
 /// packet (45 points, 109, ...). The SDK drops a point; this repeats the last one instead.
 const PACKET: usize = 64;
-/// Failed status checks in a row before trying a reset: on the Pi, firmware 5 sometimes
-/// stops taking commands at all (they time out), and only a reset of its interface helps.
-const ERRORS_BEFORE_RESET: u32 = 2;
-/// Failed status checks in a row, after a reset, before the device counts as gone.
+/// Failed status checks in a row before the device counts as gone. On the Pi, firmware 5
+/// sometimes stops answering commands at all (they time out) and only reopening it helps.
 const STATUS_ERRORS: u32 = 10;
 /// How long before it's due to be ready to start asking. It's ready when the frame now
 /// playing ends, one frame after it last said so; asking only then keeps the USB traffic
@@ -125,8 +123,6 @@ pub trait Link: Send {
     fn ready(&mut self) -> Result<bool>;
     fn send_frame(&mut self, frame: &[u8]) -> Result<()>;
     fn command(&mut self, cmd: u8, value: u8) -> Result<()>;
-    /// Gets a device that's stopped answering going again without letting go of it.
-    fn reset(&mut self) -> Result<()>;
 }
 
 /// Opens the device (again, after a disconnect).
@@ -185,8 +181,6 @@ pub struct HeliosDac {
     /// When to start asking whether it's ready for the next frame.
     next_ask: Option<Instant>,
     pub frames_sent: u64,
-    /// Times it stopped answering and a reset got it going again.
-    pub resets: u64,
     pub reconnects: u64,
 }
 
@@ -211,7 +205,6 @@ impl HeliosDac {
             last_sent: None,
             next_ask: None,
             frames_sent: 0,
-            resets: 0,
             reconnects: 0,
         })
     }
@@ -255,51 +248,38 @@ impl HeliosDac {
         let since_last = self.last_sent.map_or(String::from("none sent yet"), |t| format!("{} ms since the last frame", t.elapsed().as_millis()));
         // For the log: what the device said while we waited.
         let (mut busy, mut failed, mut last_error) = (0u32, 0u32, None);
-        let mut reset: Option<(Duration, String)> = None;
-        let mut ready_at = start;
-        let sent = loop {
-            let deadline = Instant::now() + ready_timeout(points.len(), self.pps);
-            let limit = if reset.is_some() { STATUS_ERRORS } else { ERRORS_BEFORE_RESET };
-            let waited = (|| {
-                let mut errors = 0;
-                loop {
-                    match link.ready() {
-                        Ok(true) => return Ok(()),
-                        Ok(false) => {
-                            busy += 1;
-                            errors = 0;
+        let deadline = start + ready_timeout(points.len(), self.pps);
+        let waited = (|| {
+            let mut errors = 0;
+            loop {
+                match link.ready() {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {
+                        busy += 1;
+                        errors = 0;
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        errors += 1;
+                        if errors >= STATUS_ERRORS {
+                            return Err(e);
                         }
-                        Err(e) => {
-                            failed += 1;
-                            errors += 1;
-                            if errors >= limit {
-                                return Err(e);
-                            }
-                            last_error = Some(format!("{e:#}"));
-                        }
-                    }
-                    if Instant::now() > deadline {
-                        bail!("not ready for a new frame in time");
-                    }
-                    std::thread::sleep(Duration::from_micros(250));
-                }
-            })();
-            match waited {
-                Ok(()) => {
-                    ready_at = Instant::now();
-                    break link.send_frame(&self.bytes);
-                }
-                // Stuck: reset it in place once, which is much quicker than reopening it.
-                Err(e) if reset.is_none() => {
-                    let t = Instant::now();
-                    let why = format!("{e:#} after {} ms ({busy} busy answers, {failed} failed checks)", start.elapsed().as_millis());
-                    match link.reset() {
-                        Ok(()) => reset = Some((t.elapsed(), why)),
-                        Err(r) => break Err(e.context(format!("resetting it failed too: {r:#}"))),
+                        last_error = Some(format!("{e:#}"));
                     }
                 }
-                Err(e) => break Err(e),
+                if Instant::now() > deadline {
+                    bail!("not ready for a new frame in time");
+                }
+                std::thread::sleep(Duration::from_micros(250));
             }
+        })();
+        let mut ready_at = start;
+        let sent = match waited {
+            Ok(()) => {
+                ready_at = Instant::now();
+                link.send_frame(&self.bytes)
+            }
+            Err(e) => Err(e),
         };
         match sent {
             Ok(()) => {
@@ -308,18 +288,13 @@ impl HeliosDac {
                 // It frees up again when the frame that just started playing ends.
                 let frame = Duration::from_secs_f64(points.len() as f64 / self.pps as f64);
                 self.next_ask = Some(ready_at + frame.saturating_sub(ASK_EARLY));
-                if let Some((took, why)) = reset {
-                    self.resets += 1;
-                    eprintln!("helios: {why}; reset its USB interface, back in {} ms", took.as_millis());
-                }
                 // Stay in step with the device's clock, so a reconnect doesn't burst.
                 self.pacer = Pacer::new(self.pps);
             }
             Err(e) => {
                 self.next_ask = None;
-                let reset = reset.map_or(String::new(), |(took, _)| format!(", a reset of its USB interface ({} ms) didn't help", took.as_millis()));
                 eprintln!(
-                    "helios: {e:#} after {} ms ({busy} busy answers, {failed} failed checks{}{reset}; {since_last}, {} frames sent); reconnecting",
+                    "helios: {e:#} after {} ms ({busy} busy answers, {failed} failed checks{}; {since_last}, {} frames sent); reconnecting",
                     start.elapsed().as_millis(),
                     last_error.map_or(String::new(), |e| format!(", last: {e}")),
                     self.frames_sent,
@@ -361,9 +336,9 @@ impl Dac for HeliosDac {
         self.link.is_some()
     }
 
-    /// Dropouts it came back from: resets and reconnects.
+    /// Dropouts it came back from.
     fn reconnects(&self) -> u64 {
-        self.reconnects + self.resets
+        self.reconnects
     }
 
     /// About one frame playing and one queued behind it.
@@ -385,7 +360,7 @@ impl Dac for HeliosDac {
             link.command(CMD_STOP, 0)?;
             link.command(CMD_SHUTTER, 0)?;
         }
-        eprintln!("helios: {} frames sent, {} resets, {} reconnects", self.frames_sent, self.resets, self.reconnects);
+        eprintln!("helios: {} frames sent, {} reconnects", self.frames_sent, self.reconnects);
         Ok(())
     }
 }
@@ -426,14 +401,13 @@ mod usb {
     }
 
     struct Usb {
-        /// None only for a moment, while the interface is reset.
-        eps: Option<Endpoints>,
+        eps: Endpoints,
         /// A read failed or timed out, so its reply may still turn up and be taken for the
         /// answer to the next question (status answers one behind: "ready" while it's busy).
         /// Cleared by draining the replies before the next question.
         stale: bool,
         // Holds the claim on the interface (and the device) while the endpoints are in use.
-        interface: nusb::Interface,
+        _interface: nusb::Interface,
     }
 
     impl Usb {
@@ -448,7 +422,7 @@ mod usb {
             let interface = device.claim_interface(0).wait().context("claiming its USB interface (another program using it?)")?;
             // The SDK selects alternate setting 1, where the endpoints live.
             interface.set_alt_setting(1).wait().context("selecting its USB alternate setting")?;
-            let mut usb = Self { eps: Some(Endpoints::open(&interface)?), stale: false, interface };
+            let mut usb = Self { eps: Endpoints::open(&interface)?, stale: false, _interface: interface };
             // Give it a moment, drop any stale reply left from an earlier session, ask the
             // firmware version (retrying), and announce a host version it handles well.
             std::thread::sleep(SETTLE);
@@ -470,12 +444,8 @@ mod usb {
             Ok((usb, Info { name, firmware, place }))
         }
 
-        fn eps(&mut self) -> Result<&mut Endpoints> {
-            self.eps.as_mut().ok_or_else(|| anyhow!("endpoints closed"))
-        }
-
         fn read_raw(&mut self, timeout: Duration) -> Result<Vec<u8>> {
-            let reply = &mut self.eps()?.reply;
+            let reply = &mut self.eps.reply;
             let len = reply.max_packet_size();
             let c = reply.transfer_blocking(Buffer::new(len), timeout);
             let n = c.actual_len;
@@ -531,23 +501,12 @@ mod usb {
 
         fn send_frame(&mut self, frame: &[u8]) -> Result<()> {
             let timeout = Duration::from_millis(8 + (frame.len() >> 5) as u64);
-            self.eps()?.frame.transfer_blocking(Buffer::from(frame), timeout).into_result().map_err(|e| anyhow!("sending a frame: {e}"))?;
+            self.eps.frame.transfer_blocking(Buffer::from(frame), timeout).into_result().map_err(|e| anyhow!("sending a frame: {e}"))?;
             Ok(())
         }
 
         fn command(&mut self, cmd: u8, value: u8) -> Result<()> {
-            self.eps()?.cmd.transfer_blocking(Buffer::from([cmd, value]), CMD_TIMEOUT).into_result().map_err(|e| anyhow!("command {cmd:#04x}: {e}"))?;
-            Ok(())
-        }
-
-        /// Selects its interface again, which makes the firmware reset its endpoints (what
-        /// reopening it does, without letting go of the device), then waits out the pause.
-        fn reset(&mut self) -> Result<()> {
-            self.eps = None;
-            self.interface.set_alt_setting(1).wait().context("selecting its USB alternate setting again")?;
-            self.eps = Some(Endpoints::open(&self.interface)?);
-            std::thread::sleep(SETTLE);
-            self.drain();
+            self.eps.cmd.transfer_blocking(Buffer::from([cmd, value]), CMD_TIMEOUT).into_result().map_err(|e| anyhow!("command {cmd:#04x}: {e}"))?;
             Ok(())
         }
     }
@@ -625,9 +584,8 @@ mod tests {
         polls: u32,
         poll_times: Vec<Instant>,
         flaky: u32,
-        /// Takes no commands (they time out) until reset, as firmware 5 does on the Pi.
+        /// Takes no commands (they time out) until reopened, as firmware 5 does on the Pi.
         wedged: bool,
-        resets: u32,
         frames: Vec<Vec<u8>>,
         commands: Vec<(u8, u8)>,
         unplugged: bool,
@@ -661,15 +619,6 @@ mod tests {
             self.0.lock().unwrap().commands.push((cmd, value));
             Ok(())
         }
-        fn reset(&mut self) -> Result<()> {
-            let mut f = self.0.lock().unwrap();
-            if f.unplugged {
-                bail!("disconnected");
-            }
-            f.wedged = false;
-            f.resets += 1;
-            Ok(())
-        }
     }
 
     fn fake() -> (Arc<Mutex<Fake>>, Opener) {
@@ -681,6 +630,8 @@ mod tests {
                 bail!("no Helios DAC on USB");
             }
             f.opens += 1;
+            // Letting go of it and opening it again is what clears a wedge.
+            f.wedged = false;
             Ok((Box::new(FakeLink(s.clone())) as Box<dyn Link>, Info { name: "Test".into(), firmware: 6, place: "bus 1 address 3".into() }))
         });
         (state, open)
@@ -752,18 +703,20 @@ mod tests {
     }
 
     #[test]
-    fn a_device_that_stops_taking_commands_is_reset_in_place_not_reopened() {
+    fn a_device_that_stops_taking_commands_is_reopened() {
         let (state, open) = fake();
         let cfg = HeliosConfig { frame_points: 100, ..Default::default() };
         let mut dac = HeliosDac::new(open, &cfg, 20_000).unwrap();
         dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
         state.lock().unwrap().wedged = true;
-        let t = Instant::now();
+        // The stuck frame is given up on, and the next one goes out through a fresh handle.
         dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
-        assert!(t.elapsed() < Duration::from_millis(100), "no long wait first: {:?}", t.elapsed());
+        assert_eq!(state.lock().unwrap().opens, 1, "it waits a moment before opening it again");
+        std::thread::sleep(Duration::from_millis(300));
+        dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
         let f = state.lock().unwrap();
-        assert_eq!((f.frames.len(), f.resets, f.opens), (2, 1, 1), "the frame went out after a reset, no reopen");
-        assert_eq!((dac.resets, dac.reconnects, dac.reconnects()), (1, 0, 1));
+        assert_eq!((f.frames.len(), f.opens), (2, 2), "one frame lost, then opened again and sending");
+        assert_eq!((dac.reconnects, dac.reconnects()), (1, 1));
         assert!(dac.connected());
     }
 

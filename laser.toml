@@ -15,6 +15,11 @@ threshold = 0.5      # content intensity at or above this = on
 # min = 0.1          # lowest drive that still lases
 # max = 1.0
 
+[setup]
+# A keyboard plugged into the host turns the laser into a screen for joining Wi-Fi.
+# Off here because a desktop always has a keyboard; the Pi configs turn it on.
+enabled = false
+
 [audio]              # used when output.backend = "audio"
 device = "default"   # Pi: "hw:CARD=IQaudIODAC" (check `aplay -L`)
 rate = 48000

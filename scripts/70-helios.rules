@@ -4,3 +4,8 @@
 # Unlike the SDK's sample rule (docs/udev_rules_for_linux.md) it isn't limited to "add"
 # events, so `udevadm trigger` applies it to a Helios that's already plugged in.
 SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="e500", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# Never autosuspend it. A laptop on battery (and anything running tlp or laptop-mode) will
+# otherwise power the DAC down between frames, which looks exactly like the device going
+# deaf mid-show.
+SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="e500", ATTR{power/control}="on", ATTR{power/autosuspend_delay_ms}="-1"

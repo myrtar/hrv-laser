@@ -549,6 +549,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "gpiocdev",
+ "libc",
  "nusb",
  "serde",
  "serde_json",

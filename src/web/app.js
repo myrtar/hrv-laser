@@ -175,7 +175,7 @@ function renderNow(np) {
   if (!np) return;
   state.now = np;
   const resting = np.resting !== null && np.resting !== undefined && !np.take && !np.blackout;
-  const mode = np.blackout ? 'blackout' : np.take ? 'take' : resting ? 'rest' : np.hold ? 'hold' : 'auto';
+  const mode = np.setup ? 'setup' : np.blackout ? 'blackout' : np.take ? 'take' : resting ? 'rest' : np.hold ? 'hold' : 'auto';
   const badge = $('#mode');
   badge.textContent = mode.toUpperCase();
   badge.className = 'mode ' + mode;
@@ -216,11 +216,14 @@ const OUTPUT_NAMES = { helios: 'Helios DAC', audio: 'Headphone jack', sim: 'Simu
  *  (The scope shows what the program sends, so it can't tell.) */
 function renderOutputHealth(np) {
   const name = OUTPUT_NAMES[np.output] || np.output || 'Output';
-  const down = !!np.output_down || !!np.frozen;
+  // Setup mode pauses the show the same way a stall does, so say which it is.
+  const down = (!!np.output_down || !!np.frozen) && !np.setup;
   const state = $('#output-state');
-  state.textContent = np.output_down
-    ? `${name} not responding: show paused, nothing is reaching the mirrors (reconnecting…)`
-    : np.frozen ? `${name} stalled: show paused until it's back` : `${name} · OK`;
+  state.textContent = np.setup
+    ? `Wi-Fi setup has the laser (${np.setup}); the show is paused`
+    : np.output_down
+      ? `${name} not responding: show paused, nothing is reaching the mirrors (reconnecting…)`
+      : np.frozen ? `${name} stalled: show paused until it's back` : `${name} · OK`;
   state.className = down ? 'down' : '';
   const note = $('#output-note');
   note.hidden = !(np.output_reconnects > 0);
@@ -706,10 +709,10 @@ const updatePreview = debounce(async () => {
 function collectEffects() {
   const f = $('#editor').elements;
   const fx = {
-    glitch: f.fx_glitch.checked, scanline: f.fx_scanline.checked, crt: f.fx_crt.checked,
+    glitch: f.fx_glitch.checked, tear: f.fx_tear.checked, ripple: f.fx_ripple.checked, scanline: f.fx_scanline.checked, crt: f.fx_crt.checked,
     reveal: f.fx_reveal.value, reveal_seconds: Number(f.fx_seconds.value) || 0,
   };
-  const any = fx.glitch || fx.scanline || fx.crt || fx.reveal !== 'none';
+  const any = fx.glitch || fx.tear || fx.ripple || fx.scanline || fx.crt || fx.reveal !== 'none';
   return any ? fx : null;
 }
 
@@ -717,6 +720,8 @@ function setEffects(fx) {
   const f = $('#editor').elements;
   fx = fx || {};
   f.fx_glitch.checked = !!fx.glitch;
+  f.fx_tear.checked = !!fx.tear;
+  f.fx_ripple.checked = !!fx.ripple;
   f.fx_scanline.checked = !!fx.scanline;
   f.fx_crt.checked = !!fx.crt;
   f.fx_reveal.value = fx.reveal || 'none';
@@ -729,7 +734,7 @@ function contentWithEffects() {
   return fx ? Object.assign(collectContent(), { effects: fx }) : collectContent();
 }
 
-const FX_NAMES = { glitch: 'glitch', scanline: 'scanline', crt: 'CRT' };
+const FX_NAMES = { glitch: 'glitch', tear: 'tear', ripple: 'ripple', scanline: 'scanline', crt: 'CRT' };
 function fxSummary(fx) {
   if (!fx) return '';
   const on = Object.keys(FX_NAMES).filter((k) => fx[k]).map((k) => FX_NAMES[k]);
@@ -941,6 +946,84 @@ function renderMedia() {
           onclick: () => { if (confirm(`Delete ${name}?`)) act(() => api('DELETE', `/api/media/${encodeURIComponent(name)}`)); },
         }, '✕'))));
   });
+}
+
+// ---------- network ----------
+
+const NET_KINDS = { wifi: 'Wi-Fi', wired: 'Wired', loopback: 'Loopback', other: 'Virtual' };
+
+/** Seconds as "45 s", "12 m", "2 h 05 m": lease and session ages, not exact timing. */
+function netAge(secs) {
+  if (secs < 60) return `${Math.round(secs)} s`;
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `${mins} m`;
+  return `${Math.floor(mins / 60)} h ${String(mins % 60).padStart(2, '0')} m`;
+}
+
+function netRow(label, value) {
+  return [h('span', {}, label), h('b', {}, value)];
+}
+
+/** One interface: what it is, what it's on, and how it got there. */
+function netInterface(i) {
+  const rows = netRow('Address', i.addrs.length ? i.addrs.join(', ') : 'none');
+  if (i.mac) rows.push(...netRow('MAC', i.mac));
+  if (i.ssid) rows.push(...netRow('Wi-Fi network', i.ssid));
+  else if (i.kind === 'wifi') rows.push(...netRow('Wi-Fi network', 'not joined to one'));
+  if (i.gateway) rows.push(...netRow('Gateway', i.gateway));
+  if (i.dhcp) {
+    const d = i.dhcp;
+    const bits = [
+      d.server && `from ${d.server}`,
+      d.lease_seconds && `${netAge(d.lease_seconds)} lease`,
+      d.expires && `until ${d.expires}`,
+    ].filter(Boolean);
+    rows.push(...netRow('DHCP', bits.length ? bits.join(', ') : 'yes'));
+  } else if (i.method === 'static' && i.addrs.length) {
+    rows.push(...netRow('DHCP', 'no lease: this address is set by hand'));
+  }
+  return h('div', { class: 'net-if' },
+    h('div', { class: 'net-name' },
+      h('b', {}, i.name),
+      h('span', { class: 'tag' }, NET_KINDS[i.kind] || i.kind),
+      h('span', { class: i.up ? 'tag up' : 'tag' }, i.up ? 'up' : 'down')),
+    h('div', { class: 'net-rows' }, rows));
+}
+
+async function renderNetwork() {
+  const box = $('#network-body');
+  let net;
+  try {
+    net = await api('GET', '/api/network');
+  } catch (e) {
+    box.replaceChildren(h('p', { class: 'hint' }, `Can't read the network: ${e.message}`));
+    return;
+  }
+  const host = [];
+  if (net.hostname) host.push(...netRow('Host name', net.hostname));
+  if (net.dns.length) host.push(...netRow('DNS', net.dns.join(', ')));
+  const sessions = net.sessions.map((c) => h('div', { class: 'net-session' }, h('b', {}, c.ip), h('span', {}, `on for ${netAge(c.seconds)}`)));
+  const parts = [
+    ...net.interfaces.map(netInterface),
+    host.length ? h('div', { class: 'net-rows net-host' }, host) : null,
+    h('div', { class: 'net-panel' },
+      h('h3', {}, `Control panel: ${net.sessions.length} ${net.sessions.length === 1 ? 'session' : 'sessions'}`),
+      h('p', { class: 'hint' }, 'Browsers with this page open, including the one you are reading. A tab that closes drops off within a few seconds.'),
+      ...sessions),
+    net.manager ? null : h('p', { class: 'hint' }, 'No NetworkManager on this host, so there is no DHCP lease to read; the rest comes from the kernel.'),
+  ];
+  box.replaceChildren(...parts.filter(Boolean));
+}
+
+let netTimer = null;
+
+/** Polls while the Settings tab is on screen, and not at all while it isn't. */
+function netPoll(on) {
+  clearInterval(netTimer);
+  netTimer = null;
+  if (!on) return;
+  renderNetwork();
+  netTimer = setInterval(renderNetwork, 5000);
 }
 
 // ---------- backup ----------
@@ -1265,6 +1348,7 @@ function wire() {
     $$('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
     $$('.tab').forEach((t) => { t.hidden = t.id !== 'tab-' + b.dataset.tab; });
     setScopeView(b.dataset.tab === 'setup' ? 'dac' : 'floor');
+    netPoll(b.dataset.tab === 'setup');
   }));
 
   $('#prev').onclick = () => control('prev');
