@@ -80,12 +80,6 @@ pub struct HeliosConfig {
     pub channels: Vec<Channel>,
     /// Which Helios, by the name it reports (`hrv-laser helios` lists them); empty = the first.
     pub name: String,
-    /// Ask the device whether it's ready before each frame (as the SDK does). Off, frames
-    /// are just sent: firmware 5 doesn't take the next frame until it has room, holding the
-    /// USB transfer back meanwhile, so that paces them without the status channel. On the
-    /// Pi it's that channel (interrupt endpoints 6 and 3) that goes silent for seconds at a
-    /// time; this is the test of whether frames keep flowing when it's left alone.
-    pub poll_status: bool,
 }
 
 impl Default for HeliosConfig {
@@ -94,7 +88,6 @@ impl Default for HeliosConfig {
             frame_points: 500,
             channels: vec![Channel::Red, Channel::Green, Channel::Blue, Channel::Intensity],
             name: String::new(),
-            poll_status: true,
         }
     }
 }
@@ -178,7 +171,6 @@ pub struct HeliosDac {
     pps: u32,
     frame_points: usize,
     channels: Vec<Channel>,
-    poll_status: bool,
     pending: Vec<DacPoint>,
     bytes: Vec<u8>,
     /// Keeps time while the device is missing, so the show runs on and the scope stays live.
@@ -206,7 +198,6 @@ impl HeliosDac {
             pps,
             frame_points: cfg.frame_points,
             channels: cfg.channels.clone(),
-            poll_status: cfg.poll_status,
             pending: Vec::with_capacity(cfg.frame_points * 2),
             bytes: Vec::with_capacity(cfg.frame_points * 7 + 16),
             pacer: Pacer::new(pps),
@@ -251,20 +242,14 @@ impl HeliosDac {
         };
         encode(points, self.pps, &self.channels, &mut self.bytes);
         if let Some(at) = self.next_ask.take() {
-            if self.poll_status {
-                super::sleep_until(at);
-            }
+            super::sleep_until(at);
         }
         let start = Instant::now();
         let since_last = self.last_sent.map_or(String::from("none sent yet"), |t| format!("{} ms since the last frame", t.elapsed().as_millis()));
         // For the log: what the device said while we waited.
         let (mut busy, mut failed, mut last_error) = (0u32, 0u32, None);
         let deadline = start + ready_timeout(points.len(), self.pps);
-        let poll = self.poll_status;
         let waited = (|| {
-            if !poll {
-                return Ok(());
-            }
             let mut errors = 0;
             loop {
                 match link.ready() {
@@ -751,23 +736,6 @@ mod tests {
             let gap = t[ready + 1] - t[ready];
             assert!(gap >= Duration::from_millis(3), "asked again {gap:?} after it said ready; it's busy for a frame");
         }
-    }
-
-    #[test]
-    fn without_status_polling_frames_go_straight_out() {
-        let (state, open) = fake();
-        let cfg = HeliosConfig { frame_points: 100, poll_status: false, ..Default::default() };
-        let mut dac = HeliosDac::new(open, &cfg, 20_000).unwrap();
-        // Even with the status channel dead, frames keep going: it's never asked.
-        state.lock().unwrap().wedged = true;
-        for _ in 0..5 {
-            dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
-        }
-        let f = state.lock().unwrap();
-        assert_eq!((f.frames.len(), f.polls, f.opens), (5, 0, 1));
-        assert!(dac.connected());
-        let toml: HeliosConfig = toml::from_str("poll_status = false").unwrap();
-        assert!(!toml.poll_status && HeliosConfig::default().poll_status, "on unless turned off");
     }
 
     #[test]

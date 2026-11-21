@@ -12,7 +12,6 @@ pps = 20000
 frame_points = 500                    # 25 ms frames at 20K pps
 channels = ["green"]                  # the green TTL laser on ILDA pin 6 (19 = its ground); the rest stay at 0 V
 name = ""                             # a particular Helios by name; empty = the first found
-# poll_status = false   # test: send frames without asking "ready?" first (see README, Helios)
 
 [laser]
 modulation = "ttl"
