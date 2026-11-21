@@ -45,6 +45,19 @@ pub struct App {
     pub cfg: Arc<Config>,
     /// Who has the panel open; filled in by `/ws` as browsers come and go.
     pub sessions: Arc<Sessions>,
+    /// The Pi's supply and temperature, sampled every second (`crate::power`).
+    pub power: Arc<Mutex<crate::power::Report>>,
+}
+
+/// What's playing, with the host's power report alongside, as the page's status updates.
+fn status(app: &App) -> serde_json::Value {
+    let now = app.now.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut v = serde_json::to_value(now).unwrap_or_default();
+    if let Some(m) = v.as_object_mut() {
+        let power = app.power.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        m.insert("power".into(), serde_json::to_value(power).unwrap_or_default());
+    }
+    v
 }
 
 /// The browsers with the control panel open. Each one holds `/ws` open for as long as its
@@ -221,7 +234,8 @@ type ApiResult<T> = Result<T, ApiError>;
 struct StateView {
     build: &'static str,
     show: Show,
-    now: NowPlaying,
+    /// What's playing, with the power report under "power".
+    now: serde_json::Value,
     patterns: &'static [&'static str],
     animations: &'static [&'static str],
     media: Vec<String>,
@@ -233,7 +247,7 @@ async fn state(State(app): State<App>) -> ApiResult<Json<StateView>> {
     Ok(Json(StateView {
         build: crate::BUILD,
         show: app.store.read().clone(),
-        now: app.now.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        now: status(&app),
         patterns: TestPattern::NAMES,
         animations: anim::NAMES,
         text: app.cfg.text.clone(),
@@ -916,8 +930,7 @@ async fn stream(mut socket: WebSocket, app: App) {
                 }
                 n = n.wrapping_add(1);
                 if n % 8 == 1 {
-                    let now = app.now.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    let Ok(json) = serde_json::to_string(&now) else { continue };
+                    let Ok(json) = serde_json::to_string(&status(&app)) else { continue };
                     if socket.send(Message::Text(json.into())).await.is_err() {
                         break;
                     }

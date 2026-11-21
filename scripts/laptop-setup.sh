@@ -64,10 +64,10 @@ echo "== show service"
 # Only the groups this box actually has: systemd refuses to start a unit that asks for a
 # group that doesn't exist, and a laptop has no "gpio".
 groups=""
-for g in gpio audio plugdev input netdev; do
+for g in gpio audio plugdev input netdev video; do
     getent group "$g" >/dev/null 2>&1 && groups="$groups $g"
 done
-test -n "$groups" || echo "WARNING: none of gpio/audio/plugdev/input/netdev exist here; the service will ask for no extra groups"
+test -n "$groups" || echo "WARNING: none of gpio/audio/plugdev/input/netdev/video exist here; the service will ask for no extra groups"
 sed "s/^SupplementaryGroups=.*/SupplementaryGroups=${groups# }/" scripts/hrv-laser@.service |
     sudo tee /etc/systemd/system/hrv-laser@.service >/dev/null
 echo "HRV_CONFIG=thinkpad.toml" > output.env

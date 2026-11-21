@@ -57,6 +57,15 @@ The starter show's shuffled ANIMATIONS group plays one each time round, includin
 
 ## Web UI (DJ console)
 
+- **Status light** (top left): green when all is well; red when the page has lost the
+  laser; pulsing red while the output isn't reaching the mirrors; **amber** when a
+  Raspberry Pi's supply or temperature was, is, or looks likely to be a problem. A Pi can't
+  measure its own volts or amps, so this reads the firmware's flags (`vcgencmd
+  get_throttled`: under-voltage below about 4.63 V, throttling, soft temperature limit,
+  each "now" and "since boot") every second. An under-voltage in the last 10 minutes is
+  taken as a marginal supply that will dip again, and a temperature heading for the 80 °C
+  throttle point is projected. Hover for the details; tap or click for them as a panel.
+  Off a Pi it says power isn't monitored.
 - **Live scope**: the points as they're sent, in two views. Normally **on the wall**: the
   content as the audience sees it, rectified (calibration taken out). On the **Setup**
   tab, **to the mirrors**: exactly what the DAC gets, with scale, offset, flips, keystone

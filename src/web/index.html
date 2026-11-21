@@ -9,7 +9,13 @@
 </head>
 <body data-build="{{BUILD}}">
 <header class="bar">
-  <div class="brand"><span class="dot" id="conn" title="connection"></span>HRV&nbsp;Laser <small class="build">{{BUILD}}</small></div>
+  <div class="brand">
+    <button type="button" class="status-btn" id="status-btn" aria-haspopup="true" aria-expanded="false" aria-label="System status">
+      <span class="dot" id="conn"></span>
+    </button>
+    HRV&nbsp;Laser <small class="build">{{BUILD}}</small>
+    <div class="status-pop" id="status-pop" role="dialog" aria-label="System status" hidden></div>
+  </div>
   <div class="onair">
     <span class="mode" id="mode">…</span>
     <span class="label" id="now-label">connecting</span>

@@ -13,7 +13,7 @@ Wants=network-online.target
 [Service]
 User=%i
 # input: read the keyboard for setup mode; netdev: let nmcli join a Wi-Fi network.
-SupplementaryGroups=gpio audio plugdev input netdev
+SupplementaryGroups=gpio audio plugdev input netdev video
 WorkingDirectory=/home/%i/hrv-laser
 Environment=HRV_CONFIG=pi.toml
 EnvironmentFile=-/home/%i/hrv-laser/output.env

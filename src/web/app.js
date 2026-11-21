@@ -228,9 +228,55 @@ function renderOutputHealth(np) {
   const note = $('#output-note');
   note.hidden = !(np.output_reconnects > 0);
   note.textContent = `Dropped out and reconnected ${np.output_reconnects}× since the show started`;
+  latest = np;
+  renderStatus();
+}
+
+/** Whether the page's live connection to the laser is up. */
+let linked = false;
+/** The latest status from the laser (the live updates don't all go through `state`). */
+let latest = {};
+
+/**
+ * The status light and its panel. Worst first: red when the page has lost the laser,
+ * pulsing red when the output isn't reaching the mirrors, amber when the Pi's supply or
+ * temperature was, is, or looks likely to be a problem, green otherwise. Hovering shows the
+ * same lines as a tooltip; a tap or click opens them as a panel.
+ */
+function renderStatus() {
+  const np = latest || {};
+  const name = OUTPUT_NAMES[np.output] || np.output || 'Output';
+  const outDown = linked && (!!np.output_down || !!np.frozen) && !np.setup;
+  const p = np.power || {};
+  const powerWarn = linked && p.available && p.warn;
   const dot = $('#conn');
-  dot.classList.toggle('down', down);
-  dot.title = down ? `${name} not responding: nothing is reaching the mirrors` : 'Connected to the laser';
+  dot.classList.toggle('ok', linked);
+  dot.classList.toggle('down', outDown);
+  dot.classList.toggle('warn', powerWarn && !outDown);
+
+  const sections = [];
+  sections.push(['Connection', linked ? [['ok', 'Connected to the laser']] : [['bad', 'Not connected to the laser: retrying']]]);
+  if (linked) {
+    sections.push(['Output', [outDown ? ['bad', `${name} not responding: nothing is reaching the mirrors`] : ['ok', `${name} · OK`]]
+      .concat(np.output_reconnects > 0 ? [['warn', `Dropped out ${np.output_reconnects}× since the show started`]] : [])]);
+    const lines = [];
+    if (!p.available) {
+      lines.push(['muted', 'Not monitored: this host has no Raspberry Pi power report']);
+    } else {
+      if (p.notes && p.notes.length) p.notes.forEach((n) => lines.push([/right now/.test(n) ? 'bad' : 'warn', n]));
+      else lines.push(['ok', 'Supply OK: no under-voltage since boot']);
+    }
+    if (p.temp_c !== null && p.temp_c !== undefined) {
+      const trend = p.temp_trend_c_per_min ? ` (${p.temp_trend_c_per_min > 0 ? '+' : ''}${p.temp_trend_c_per_min.toFixed(1)} °C/min)` : '';
+      lines.push(['muted', `CPU ${p.temp_c.toFixed(0)} °C${trend}`]);
+    }
+    if (p.flags) lines.push(['muted', `Firmware flags ${p.flags}`]);
+    sections.push(['Power', lines]);
+  }
+  const btn = $('#status-btn');
+  btn.title = sections.map(([head, ls]) => `${head}: ${ls.map((l) => l[1]).join('; ')}`).join('\n');
+  const pop = $('#status-pop');
+  pop.replaceChildren(...sections.flatMap(([head, ls]) => [h('h4', {}, head), ...ls.map(([cls, t]) => h('p', { class: cls }, t))]));
 }
 
 /** Laser timing in effect; `step` is set when it moves in whole points (Helios), not µs. */
@@ -1320,13 +1366,27 @@ function drawScope(now) {
   requestAnimationFrame(drawScope);
 }
 
+/** The status panel opens on a tap or click of the light, and closes on another, a tap
+ *  elsewhere, or Escape. */
+function wireStatus() {
+  const btn = $('#status-btn'), pop = $('#status-pop');
+  const show = (open) => {
+    pop.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+  };
+  btn.addEventListener('click', (e) => { e.stopPropagation(); show(pop.hidden); });
+  document.addEventListener('click', (e) => { if (!pop.hidden && !pop.contains(e.target)) show(false); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') show(false); });
+  renderStatus();
+}
+
 function connect() {
   const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
   ws.binaryType = 'arraybuffer';
   scope.socket = ws;
   ws.onopen = () => {
-    $('#conn').classList.add('ok');
-    $('#conn').title = 'Connected to the laser';
+    linked = true;
+    renderStatus();
     ws.send(scope.view);
   };
   ws.onmessage = (m) => {
@@ -1334,8 +1394,8 @@ function connect() {
     else onPoints(m.data);
   };
   ws.onclose = () => {
-    $('#conn').classList.remove('ok', 'down');
-    $('#conn').title = 'Not connected to the laser: retrying';
+    linked = false;
+    renderStatus();
     $('#now-label').textContent = 'disconnected — retrying';
     setTimeout(connect, 1500);
   };
@@ -1466,6 +1526,7 @@ wireGeometry();
 wireBackup();
 setupScope();
 $('#scope-view').title = VIEW_LABELS.floor[1];
+wireStatus();
 connect();
 refresh().catch((e) => toast(e.message));
 setInterval(() => refresh(true).catch(() => {}), 5000);

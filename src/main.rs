@@ -10,6 +10,7 @@ mod geom;
 mod laser;
 mod net;
 mod optimizer;
+mod power;
 mod output;
 mod preview;
 mod program;
@@ -186,6 +187,7 @@ fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
             scope,
             cfg: Arc::new(cfg.clone()),
             sessions: Default::default(),
+            power: power::spawn(),
         };
         let addr = web::spawn(app, &cfg.web.bind, cfg.web.password.clone())?;
         eprintln!(
