@@ -180,23 +180,19 @@ function renderNow(np) {
   badge.textContent = mode.toUpperCase();
   badge.className = 'mode ' + mode;
   $('#now-label').textContent = np.label;
-  $('#now-meta').textContent = np.remaining !== null && np.remaining !== undefined
+  $('#now-time').textContent = np.remaining !== null && np.remaining !== undefined
     ? fmtSecs(np.remaining) + ' left'
     : fmtSecs(np.elapsed);
+  renderProgress(np);
   $('#next').textContent = np.next ? 'next: ' + np.next : '';
-  $('#hold').classList.toggle('on', np.hold);
-  $('#hold').textContent = np.hold ? 'Holding' : 'Hold';
-  const bo = $('#blackout');
-  bo.classList.toggle('on', np.blackout);
-  bo.textContent = np.blackout ? 'Blackout ON — tap to resume' : 'Blackout';
-  $('#release').hidden = !np.take;
+  renderTransport(np);
 
-  const hz = np.frame_points ? np.pps / np.frame_points : 0;
   renderOutputHealth(np);
-  const r = $('#refresh');
-  r.textContent = np.frame_points ? `${np.frame_points} pts · ${hz.toFixed(0)} Hz` : '';
-  r.className = hz && hz < 30 ? 'warn' : '';
-  r.title = hz && hz < 30 ? 'Below ~30 Hz the image flickers: shorten the text or simplify the drawing' : '';
+  const hz = np.frame_points ? np.pps / np.frame_points : 0;
+  stat('#st-points', np.frame_points ? `${np.frame_points} per frame` : '–');
+  stat('#st-rate', np.pps ? `${np.pps.toLocaleString()} pts/s` : '–');
+  stat('#st-freq', hz ? `${hz.toFixed(0)} Hz${hz < 30 ? ', flickers' : ''}` : '–', hz && hz < 30 ? 'warn' : '');
+  $('#st-freq').title = hz && hz < 30 ? 'Below ~30 Hz the image flickers: shorten the text or simplify the drawing' : '';
 
   $$('#items .item').forEach((li) => li.classList.toggle('playing', li.dataset.id === np.item && !np.take));
   $$('#groups .item').forEach((li) => li.classList.toggle('playing', li.dataset.id === np.member && !np.take));
@@ -210,6 +206,88 @@ function renderNow(np) {
   }
 }
 
+/** The bar behind "12 s left": how far along the way to the next slide (or the end of a rest)
+ *  this one is. A segment's length is taken when it starts: when the time left jumps up. */
+const progress = { key: null, total: 0, left: 0 };
+function renderProgress(np) {
+  const bar = $('#now-progress');
+  const left = np.remaining;
+  if (left === null || left === undefined || np.blackout || np.take) { bar.hidden = true; progress.key = null; return; }
+  const key = `${np.item}|${np.member}|${np.resting !== null && np.resting !== undefined}`;
+  if (key !== progress.key || left > progress.left + 0.5) {
+    progress.key = key;
+    progress.total = (np.resting !== null && np.resting !== undefined ? 0 : np.elapsed || 0) + left;
+  }
+  progress.left = left;
+  progress.total = Math.max(progress.total, left);
+  bar.hidden = !(progress.total > 0);
+  bar.style.width = `${(100 * (1 - left / progress.total)).toFixed(1)}%`;
+}
+
+// ---------- transport ----------
+
+const ICONS = {
+  play: '<path d="M7.5 4.5v15L19.5 12z"/>',
+  pause: '<rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/>',
+  stop: '<rect x="5.5" y="5.5" width="13" height="13" rx="1.5"/>',
+  prev: '<rect x="5" y="5" width="2.5" height="14" rx="1"/><path d="M19 5v14L8.5 12z"/>',
+  next: '<rect x="16.5" y="5" width="2.5" height="14" rx="1"/><path d="M5 5v14l10.5-7z"/>',
+};
+/** Puts an icon on a button (drawn, so phones don't swap in a colour emoji). 'playpause'
+ *  is the U+23EF character instead, held to its text form. */
+function setIcon(btn, name, label) {
+  if (btn.dataset.icon !== name) {
+    if (name === 'playpause') btn.innerHTML = '<span class="glyph" aria-hidden="true">\u23EF\uFE0E</span>';
+    else btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+    btn.dataset.icon = name;
+  }
+  if (label) { btn.title = label; btn.setAttribute('aria-label', label); }
+}
+
+/** Why the show is paused (what ▶ on the main transport would undo), or null while it runs. */
+function pausedBy(np) {
+  if (!np) return null;
+  return np.blackout ? 'blackout' : np.take ? 'take' : np.hold ? 'hold' : null;
+}
+
+/** The group member whose button put the take on air, as "group/member"; cleared once it ends. */
+let takenFrom = null;
+
+/** Whether a playlist row is the one the show is holding on. */
+function itemHeld(np, group, id) {
+  if (!np) return false;
+  return group ? !!np.take && takenFrom === `${group}/${id}` : !!np.hold && !np.take && np.item === id;
+}
+
+function renderItemButton(btn) {
+  const held = itemHeld(state.now, btn.dataset.group || null, btn.dataset.item);
+  setIcon(btn, held ? 'play' : 'playpause', held ? 'Let the show carry on' : 'Show this now and hold on it');
+  btn.classList.toggle('on', held);
+}
+
+function renderTransport(np) {
+  if (!np.take) takenFrom = null;
+  const paused = pausedBy(np);
+  const pp = $('#hold');
+  setIcon(pp, paused ? 'play' : 'pause',
+    paused === 'blackout' ? 'Blacked out: end the blackout'
+      : paused === 'take' ? 'On a take: release it and carry on'
+        : paused === 'hold' ? 'Paused on this item: carry on' : 'Pause on this item');
+  pp.classList.toggle('on', !!paused);
+  const bo = $('#blackout');
+  setIcon(bo, 'stop', np.blackout ? 'Stop: blackout is on. Tap again (or play) to resume' : 'Stop: blackout');
+  bo.classList.toggle('on', !!np.blackout);
+  $$('button.pp').forEach(renderItemButton);
+}
+
+/** Play/pause on the main transport: pause holds on this item; play undoes whatever paused it. */
+function playPause() {
+  const paused = pausedBy(state.now);
+  if (paused === 'blackout') return control('blackout', { on: false });
+  if (paused === 'take') return control('release');
+  return control('hold', { on: !paused });
+}
+
 const OUTPUT_NAMES = { helios: 'Helios DAC', audio: 'Headphone jack', sim: 'Simulator' };
 
 /** Whether the output is reaching the mirrors: in the status card and on the header dot.
@@ -218,18 +296,26 @@ function renderOutputHealth(np) {
   const name = OUTPUT_NAMES[np.output] || np.output || 'Output';
   // Setup mode pauses the show the same way a stall does, so say which it is.
   const down = (!!np.output_down || !!np.frozen) && !np.setup;
-  const state = $('#output-state');
-  state.textContent = np.setup
+  const alert = $('#output-alert');
+  const msg = np.setup
     ? `Wi-Fi setup has the laser (${np.setup}); the show is paused`
-    : np.output_down
-      ? `${name} not responding: show paused, nothing is reaching the mirrors (reconnecting…)`
-      : np.frozen ? `${name} stalled: show paused until it's back` : `${name} · OK`;
-  state.className = down ? 'down' : '';
-  const note = $('#output-note');
-  note.hidden = !(np.output_reconnects > 0);
-  note.textContent = `Dropped out and reconnected ${np.output_reconnects}× since the show started`;
+    : np.output_down ? 'Nothing is reaching the mirrors: show paused, reconnecting…'
+      : np.frozen ? 'Output stalled: show paused until it\'s back' : '';
+  if (alert.textContent !== msg) alert.textContent = msg;
+  alert.className = down ? 'down' : 'note';
+  alert.hidden = !msg;
+  const drops = np.output_reconnects > 0 ? ` · ${np.output_reconnects} reconnect${np.output_reconnects > 1 ? 's' : ''}` : '';
+  stat('#st-dac', `${name} · ${np.output_down ? 'not responding' : np.frozen ? 'stalled' : 'connected'}${drops}`,
+    down ? 'bad' : drops ? 'warn' : '');
   latest = np;
   renderStatus();
+}
+
+/** Sets one value in the status card, touching the page only when it changes. */
+function stat(sel, text, cls) {
+  const el = $(sel);
+  if (el.textContent !== text) el.textContent = text;
+  el.className = cls || '';
 }
 
 /** Whether the page's live connection to the laser is up. */
@@ -238,14 +324,12 @@ let linked = false;
 let latest = {};
 
 /**
- * The status light and its panel. Worst first: red when the page has lost the laser,
- * pulsing red when the output isn't reaching the mirrors, amber when the Pi's supply or
- * temperature was, is, or looks likely to be a problem, green otherwise. Hovering shows the
- * same lines as a tooltip; a tap or click opens them as a panel.
+ * The status light, worst first: red when the page has lost the laser, pulsing red when the
+ * output isn't reaching the mirrors, amber when the Pi's supply or temperature was, is, or
+ * looks likely to be a problem, blue otherwise. The power details are in the status card.
  */
 function renderStatus() {
   const np = latest || {};
-  const name = OUTPUT_NAMES[np.output] || np.output || 'Output';
   const outDown = linked && (!!np.output_down || !!np.frozen) && !np.setup;
   const p = np.power || {};
   const powerWarn = linked && p.available && p.warn;
@@ -253,30 +337,21 @@ function renderStatus() {
   dot.classList.toggle('ok', linked);
   dot.classList.toggle('down', outDown);
   dot.classList.toggle('warn', powerWarn && !outDown);
+  dot.setAttribute('aria-label', !linked ? 'Not connected to the laser' : outDown ? 'Output not responding'
+    : powerWarn ? 'Power or temperature warning' : 'All OK');
+  renderPower(p);
+}
 
-  const sections = [];
-  sections.push(['Connection', linked ? [['ok', 'Connected to the laser']] : [['bad', 'Not connected to the laser: retrying']]]);
-  if (linked) {
-    sections.push(['Output', [outDown ? ['bad', `${name} not responding: nothing is reaching the mirrors`] : ['ok', `${name} · OK`]]
-      .concat(np.output_reconnects > 0 ? [['warn', `Dropped out ${np.output_reconnects}× since the show started`]] : [])]);
-    const lines = [];
-    if (!p.available) {
-      lines.push(['muted', 'Not monitored: this host has no Raspberry Pi power report']);
-    } else {
-      if (p.notes && p.notes.length) p.notes.forEach((n) => lines.push([/right now/.test(n) ? 'bad' : 'warn', n]));
-      else lines.push(['ok', 'Supply OK: no under-voltage since boot']);
-    }
-    if (p.temp_c !== null && p.temp_c !== undefined) {
-      const trend = p.temp_trend_c_per_min ? ` (${p.temp_trend_c_per_min > 0 ? '+' : ''}${p.temp_trend_c_per_min.toFixed(1)} °C/min)` : '';
-      lines.push(['muted', `CPU ${p.temp_c.toFixed(0)} °C${trend}`]);
-    }
-    if (p.flags) lines.push(['muted', `Firmware flags ${p.flags}`]);
-    sections.push(['Power', lines]);
-  }
-  const btn = $('#status-btn');
-  btn.title = sections.map(([head, ls]) => `${head}: ${ls.map((l) => l[1]).join('; ')}`).join('\n');
-  const pop = $('#status-pop');
-  pop.replaceChildren(...sections.flatMap(([head, ls]) => [h('h4', {}, head), ...ls.map(([cls, t]) => h('p', { class: cls }, t))]));
+/** Pi power and temperature rows. Off a Pi there's no supply report: the power row hides
+ *  and the temperature (if the host has one) is just "CPU temp". */
+function renderPower(p) {
+  const pi = !!p.available;
+  $('#st-power-k').hidden = $('#st-power').hidden = !pi;
+  if (pi && p.supply) stat('#st-power', p.supply.text, p.supply.level === 'ok' ? '' : p.supply.level);
+  const t = p.thermal;
+  $('#st-temp-k').hidden = $('#st-temp').hidden = !t;
+  $('#st-temp-k').textContent = pi ? 'Pi temp' : 'CPU temp';
+  if (t) stat('#st-temp', t.text, t.level === 'ok' ? '' : t.level);
 }
 
 /** Laser timing in effect; `step` is set when it moves in whole points (Helios), not µs. */
@@ -364,6 +439,24 @@ function dragRow(ev, li, save) {
   window.addEventListener('blur', end, { signal: done.signal });
 }
 
+/** A row's pause button: shows the item now and holds on it (a group member goes on as a
+ *  take). Pressed again, when it shows play, it lets the show carry on. */
+function ppButton(item, group) {
+  const btn = h('button', { class: 'icon pp', 'data-item': item.id });
+  if (group) btn.dataset.group = group;
+  btn.onclick = () => {
+    if (itemHeld(state.now, group, item.id)) return group ? control('release') : control('hold', { on: false });
+    if (group) {
+      takenFrom = `${group}/${item.id}`;
+      return takeContent(Object.assign({}, item.content, item.effects ? { effects: item.effects } : {}, { scale: item.scale === undefined ? 1 : item.scale }));
+    }
+    return act(() => api('POST', '/api/control', { action: 'play', id: item.id })
+      .then(() => api('POST', '/api/control', { action: 'hold', on: true })));
+  };
+  renderItemButton(btn);
+  return btn;
+}
+
 /** Item rows with a drag grip, play/take, skip, edit and delete. Used for the playlist and for groups. */
 function renderList(list, items, group) {
   list.replaceChildren();
@@ -397,12 +490,7 @@ function renderList(list, items, group) {
         h('b', {}, contentLabel(item.content)),
         h('small', {}, `${KIND_NAMES[item.content.kind] || item.content.kind}${item.content.font === 'laser' ? ' · laser font' : ''} · ${secs}${size}${fxSummary(item.effects)}${item.enabled ? '' : ' · skipped'}`)),
       h('div', { class: 'acts' },
-        group
-          ? h('button', {
-            title: 'Show now as a take',
-            onclick: () => takeContent(Object.assign({}, item.content, item.effects ? { effects: item.effects } : {}, { scale: item.scale === undefined ? 1 : item.scale })),
-          }, '▶')
-          : h('button', { title: 'Play now', onclick: () => control('play', { id: item.id }) }, '▶'),
+        ppButton(item, group),
         h('button', {
           title: item.enabled ? 'Skip it' : 'Put it back',
           onclick: () => act(() => api('PUT', path, Object.assign({}, item, { enabled: !item.enabled }))),
@@ -1138,7 +1226,7 @@ function wireBackup() {
       renderSnapshots();
     });
   });
-  $$('.tabs button').forEach((b) => b.addEventListener('click', () => { if (b.dataset.tab === 'backup') renderSnapshots(); }));
+  $$('.tabs button').forEach((b) => b.addEventListener('click', () => { if (b.dataset.tab === 'setup') renderSnapshots(); }));
 }
 
 // ---------- setup ----------
@@ -1228,6 +1316,8 @@ const VIEW_LABELS = {
 function setScopeView(view) {
   if (view === scope.view) return;
   scope.view = view;
+  // Blanked moves (dim) only in Setup's "to the mirrors" view, where the travel matters.
+  scope.showBlank = view === 'dac';
   scope.queue = [];
   scope.last = null;
   if (scope.ctx) {
@@ -1238,6 +1328,7 @@ function setScopeView(view) {
   label.textContent = VIEW_LABELS[view][0];
   label.title = VIEW_LABELS[view][1];
   label.className = 'scope-label ' + view;
+  label.hidden = view === 'floor';
   if (scope.socket && scope.socket.readyState === WebSocket.OPEN) scope.socket.send(view);
 }
 
@@ -1263,7 +1354,6 @@ function setupScope() {
   wrap.addEventListener('click', (e) => {
     if (wrap.classList.contains('pip') && !e.target.closest('label')) $('.scope-slot').scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
-  $('#show-blank').addEventListener('change', (e) => { scope.showBlank = e.target.checked; });
   requestAnimationFrame(drawScope);
 }
 
@@ -1355,7 +1445,7 @@ function drawScope(now) {
     ctx.globalCompositeOperation = 'lighter';
     ctx.lineCap = 'round';
     ctx.lineWidth = Math.max(1.5, w / 320);
-    ctx.strokeStyle = 'rgba(61, 255, 122, 0.8)';
+    ctx.strokeStyle = 'rgba(54, 255, 0, 0.8)'; // the 520 nm beam
     ctx.stroke(lit);
     if (scope.showBlank) {
       ctx.lineWidth = 1;
@@ -1364,20 +1454,6 @@ function drawScope(now) {
     }
   }
   requestAnimationFrame(drawScope);
-}
-
-/** The status panel opens on a tap or click of the light, and closes on another, a tap
- *  elsewhere, or Escape. */
-function wireStatus() {
-  const btn = $('#status-btn'), pop = $('#status-pop');
-  const show = (open) => {
-    pop.hidden = !open;
-    btn.setAttribute('aria-expanded', String(open));
-  };
-  btn.addEventListener('click', (e) => { e.stopPropagation(); show(pop.hidden); });
-  document.addEventListener('click', (e) => { if (!pop.hidden && !pop.contains(e.target)) show(false); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') show(false); });
-  renderStatus();
 }
 
 function connect() {
@@ -1413,9 +1489,12 @@ function wire() {
 
   $('#prev').onclick = () => control('prev');
   $('#next-btn').onclick = () => control('next');
-  $('#hold').onclick = () => control('hold', { on: !(state.now && state.now.hold) });
+  $('#hold').onclick = playPause;
+  setIcon($('#prev'), 'prev');
+  setIcon($('#next-btn'), 'next');
+  setIcon($('#hold'), 'pause');
+  setIcon($('#blackout'), 'stop');
   $('#blackout').onclick = () => control('blackout', { on: !(state.now && state.now.blackout) });
-  $('#release').onclick = () => control('release');
   const size = $('#size');
   size.addEventListener('input', () => { $('#size-val').textContent = size.value + '%'; });
   size.addEventListener('change', () => {
@@ -1526,7 +1605,7 @@ wireGeometry();
 wireBackup();
 setupScope();
 $('#scope-view').title = VIEW_LABELS.floor[1];
-wireStatus();
+renderStatus();
 connect();
 refresh().catch((e) => toast(e.message));
 setInterval(() => refresh(true).catch(() => {}), 5000);

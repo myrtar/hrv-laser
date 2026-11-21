@@ -17,7 +17,7 @@ pub fn frame_to_svg(frame: &Frame) -> String {
     for i in 0..n {
         let (a, b) = (frame[i], frame[(i + 1) % n]);
         let style = if a.is_lit() && b.is_lit() {
-            format!("stroke=\"#3f3\" stroke-opacity=\"{:.2}\" stroke-width=\"3\"", a.intensity.min(b.intensity))
+            format!("stroke=\"#36ff00\" stroke-opacity=\"{:.2}\" stroke-width=\"3\"", a.intensity.min(b.intensity))
         } else {
             "stroke=\"#777\" stroke-width=\"1\" stroke-dasharray=\"4 4\"".to_string()
         };

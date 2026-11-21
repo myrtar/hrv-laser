@@ -3,7 +3,7 @@
 # calibrations (show/show.json) -- from one show box to another.
 #   scripts/show-copy.sh user@from-host user@to-host [remote-dir]
 # Deploys never touch show/, so this is the step that moves an event from the Pi to the
-# laptop (or back). The destination's show/ is REPLACED. Both must have the show stopped,
+# other box (or back). The destination's show/ is REPLACED. Both must have the show stopped,
 # or the running program will write its own copy back over it:
 #   sudo systemctl stop hrv-laser@<user>      # on both
 # The Helios calibration travels with it, under the "helios" key, so the mirrors keep the

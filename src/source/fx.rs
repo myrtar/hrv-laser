@@ -317,34 +317,53 @@ fn tear(d: Drawing, t: f32) -> Drawing {
     d
 }
 
-/// One row rolling bottom to top every 2.6 s, pulling sideways what it crosses: furthest at
-/// the row's middle, not at all at its edges, so a line comes through it as a pointy `>`.
+/// Two rows rolling bottom to top, half a pass apart, each crossing the picture every 2.6 s
+/// and pulling what it crosses into a sharp squiggle: right in its lower half, left in its
+/// upper half, straight again at its edges and middle. Every other row swings 1.2× as far.
 fn ripple(d: Drawing, t: f32) -> Drawing {
-    /// Seconds for the row to roll from the bottom of the picture to the top.
+    /// Seconds for a row to roll from the bottom of the picture to the top.
     const ROLL: f32 = 2.6;
     /// Row height, as a share of the picture's height.
     const THICK: f32 = 0.12;
-    /// How far the row's middle slides, in normalized units. Under half the row's height, so
-    /// the chevron comes out taller than it is wide: a point, not a bulge.
+    /// How far the squiggle's points swing, in normalized units. Well under a quarter of the
+    /// row's height per side, so each zig comes out taller than it is wide: sharp, not wavy.
     const SHIFT: f32 = 0.08;
+    const ROWS: usize = 2;
+    /// The second row's swing, against the first's.
+    const BIGGER: f32 = 1.2;
     let Some((lo, hi)) = bounds(&d) else { return d };
     let row = ((hi.y - lo.y) * THICK).max(0.05);
     let travel = hi.y - lo.y + row;
-    let bottom = lo.y - row + (t / ROLL).fract() * travel;
-    let mid = bottom + row / 2.0;
-    // Cut the lines along the row's middle first: a band only cuts them at its own edges, so
-    // without this a line crossing the row would come out leaning, with no point to it.
-    let d = band(d, bottom, mid, Some);
-    band(d, bottom, bottom + row, |pts| {
-        Some(
-            pts.into_iter()
-                .map(|p| {
-                    let peak = 1.0 - ((p.y - mid).abs() / (row / 2.0)).min(1.0);
-                    Vec2::new((p.x + SHIFT * peak).clamp(-1.0, 1.0), p.y)
-                })
-                .collect(),
-        )
-    })
+    let mut d = d;
+    for k in 0..ROWS {
+        let rolled = (t / ROLL + k as f32 / ROWS as f32).fract();
+        let bottom = lo.y - row + rolled * travel;
+        let swing = SHIFT * if k % 2 == 1 { BIGGER } else { 1.0 };
+        // Cut the lines where the squiggle turns: a band only cuts them at its own edges, so
+        // without these a line crossing the row would come out leaning, with no points to it.
+        for cut in [0.25, 0.5, 0.75] {
+            d = band(d, bottom, bottom + row * cut, Some);
+        }
+        d = band(d, bottom, bottom + row, |pts| {
+            Some(
+                pts.into_iter()
+                    .map(|p| {
+                        let u = ((p.y - bottom) / row).clamp(0.0, 1.0);
+                        // 0 → +1 → −1 → 0 up the row, in straight strokes.
+                        let zig = if u < 0.25 {
+                            4.0 * u
+                        } else if u < 0.75 {
+                            1.0 - 4.0 * (u - 0.25)
+                        } else {
+                            -1.0 + 4.0 * (u - 0.75)
+                        };
+                        Vec2::new((p.x + swing * zig).clamp(-1.0, 1.0), p.y)
+                    })
+                    .collect(),
+            )
+        });
+    }
+    d
 }
 
 /// A blank stripe a tenth of the picture tall, rolling top to bottom every 3 s.
@@ -482,30 +501,43 @@ mod tests {
     }
 
     #[test]
-    fn ripple_rolls_up_pulling_a_chevron_through_the_picture() {
+    fn ripple_rolls_two_squiggles_up_the_picture() {
         let mut s = wrap(Effects { ripple: true, ..Default::default() });
         let plain = TestPattern::parse("square").unwrap().drawing(Duration::ZERO);
-        // The square spans ±0.8, so the furthest-right point is the chevron's own point.
-        let point = |d: &Drawing| *d.paths.iter().flat_map(|p| &p.points).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
-        let tip = point(&s.drawing(Duration::from_secs_f32(1.3)));
-        assert!((tip.x - 0.88).abs() < 1e-3 && tip.y.abs() < 1e-3, "pulled 0.08 right, halfway up: {tip:?}");
-        // Pointy: everything pulled off the right edge lies within a tenth of the middle, so
-        // the chevron is 0.08 wide against nearly 0.2 tall.
-        let side = s.drawing(Duration::from_secs_f32(1.3));
-        let pulled = side.paths.iter().flat_map(|p| &p.points).filter(|p| p.x > 0.8 + 1e-3);
-        assert!(pulled.clone().count() >= 2 && pulled.map(|p| p.y.abs()).all(|y| y < 0.1), "taller than it is wide");
-        // Rolling up, one pass every 2.6 s, and it only moves the picture about: nothing is
-        // blanked, and the chevron adds no more than a little length.
+        let pts = |d: &Drawing| d.paths.iter().flat_map(|p| p.points.clone()).collect::<Vec<_>>();
+        // The square spans ±0.8 (rows 0.192 tall). At 1.3 s the first row is centred on y = 0
+        // and the second, half a pass behind, is off the picture, so only the first shows.
+        let d = s.drawing(Duration::from_secs_f32(1.3));
+        let right = pts(&d).into_iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        let left = pts(&d).into_iter().filter(|p| p.x > 0.0).min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        assert!((right.x - 0.88).abs() < 1e-3 && (right.y + 0.048).abs() < 1e-3, "right point in the lower half: {right:?}");
+        assert!((left.x - 0.72).abs() < 1e-3 && (left.y - 0.048).abs() < 1e-3, "left point in the upper half: {left:?}");
+        // Later, both rows are on the picture at once, half a pass apart, the second swinging
+        // 1.2× as far: 0.096 against 0.08.
+        let d = s.drawing(Duration::from_secs_f32(1.3 + 2.6 / 4.0));
+        let swings: Vec<f32> = pts(&d).iter().filter(|p| p.x > 0.0).map(|p| (p.x - 0.8).abs()).filter(|x| *x > 1e-3).collect();
+        let most = swings.iter().cloned().fold(0.0, f32::max);
+        assert!((most - 0.096).abs() < 1e-3, "the bigger row: {most}");
+        assert!(swings.iter().any(|x| (x - 0.08).abs() < 1e-3), "and the plain one");
+        // Rolling up: the first row's right point climbs, nothing is blanked, and the
+        // squiggles add only a little length.
         let mut was = -1.0;
-        for k in 0..26 {
-            let d = s.drawing(Duration::from_secs_f32(0.3 + k as f32 * 0.08));
-            let at = point(&d).y;
-            assert!(at > was, "the row climbs: {at} after {was}");
-            was = at;
-            assert!(ink(&d) >= ink(&plain) && ink(&d) < ink(&plain) * 1.05, "ink {} against {}", ink(&d), ink(&plain));
+        for k in 0..20 {
+            let d = s.drawing(Duration::from_secs_f32(0.5 + k as f32 * 0.08));
+            let tip = pts(&d).into_iter().filter(|p| (p.x - 0.88).abs() < 1e-3).map(|p| p.y).next().expect("a right point");
+            assert!(tip > was, "the row climbs: {tip} after {was}");
+            was = tip;
+            assert!(ink(&d) >= ink(&plain) && ink(&d) < ink(&plain) * 1.15, "ink {} against {}", ink(&d), ink(&plain));
         }
-        let (now, later) = (point(&s.drawing(Duration::from_secs_f32(0.7))), point(&s.drawing(Duration::from_secs_f32(3.3))));
-        assert!(now.dist(later) < 1e-3, "one pass later, the same picture");
+        let (now, later) = (pts(&s.drawing(Duration::from_secs_f32(0.7))), pts(&s.drawing(Duration::from_secs_f32(3.3))));
+        // (Compared by the squiggles' points: rounding can add or drop a zero-length cut.)
+        let ends = |v: &[Vec2]| {
+            let r = *v.iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+            let l = *v.iter().filter(|p| p.x > 0.0).min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+            (r, l)
+        };
+        let ((r0, l0), (r1, l1)) = (ends(&now), ends(&later));
+        assert!(r0.dist(r1) < 1e-3 && l0.dist(l1) < 1e-3, "one pass later, the same picture");
     }
     #[test]
     fn effects_json_is_compact_and_defaults() {

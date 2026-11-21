@@ -1,7 +1,9 @@
 [package]
 name = "hrv-laser"
-version = "0.3.0"
+version = "0.3.7"
 edition = "2021"
+description = "Galvanometer laser show controller for a ham radio club: callsigns, countdowns, leaderboards and drawings, DJ'd from a web UI"
+license = "0BSD"
 
 [dependencies]
 alsa = { version = "0.12.1", optional = true }

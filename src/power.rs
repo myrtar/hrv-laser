@@ -4,9 +4,9 @@
 //! its firmware does keep is a set of flags, the same ones `vcgencmd get_throttled` prints:
 //! under-voltage, CPU frequency capped, throttled and soft temperature limit, each "now" and
 //! "at some point since boot". From those, sampled every second, this reports whether the
-//! supply was, is, or is likely to be too weak: an under-voltage seen in the last few
-//! minutes means a marginal supply that will dip again. Temperature is read too, and
-//! projected forward, since the firmware throttles at 80 °C.
+//! supply was or is too weak: an under-voltage seen in the last few minutes means a
+//! marginal supply that will dip again. Temperature is read too, and goes amber only once
+//! it crosses a threshold (75 °C, the firmware's soft limit, or its 80 °C throttling).
 //!
 //! Off a Pi none of this exists, and the report says so rather than showing an all-clear.
 
@@ -24,8 +24,8 @@ const TEMP: &str = "/sys/class/thermal/thermal_zone0/temp";
 const RECENT: Duration = Duration::from_secs(600);
 /// The firmware starts throttling the CPU here.
 const THROTTLE_C: f32 = 80.0;
-/// Forecast a temperature this far ahead.
-const LOOKAHEAD_S: f32 = 600.0;
+/// Amber from here: hot enough to look at, short of the firmware's own limits.
+const WARM_C: f32 = 75.0;
 const SAMPLE: Duration = Duration::from_secs(1);
 
 /// The firmware's throttle flags.
@@ -67,23 +67,48 @@ impl Throttled {
     }
 }
 
-/// What the status light and its panel show.
+/// How a status line should look.
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    #[default]
+    Ok,
+    /// Amber: was a problem, or is close to one.
+    Warn,
+    /// Red: a problem right now.
+    Bad,
+}
+
+/// One line of the status card: a few words, and how they should look.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct Line {
+    pub level: Level,
+    pub text: String,
+}
+
+impl Line {
+    fn new(level: Level, text: impl Into<String>) -> Self {
+        Self { level, text: text.into() }
+    }
+}
+
+/// What the status light and the status card show.
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Report {
-    /// False off a Pi (or without access to its firmware flags): nothing below is known.
+    /// False off a Pi (or without access to its firmware flags): the supply isn't known.
     pub available: bool,
-    /// Amber: something below the supply or temperature warrants a look.
+    /// Amber light: the supply or temperature line isn't OK.
     pub warn: bool,
-    /// One line each, worst first, for the panel; empty when all is well.
-    pub notes: Vec<String>,
+    /// The supply, as the Pi's firmware saw it: "OK", "under-voltage now", "dipped 3 min ago (2×)".
+    pub supply: Line,
+    /// CPU temperature: "52 °C", rising or not. Amber only once a threshold is actually crossed
+    /// (the firmware's soft limit, throttling for heat, or WARM_C), never on a forecast alone.
+    pub thermal: Option<Line>,
     pub under_voltage_now: bool,
     /// Seconds since this program last saw an under-voltage, if it has.
     pub under_voltage_ago: Option<u64>,
     /// Under-voltage samples seen since this program started.
     pub under_voltage_count: u64,
-    pub under_voltage_since_boot: bool,
-    pub throttled_now: bool,
-    pub throttled_since_boot: bool,
     pub temp_c: Option<f32>,
     /// Where the temperature is heading, per minute, over the last few.
     pub temp_trend_c_per_min: Option<f32>,
@@ -91,7 +116,7 @@ pub struct Report {
     pub flags: Option<String>,
 }
 
-/// Keeps the history that turns one-second samples into "was, is, will".
+/// Keeps the history that turns one-second samples into "was, is".
 #[derive(Default)]
 pub struct Monitor {
     last_low: Option<Instant>,
@@ -103,13 +128,6 @@ pub struct Monitor {
 impl Monitor {
     /// Folds in one sample (flags and temperature as read, `None` where unreadable).
     pub fn sample(&mut self, now: Instant, flags: Option<Throttled>, temp_c: Option<f32>) -> Report {
-        let Some(f) = flags else {
-            return Report { available: false, temp_c, ..Default::default() };
-        };
-        if f.under_voltage_now() {
-            self.last_low = Some(now);
-            self.low_count += 1;
-        }
         if let Some(t) = temp_c {
             self.temps.push((now, t));
             self.temps.retain(|(at, _)| now.duration_since(*at) <= Duration::from_secs(300));
@@ -120,54 +138,77 @@ impl Monitor {
             }
             _ => None,
         };
+        let f = flags.unwrap_or_default();
+        if f.under_voltage_now() {
+            self.last_low = Some(now);
+            self.low_count += 1;
+        }
         let ago = self.last_low.map(|t| now.duration_since(t));
         let recent = ago.is_some_and(|a| a <= RECENT);
 
-        let mut notes = Vec::new();
-        if f.under_voltage_now() {
-            notes.push("Supply too weak right now: under-voltage (below about 4.63 V)".to_string());
+        // The firmware slows the CPU for low voltage or for heat; with an under-voltage on
+        // record it's put down to the supply, otherwise to the heat.
+        let uv_ever = f.under_voltage_since_boot() || self.low_count > 0;
+        let slowed_now = f.throttled_now() || f.capped_now();
+        let slowed_ever = f.throttled_since_boot() || f.capped_since_boot();
+        let slowed = |line: Line| match (slowed_now, slowed_ever) {
+            (true, _) => Line::new(Level::Bad, format!("{}, CPU slowed", line.text)),
+            (false, true) => Line::new(line.level.max_warn(), format!("{}, CPU slowed since boot", line.text)),
+            _ => line,
+        };
+
+        let mut supply = if f.under_voltage_now() {
+            Line::new(Level::Bad, "under-voltage now")
         } else if recent {
-            let a = ago.unwrap().as_secs();
-            notes.push(format!(
-                "Supply dipped below about 4.63 V {} ago ({}× since start): marginal, likely to dip again",
-                pretty(a),
-                self.low_count
-            ));
+            Line::new(Level::Warn, format!("dipped {} ago ({}×)", pretty(ago.unwrap().as_secs()), self.low_count))
         } else if f.under_voltage_since_boot() {
-            notes.push("Supply dipped below about 4.63 V at some point since boot (clears on reboot)".to_string());
+            Line::new(Level::Warn, "dipped since boot")
+        } else {
+            Line::new(Level::Ok, "OK")
+        };
+        if uv_ever {
+            supply = slowed(supply);
         }
-        if f.throttled_now() || f.capped_now() {
-            notes.push("CPU slowed right now (throttled or frequency capped)".to_string());
-        } else if f.throttled_since_boot() || f.capped_since_boot() {
-            notes.push("CPU was slowed at some point since boot".to_string());
-        }
-        if f.soft_temp_now() {
-            notes.push("Soft temperature limit reached".to_string());
-        } else if f.soft_temp_since_boot() {
-            notes.push("Soft temperature limit reached at some point since boot".to_string());
-        }
-        if let (Some(t), Some(r)) = (temp_c, trend) {
-            if t < THROTTLE_C && r > 0.0 {
-                let minutes = (THROTTLE_C - t) / r;
-                if minutes * 60.0 <= LOOKAHEAD_S {
-                    notes.push(format!("{t:.0} °C and rising {r:.1} °C/min: throttling at {THROTTLE_C:.0} °C in about {minutes:.0} min"));
-                }
-            }
-        }
+
+        let thermal = temp_c.map(|t| {
+            let rising = trend.filter(|r| *r >= 0.5).map_or(String::new(), |r| format!(", rising {r:.1}/min"));
+            let text = format!("{t:.0} °C{rising}");
+            let line = if f.soft_temp_now() {
+                Line::new(Level::Bad, format!("{text}, at the soft limit"))
+            } else if t >= THROTTLE_C {
+                Line::new(Level::Bad, format!("{text}, throttling"))
+            } else if f.soft_temp_since_boot() {
+                Line::new(Level::Warn, format!("{text}, soft limit hit since boot"))
+            } else if t >= WARM_C {
+                Line::new(Level::Warn, format!("{text}, hot"))
+            } else {
+                Line::new(Level::Ok, text)
+            };
+            if uv_ever { line } else { slowed(line) }
+        });
+
+        let available = flags.is_some();
+        let supply = if available { supply } else { Line::new(Level::Ok, "not monitored here") };
+        let warn = (available && supply.level != Level::Ok) || thermal.as_ref().is_some_and(|l| l.level != Level::Ok);
         Report {
-            available: true,
-            warn: !notes.is_empty(),
-            notes,
+            available,
+            warn,
+            supply,
+            thermal,
             under_voltage_now: f.under_voltage_now(),
             under_voltage_ago: ago.map(|a| a.as_secs()),
             under_voltage_count: self.low_count,
-            under_voltage_since_boot: f.under_voltage_since_boot(),
-            throttled_now: f.throttled_now(),
-            throttled_since_boot: f.throttled_since_boot(),
             temp_c,
             temp_trend_c_per_min: trend,
-            flags: Some(format!("0x{:x}", f.0)),
+            flags: flags.map(|f| format!("0x{:x}", f.0)),
         }
+    }
+}
+
+impl Level {
+    /// At least amber.
+    fn max_warn(self) -> Self {
+        if self == Level::Bad { Level::Bad } else { Level::Warn }
     }
 }
 
@@ -226,39 +267,50 @@ mod tests {
     }
 
     #[test]
-    fn was_is_and_will_turn_the_light_amber() {
+    fn was_and_is_turn_the_light_amber() {
         let t0 = Instant::now();
         let mut m = Monitor::default();
         // All clear.
         let r = m.sample(t0, Some(Throttled(0)), Some(45.0));
-        assert!(r.available && !r.warn && r.notes.is_empty());
-        // Is: under-voltage now.
-        let r = m.sample(t0 + Duration::from_secs(1), Some(Throttled(0x50001)), Some(45.0));
-        assert!(r.warn && r.under_voltage_now && r.notes[0].contains("right now"));
-        // Was, recently: a forecast of more.
+        assert!(r.available && !r.warn && r.supply == Line::new(Level::Ok, "OK"));
+        assert_eq!(r.thermal, Some(Line::new(Level::Ok, "45 °C")));
+        // Is: under-voltage now (and the CPU slowed for it).
+        let r = m.sample(t0 + Duration::from_secs(1), Some(Throttled(0x50005)), Some(45.0));
+        assert!(r.warn && r.supply.level == Level::Bad && r.supply.text == "under-voltage now, CPU slowed", "{:?}", r.supply);
+        assert_eq!(r.thermal.unwrap().level, Level::Ok, "the slowdown is put down to the supply, not the heat");
+        // Was, recently.
         let r = m.sample(t0 + Duration::from_secs(120), Some(Throttled(0x50000)), Some(45.0));
-        assert!(r.warn && r.notes[0].contains("likely to dip again"), "{:?}", r.notes);
-        assert_eq!((r.under_voltage_ago, r.under_voltage_count), (Some(119), 1));
+        assert!(r.warn && r.supply.level == Level::Warn && r.supply.text.starts_with("dipped 2 min ago (1×)"), "{:?}", r.supply);
         // Long ago: still amber (the firmware remembers until reboot), said so.
         let r = m.sample(t0 + Duration::from_secs(1200), Some(Throttled(0x50000)), Some(45.0));
-        assert!(r.warn && r.notes[0].contains("since boot"));
+        assert!(r.warn && r.supply.text.starts_with("dipped since boot"));
     }
 
     #[test]
-    fn a_climbing_temperature_is_forecast() {
+    fn temperature_goes_amber_only_past_a_threshold() {
         let t0 = Instant::now();
         let mut m = Monitor::default();
+        // Climbing fast but still cool: shown rising, not amber.
         for k in 0..=120 {
-            // 2 °C a minute from 70 °C: 80 °C in about a minute from the end.
-            m.sample(t0 + Duration::from_secs(k), Some(Throttled(0)), Some(70.0 + 2.0 * k as f32 / 60.0));
+            m.sample(t0 + Duration::from_secs(k), Some(Throttled(0)), Some(50.0 + 2.0 * k as f32 / 60.0));
         }
-        let r = m.sample(t0 + Duration::from_secs(121), Some(Throttled(0)), Some(74.03));
-        assert!(r.warn && r.notes.iter().any(|n| n.contains("throttling at 80")), "{:?}", r.notes);
+        let r = m.sample(t0 + Duration::from_secs(121), Some(Throttled(0)), Some(54.0));
+        let th = r.thermal.unwrap();
+        assert!(!r.warn && th.level == Level::Ok && th.text.contains("rising"), "{th:?}");
+        // Hot: amber. At the firmware's soft limit: red. Past it once: amber.
+        assert_eq!(Monitor::default().sample(t0, Some(Throttled(0)), Some(76.0)).thermal.unwrap().level, Level::Warn);
+        assert_eq!(Monitor::default().sample(t0, Some(Throttled(0x8)), Some(61.0)).thermal.unwrap().level, Level::Bad);
+        let r = Monitor::default().sample(t0, Some(Throttled(0x80000)), Some(55.0));
+        assert!(r.warn && r.thermal.unwrap().text.contains("since boot"));
+        // Slowed with no under-voltage on record: the heat's doing.
+        let r = Monitor::default().sample(t0, Some(Throttled(0x40000)), Some(70.0));
+        assert!(r.supply.level == Level::Ok && r.thermal.unwrap().text.ends_with("CPU slowed since boot"));
     }
 
     #[test]
     fn off_a_pi_nothing_is_claimed() {
         let r = Monitor::default().sample(Instant::now(), None, Some(40.0));
-        assert!(!r.available && !r.warn);
+        assert!(!r.available && !r.warn && r.flags.is_none());
+        assert_eq!(r.thermal.unwrap().text, "40 °C", "a laptop's temperature still shows");
     }
 }

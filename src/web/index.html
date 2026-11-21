@@ -10,16 +10,13 @@
 <body data-build="{{BUILD}}">
 <header class="bar">
   <div class="brand">
-    <button type="button" class="status-btn" id="status-btn" aria-haspopup="true" aria-expanded="false" aria-label="System status">
-      <span class="dot" id="conn"></span>
-    </button>
-    HRV&nbsp;Laser <small class="build">{{BUILD}}</small>
-    <div class="status-pop" id="status-pop" role="dialog" aria-label="System status" hidden></div>
+    <span class="dot" id="conn" role="img" aria-label="Status"></span>
+    HRV&nbsp;Laser
   </div>
   <div class="onair">
     <span class="mode" id="mode">…</span>
     <span class="label" id="now-label">connecting</span>
-    <span class="meta" id="now-meta"></span>
+    <span class="meta" id="now-meta"><span class="progress" id="now-progress" hidden></span><span id="now-time"></span></span>
   </div>
   <div class="next" id="next"></div>
 </header>
@@ -29,26 +26,26 @@
     <div class="scope-slot">
       <div class="scope-wrap">
         <canvas id="scope" aria-label="Live view of what the galvos are drawing"></canvas>
-        <span class="scope-label" id="scope-view" title="">On the wall</span>
+        <span class="scope-label" id="scope-view" title="" hidden></span>
       </div>
     </div>
 
     <div class="transport">
-      <button id="prev" title="Previous item">◀ Prev</button>
-      <button id="hold" class="toggle" title="Stay on this item">Hold</button>
-      <button id="next-btn" title="Next item">Next ▶</button>
-    </div>
-    <div class="transport">
-      <button id="release" class="accent" hidden>Release take</button>
-      <button id="blackout" class="danger">Blackout</button>
+      <button id="prev" class="icon" title="Previous item" aria-label="Previous item"></button>
+      <button id="blackout" class="icon danger" title="Stop: blackout" aria-label="Stop: blackout"></button>
+      <button id="hold" class="icon toggle" title="Pause on this item" aria-label="Pause"></button>
+      <button id="next-btn" class="icon" title="Next item" aria-label="Next item"></button>
     </div>
     <div class="card status" aria-live="polite">
-      <div id="output-state">…</div>
-      <div id="output-note" class="note" hidden></div>
-      <div class="row">
-        <span id="refresh"></span>
-        <label class="chk"><input type="checkbox" id="show-blank"> blanked moves</label>
-      </div>
+      <div id="output-alert" hidden></div>
+      <dl class="stats">
+        <dt>DAC</dt><dd id="st-dac">…</dd>
+        <dt>Points</dt><dd id="st-points"></dd>
+        <dt>Draw rate</dt><dd id="st-rate"></dd>
+        <dt>Draw freq</dt><dd id="st-freq"></dd>
+        <dt id="st-power-k">Pi power</dt><dd id="st-power"></dd>
+        <dt id="st-temp-k">Pi temp</dt><dd id="st-temp"></dd>
+      </dl>
     </div>
   </section>
 
@@ -61,7 +58,6 @@
       <button role="tab" data-tab="boards">Boards</button>
       <button role="tab" data-tab="media">Media</button>
       <button role="tab" data-tab="setup">Setup</button>
-      <button role="tab" data-tab="backup">Backup</button>
     </nav>
 
     <div class="tab" id="tab-playlist">
@@ -291,10 +287,9 @@
         </div>
         <pre id="cal-toml"></pre>
       </form>
-    </div>
-    <div class="tab" id="tab-backup" hidden>
-      <div class="card">
-        <h3>Back up the whole show</h3>
+      <div class="card backup" id="backup">
+        <h3>Backup &amp; restore</h3>
+        <h4>Back up the whole show</h4>
         <p class="hint">Playlist, groups, events, boards and scores, settings, and the SVGs, in one file.</p>
         <div class="row">
           <a class="button accent" href="/api/backup" download>Download backup</a>
@@ -303,9 +298,7 @@
           <label>Or keep a snapshot on the laser <input name="name" placeholder="FOX HUNT 2026 SETUP" required></label>
           <button>Save snapshot</button>
         </form>
-      </div>
-      <div class="card">
-        <h3>Restore</h3>
+        <h4>Restore</h4>
         <p class="hint">Bring back</p>
         <div class="row" id="restore-parts">
           <label class="chk"><input type="checkbox" name="playlist" checked> Playlist &amp; groups</label>
@@ -316,6 +309,10 @@
         <p class="hint">The show you have now is saved as a snapshot first, so a restore can be undone.</p>
         <label>From a backup file <input type="file" id="restore-file" accept=".json,application/json"></label>
         <div id="snapshots"></div>
+      </div>
+      <div class="card about">
+        <h3>Build</h3>
+        <p class="build">{{BUILD}}</p>
       </div>
     </div>
   </section>

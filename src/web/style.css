@@ -5,8 +5,13 @@
   --line: #2a332f;
   --text: #dfe8e3;
   --muted: #8a9a92;
-  --beam: #3dff7a;
-  --accent: #2fbf63;
+  /* Green is the laser's own colour, 520 nm, and only for laser things: the beam, actions. */
+  --beam: #36ff00;
+  --accent: #36ff00;
+  /* State that's fine (connected, playing, saved) is blue: green reads poorly for many
+     colour-blind viewers. Red and amber stay for trouble. */
+  --ok: #4aa3ff;
+  --ok-text: #00121f;
   --warn: #ffb020;
   --danger: #ff3b3b;
   --radius: 10px;
@@ -49,23 +54,11 @@ label.chk input { width: auto; margin: 0; }
   padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
 }
 .brand { font-weight: 700; letter-spacing: 0.04em; display: flex; align-items: center; gap: 8px; position: relative; }
-/* The status light is a button: hover shows its tooltip, a tap or click opens the panel. */
-.status-btn { min-height: 0; padding: 8px; margin: -8px; background: transparent; border: 0; display: flex; }
-.status-pop {
-  position: absolute; top: calc(100% + 8px); left: 0; z-index: 10; width: min(360px, calc(100vw - 24px));
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); font-weight: 400; letter-spacing: 0; font-size: 13px;
-}
-.status-pop h4 { margin: 8px 0 2px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
-.status-pop h4:first-child { margin-top: 0; }
-.status-pop p { margin: 2px 0; }
-.status-pop .bad { color: var(--danger); }
-.status-pop .warn { color: var(--warn); }
-.status-pop .ok { color: var(--beam); }
-.status-pop .muted { color: var(--muted); }
-.build { font-weight: 400; letter-spacing: 0; color: var(--muted); font-size: 11px; }
+.about .build { margin: 0; color: var(--muted); font-family: ui-monospace, monospace; font-size: 13px; }
+.backup h4 { margin: 14px 0 6px; font-size: 14px; font-weight: 600; }
+.backup h3 + h4 { margin-top: 4px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
-.dot.ok { background: var(--beam); box-shadow: 0 0 8px var(--beam); }
+.dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
 /* The supply or temperature needs a look (see the status panel). */
 .dot.ok.warn { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
 /* Connected to the Pi, but the output device isn't responding. */
@@ -74,13 +67,18 @@ label.chk input { width: auto; margin: 0; }
 @media (prefers-reduced-motion: reduce) { .dot.ok.down { animation: none; } }
 .onair { display: flex; align-items: baseline; gap: 10px; flex: 1; min-width: 0; }
 .onair .label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mode { font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: 6px; background: var(--accent); color: #031208; }
+.mode { font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: 6px; background: var(--ok); color: var(--ok-text); }
 .mode.hold { background: var(--warn); color: #1a1200; }
-.mode.take { background: #4aa3ff; color: #00121f; }
+.mode.take { background: #e6edf0; color: #10161a; }
 .mode.blackout { background: var(--danger); color: #fff; }
 .mode.rest { background: #5a6b8c; color: #fff; }
 .mode.setup { background: #9b6bff; color: #fff; }
 .meta, .next { color: var(--muted); font-size: 13px; white-space: nowrap; }
+/* Time left, with the way to the next slide filling in behind it. */
+.meta { position: relative; overflow: hidden; padding: 2px 8px; border-radius: 6px; min-width: 7.5em; text-align: center; background: #1c2522; align-self: center; }
+.meta #now-time { position: relative; }
+.meta .progress { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(74, 163, 255, 0.35); transition: width 0.3s linear; }
+@media (prefers-reduced-motion: reduce) { .meta .progress { transition: none; } }
 
 .layout { display: grid; grid-template-columns: minmax(300px, 520px) 1fr; gap: 16px; padding: 16px; }
 @media (max-width: 860px) {
@@ -106,11 +104,25 @@ label.chk input { width: auto; margin: 0; }
 /* System status under the transport buttons. */
 .card.status { margin: 0; padding: 10px 14px; font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 6px; }
 .status .row { justify-content: space-between; align-items: center; }
-.status label.chk { margin: 0; font-size: 13px; color: var(--muted); }
 .status .warn, .status .note { color: var(--warn); }
-#output-state.down { color: #fff; background: var(--danger); padding: 6px 10px; border-radius: 6px; font-weight: 600; }
+.status .bad { color: var(--danger); }
+/* Label | value pairs, two pairs a row where there's room. */
+.stats { display: grid; grid-template-columns: max-content 1fr max-content 1fr; gap: 3px 10px; margin: 0; }
+.stats dt { color: var(--muted); }
+.stats dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
+.stats dd.warn { color: var(--warn); }
+.stats dd.bad { color: var(--danger); font-weight: 600; }
+@media (max-width: 420px) { .stats { grid-template-columns: max-content 1fr; } }
+#output-alert.down { color: #fff; background: var(--danger); padding: 6px 10px; border-radius: 6px; font-weight: 600; }
 .transport { display: flex; gap: 8px; }
 .transport button { flex: 1; min-height: 48px; }
+/* Prev and next are seldom used: half width, there to frame play and stop. */
+.transport #prev, .transport #next-btn { flex-grow: 0.5; }
+button.icon { display: inline-flex; align-items: center; justify-content: center; }
+button.icon svg { width: 22px; height: 22px; fill: currentColor; display: block; }
+.item .acts button.icon svg { width: 16px; height: 16px; }
+.item .acts button.pp.on { background: var(--ok); border-color: var(--ok); color: var(--ok-text); }
+.item .acts button.pp .glyph { font-size: 17px; line-height: 1; }
 .rest label + input + small { display: block; margin-bottom: 10px; }
 .slider { margin: 12px 0; }
 fieldset.fx { border: 1px solid var(--line); border-radius: 8px; margin: 4px 0 10px; padding: 8px 12px; }
@@ -126,16 +138,18 @@ label.look input[type=range] { padding: 0; border: 0; background: transparent; a
 .cal-state { flex: 1; min-width: 160px; }
 .cal-state b { display: block; }
 .cal-state b.dirty { color: var(--warn); }
-.cal-state b.clean { color: var(--beam); }
+.cal-state b.clean { color: var(--ok); }
 .slider label { display: flex; justify-content: space-between; color: var(--text); font-size: 14px; margin-bottom: 2px; }
 .slider input[type=range] { padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
 .rest label { display: flex; justify-content: space-between; color: var(--text); font-size: 14px; }
 .rest input[type=range] { padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
 
 .panel { min-width: 0; }
-.tabs { display: flex; gap: 4px; overflow-x: auto; margin-bottom: 12px; }
-.tabs button { background: transparent; border-color: transparent; color: var(--muted); }
-.tabs button.active { background: var(--card); border-color: var(--line); color: var(--text); }
+/* Folder tabs: the chosen one joins the pane below it, so picking one plainly changes the pane. */
+.tabs { display: flex; gap: 2px; overflow-x: auto; margin-bottom: 12px; padding: 0 4px; box-shadow: inset 0 -1px 0 var(--line); scrollbar-width: thin; }
+.tabs button { flex: none; background: #161c1a; border: 1px solid var(--line); border-bottom-color: transparent; border-radius: 8px 8px 0 0; color: var(--muted); padding: 8px 14px; }
+.tabs button:hover { color: var(--text); border-color: var(--muted); border-bottom-color: transparent; }
+.tabs button.active { background: var(--bg); color: var(--text); font-weight: 600; border-bottom-color: var(--bg); box-shadow: inset 0 2px 0 var(--beam); }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; margin-bottom: 12px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
@@ -144,6 +158,7 @@ label.look input[type=range] { padding: 0; border: 0; background: transparent; a
 
 .items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .item { display: grid; grid-template-columns: auto 64px 1fr auto; gap: 12px; align-items: center; padding: 8px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+/* The live tile and the open tab: laser green, a highlight that never turns amber or red. */
 .item.playing { border-color: var(--beam); box-shadow: 0 0 0 1px var(--beam) inset; }
 .item.off { opacity: 0.5; }
 .item.dragging { opacity: 0.85; border-color: var(--accent); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5); position: relative; z-index: 3; }
@@ -197,9 +212,9 @@ td.btns { white-space: nowrap; width: 1%; }
 .net-session { display: flex; gap: 8px; font-size: 13px; }
 .net-session span { color: var(--muted); }
 .tag { font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; padding: 2px 6px; border-radius: 5px; background: #222a27; border: 1px solid var(--line); color: var(--muted); }
-.tag.up { color: var(--beam); border-color: #1f5c35; }
+.tag.up { color: var(--ok); border-color: #1f4466; }
 
 pre { background: #0f1312; border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 12px; overflow-x: auto; }
 
 .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: 90vw; padding: 10px 16px; border-radius: 8px; background: #3a1212; border: 1px solid var(--danger); color: #ffd6d6; z-index: 10; }
-.toast.ok { background: #0f2a18; border-color: var(--accent); color: #c9f7d8; }
+.toast.ok { background: #0f1d2e; border-color: var(--ok); color: #d3e8ff; }

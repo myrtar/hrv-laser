@@ -15,4 +15,4 @@ test -f '$config' || { echo 'no $config on the Pi: deploy first'; exit 1; }
 if [ '$config' = helios.toml ]; then ./target/release/hrv-laser helios || { echo 'not switching: fix the Helios first'; exit 1; }; fi
 echo 'HRV_CONFIG=$config' > output.env
 svc=\"hrv-laser@\$(id -un)\"
-sudo systemctl restart \"\$svc\" && sleep 2 && systemctl --no-pager --lines=8 status \"\$svc\""
+{ systemctl --no-ask-password restart \"\$svc\" 2>/dev/null || sudo systemctl restart \"\$svc\"; } && sleep 2 && systemctl --no-pager --lines=8 status \"\$svc\""

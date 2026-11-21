@@ -174,10 +174,28 @@ sudo apt install -y build-essential pkg-config libasound2-dev
 curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y
 ```
 
-Then from the dev machine, copy and build (first build takes several minutes):
+On a 1 GB Pi (a Pi 3), add swap for the first build, or it can run out of memory:
+
+```
+sudo fallocate -l 2G /swapfile-build && sudo chmod 600 /swapfile-build
+sudo mkswap /swapfile-build && sudo swapon /swapfile-build    # gone at the next reboot
+```
+
+Then from the dev machine, copy and build. The first build compiles every dependency
+(several minutes on a Pi 4, 30-60 on a Pi 3); later deploys only rebuild the show itself.
+It logs in once, up front (`ssh-copy-id user@pi-host` makes even that passwordless):
 
 ```
 scripts/pi-deploy.sh user@pi-host
+```
+
+For the Helios DAC, once (asks for sudo on the Pi): the USB permission rule, the show
+service, and a polkit rule that lets this account restart its own show without sudo, so
+later deploys can restart it. Then point the show at the Helios:
+
+```
+scripts/pi-helios-setup.sh user@pi-host
+scripts/pi-output.sh user@pi-host helios        # or: jack
 ```
 
 On the Pi (`cd hrv-laser`):
@@ -205,58 +223,20 @@ On the Pi (`cd hrv-laser`):
   `pattern dots` (two circles, two jumps per frame) shows it clearly. When it's clean,
   put the value in `pi.toml`; redeploys keep configs already on the Pi.
 
-## x86 laptop (standing in for the Pi)
+## Moving the show to another box
 
-Any Debian-ish laptop can run the show instead of the Pi — useful when the Pi's USB is the
-thing under suspicion. The Helios is the whole output, so nothing is lost but the GPIO
-laser pin, which the Helios's ILDA pin 6 replaces anyway. Config: `thinkpad.toml`.
-
-From the dev machine (`pi-deploy.sh` is host-agnostic; it just copies and builds over ssh):
-
-```
-scripts/pi-deploy.sh user@laptop-host                              # copies; says it can't build yet
-ssh -t user@laptop-host 'cd hrv-laser && scripts/laptop-setup.sh'  # installs Rust, builds, sets up
-scripts/pi-deploy.sh user@laptop-host                              # again, for the build stamp
-```
-
-The first deploy copies the files and then stops, because a fresh host has no Rust to build
-with and `laptop-setup.sh` is what installs it — so the setup script builds as well, and a
-second deploy is only to stamp the build with its git version. Later deploys are the usual
-one command.
-
-`laptop-setup.sh` runs on the laptop and is safe to run again. It installs the build
-dependencies and Rust, builds, installs the Helios udev rule, and then does the parts a
-laptop needs that a Pi doesn't:
-
-- **Stops it sleeping.** `HandleLidSwitch=ignore` and `IdleAction=ignore` in
-  `/etc/systemd/logind.conf.d/hrv-laser.conf`, and the four sleep targets masked. Without
-  this the show dies when the lid shuts.
-- **Stops the kernel autosuspending the DAC** (`scripts/70-helios.rules` sets
-  `power/control=on`). On battery, or under `tlp`, a suspended DAC looks exactly like the
-  device going deaf mid-show.
-- **Installs the service with only the groups that exist.** A laptop has no `gpio` group,
-  and systemd refuses to start a unit that asks for a group that isn't there.
-- Writes `output.env` so the service runs `thinkpad.toml`.
-
-Then move the show across. Deploys never touch `show/`, and the playlist, the boards, the
-uploaded SVGs **and the dialled-in Helios calibration** all live in `show/show.json`:
+Deploys never touch `show/`, and the playlist, the boards, the uploaded SVGs **and the
+dialled-in calibration for each output** all live in `show/show.json`. To move a show
+from one Pi to another (or back):
 
 ```
 sudo systemctl stop hrv-laser@<user>        # on both boxes first
-scripts/show-copy.sh user@pi-host user@laptop-host
-sudo systemctl start hrv-laser@<user>       # on the laptop
+scripts/show-copy.sh user@old-host user@new-host
+sudo systemctl start hrv-laser@<user>       # on the new one
 ```
 
 It keeps the destination's old `show/` as `show.before-<timestamp>`, so a wrong-way copy
-is recoverable. Without it the laptop starts with an empty playlist and
-`thinkpad.toml`'s cautious `scale_x`/`scale_y` of 0.4.
-
-- `[setup]` is **off** in `thinkpad.toml`: setup mode grabs every keyboard the kernel knows,
-  which on a laptop means the built-in one. Join Wi-Fi with `nmcli` or the desktop instead.
-- If `ufw` is active, the web UI needs `sudo ufw allow 8080/tcp`; the setup script says so
-  rather than opening the port itself.
-- The laptop's own headphone jack still works as a fallback output if the Helios is the
-  problem: copy `pi.toml`'s `[audio]` block, with the device from `aplay -L`.
+is recoverable.
 
 ## Wi-Fi setup from the laser
 
@@ -360,3 +340,11 @@ Raising `optimizer.max_lit_step` or lowering dwell counts trades sharpness for r
 
 Software can't guarantee the beam moves. The laser enable must be gated by a hardware
 scan-fail interlock (or at least a watchdog the output thread has to keep feeding).
+
+## License
+
+[0BSD](LICENSE) (Zero-Clause BSD): use, copy, change and share it for any purpose, with
+no conditions, not even keeping the copyright notice.
+
+The Hershey font data in `assets/hershey/` is not ours and keeps its own terms: see
+[its NOTICE](assets/hershey/NOTICE), which asks that its acknowledgements travel with it.
