@@ -1,6 +1,93 @@
 //! Animated scenes for the conference wall. Each redraws every engine tick from the time
 //! since it started, and stays well under ~800 points so it doesn't flicker at 20K pps:
 //! few strokes (each costs dwell and blanking), short ink.
+//!
+//! # Adding an animation
+//!
+//! An animation is a function from time to line drawings: the same approach as a
+//! `draw()` loop in Processing or p5.js, or a frame of an ILDA file built on the fly. No
+//! file format or framework of its own; it's plain code against two types from
+//! `crate::geom`:
+//!
+//! - `Vec2`: a point. The field is −1..1 on both axes, centre (0, 0), **+y up**. Keep
+//!   everything inside it (the tests check), ideally within ±0.95.
+//! - `Polyline`: one stroke the beam draws lit, `Polyline::open(points)` or
+//!   `Polyline::closed(points)` (back to its start). Moving between strokes is done dark,
+//!   automatically. A `Vec<Polyline>` is one frame.
+//!
+//! ## 1. Write the scene
+//!
+//! For most animations, a plain function of the seconds since it came on air:
+//!
+//! ```rust,ignore
+//! /// A dot orbiting a ring.
+//! fn orbit(t: f32) -> Vec<Polyline> {
+//!     let ring = arc(v(0.0, 0.0), 0.6, 0.0, 360.0);
+//!     let a = t * 1.5; // radians a second
+//!     let dot = v(a.cos(), a.sin()) * 0.6;
+//!     vec![ring, line(dot - v(0.02, 0.0), dot + v(0.02, 0.0))]
+//! }
+//! ```
+//!
+//! Helpers in this file: `v(x, y)`; `line(a, b)`; `arc(centre, r, from_deg, to_deg)`
+//! (degrees counterclockwise from +x; 0..360 is a full circle); `label(text, at, height)`
+//! for text in the show's font, centred on `at`, capitals `height` tall; `rand01(seed)`
+//! for a number in 0..1. `Vec2` has `+`, `-`, `* f32`, `lerp`, `rotate(radians)`, `dist`.
+//!
+//! **Randomness must come from the clock**, never a real random source: seed `rand01`
+//! from whole time steps, e.g. `rand01((t * 4.0) as u64)` for a new value four times a
+//! second. Then the web preview, the scope and the laser all show the same thing.
+//!
+//! An animation that has to remember things between frames (a game, a simulation) is a
+//! struct implementing `Source` instead: see `Pong`, which steps its simulation in fixed
+//! steps so it plays the same at any frame rate.
+//!
+//! ## 2. Register it
+//!
+//! Add its name to `NAMES` and a line to `build`:
+//!
+//! ```rust,ignore
+//! "orbit" => Box::new(Scene { name: "orbit", draw: orbit }),
+//! ```
+//!
+//! Optionally give it a one-line description in `ANIMATION_NOTES` in `src/web/app.js`,
+//! shown in the item editor. Nothing else is needed: the panel lists every name in `NAMES`.
+//!
+//! ## 3. Keep it within the scan budget
+//!
+//! The mirrors trace every frame point by point, 20,000 points a second. A frame of 800
+//! points redraws 25 times a second, the slowest that doesn't flicker; fewer is better.
+//! What costs points, with the default `[optimizer]` settings:
+//!
+//! - lit lines: one point every 0.02, so a line across the whole field (2.0) is 100;
+//! - each stroke: 4 points of pause at its ends, plus a dark move to the next one (3
+//!   points of pause at each end of the move, and a point every 0.08 in between);
+//! - each corner sharper than 35°: 3 points of pause. Curves drawn with vertices that
+//!   turn less than that cost nothing extra (`arc` does this).
+//!
+//! So: few strokes, joined where you can; curves smooth; nothing drawn that can't be
+//! seen. Ten strokes of half the field's width, close together, is about 600 points.
+//!
+//! ## 4. Try it
+//!
+//! ```text
+//! cargo run --release -- preview --out p.svg --t 2 anim orbit   # one frame at t = 2 s, as an
+//!                                                               # SVG, with its points and Hz
+//! cargo test --release                                          # every animation: inside the field,
+//!                                                               # moving, at most 800 points a frame
+//! cargo run --release -- run anim orbit                         # live on the simulator; watch the
+//!                                                               # scope at http://localhost:8080
+//! ```
+//!
+//! Then bump the patch version in `Cargo.toml` and deploy (`scripts/pi-deploy.sh`). It
+//! shows up in the panel's animation list, to add to the playlist or a group.
+//!
+//! ## Without writing code
+//!
+//! Two standard formats come in through the Media tab instead: an SVG (W3C vector
+//! graphics; animate it with the item's effects: trace, beam, glitch, CRT and the rest),
+//! or an ILDA file (`.ild`, the laser industry's frame interchange format, made with
+//! other laser software; `super::ilda`).
 
 use std::f32::consts::TAU;
 use std::time::Duration;

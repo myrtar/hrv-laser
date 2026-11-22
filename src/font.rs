@@ -103,10 +103,11 @@ impl StrokeFont {
 
 /// The laser font: capitals, digits and ASCII symbols, drawn for scanning speed. Same
 /// cap height (21 units) and advance widths as the Hershey font, so layouts don't change.
-/// The glyphs and their drawing language: assets/laser (README.md there).
+/// The glyphs, each drawn as SVG path data: assets/laser (README.md there).
 const LASER: &str = include_str!("../assets/laser/laser.font");
 
-/// The glyph table from `LASER`: (character, advance, drawing), one a line, tab-separated.
+/// The glyph table from `LASER`: (character, advance, SVG path data), one a line,
+/// tab-separated.
 fn laser_table() -> Vec<(char, f32, &'static str)> {
     LASER
         .lines()
@@ -121,60 +122,143 @@ fn laser_table() -> Vec<(char, f32, &'static str)> {
         .collect()
 }
 
-/// Turns a laser-font drawing into strokes (`table` for `~` and `@`).
-fn draw_design(src: &str, advance: f32, table: &[(char, f32, &str)]) -> Vec<Vec<Vec2>> {
-    if let Some(rest) = src.strip_prefix('~').or_else(|| src.strip_prefix('@')) {
-        let of = rest.chars().next().unwrap();
-        let &(_, w, d) = table.iter().find(|g| g.0 == of).expect("mirrored glyph is in the table");
-        let half_turn = src.starts_with('@');
-        return draw_design(d, w, table)
-            .into_iter()
-            .map(|s| s.into_iter().map(|p| if half_turn { Vec2::new(advance - p.x, CAP_HEIGHT - p.y) } else { Vec2::new(advance - p.x, p.y) }).collect())
-            .collect();
-    }
+/// Turns a laser-font drawing (SVG path data in the glyph's box: y down from the cap top)
+/// into strokes in font units, y up from the baseline. Lines are taken as they are; arcs
+/// are drawn by `arc_points`, so their vertices turn just under the optimizer's corner
+/// angle, and arcs that carry on round the same ellipse (SVG needs a full circle in
+/// pieces) are drawn as one.
+fn draw_path(d: &str) -> Result<Vec<Vec<Vec2>>> {
+    use svgtypes::{PathParser, PathSegment};
+    let font = |x: f64, y: f64| Vec2::new(x as f32, CAP_HEIGHT - y as f32);
     let mut strokes: Vec<Vec<Vec2>> = Vec::new();
-    let mut nums = Vec::new();
-    let mut cmd = ' ';
-    let flush = |cmd: char, nums: &mut Vec<f32>, strokes: &mut Vec<Vec<Vec2>>| {
-        let push = |strokes: &mut Vec<Vec<Vec2>>, p: Vec2| {
-            let s = strokes.last_mut().unwrap();
-            if s.last().is_none_or(|q| q.dist(p) > 1e-3) {
-                s.push(p);
-            }
-        };
-        match cmd {
-            'M' => strokes.push(vec![Vec2::new(nums[0], nums[1])]),
-            'L' => {
-                for xy in nums.chunks(2) {
-                    push(strokes, Vec2::new(xy[0], xy[1]));
-                }
-            }
-            'A' => {
-                let (cx, cy, rx, ry, from, to) = (nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]);
-                if strokes.is_empty() {
-                    strokes.push(Vec::new());
-                }
-                for p in arc_points(cx, cy, rx, ry, from, to) {
-                    push(strokes, p);
-                }
-            }
-            'D' => strokes.push(vec![Vec2::new(nums[0] - 0.15, nums[1]), Vec2::new(nums[0] + 0.15, nums[1])]),
-            _ => {}
+    // The current point and the subpath's start, in the drawing's own (SVG) coordinates.
+    let (mut cur, mut start) = ((0.0f64, 0.0f64), (0.0f64, 0.0f64));
+    let mut pending: Option<Arc> = None;
+    let push = |strokes: &mut Vec<Vec<Vec2>>, p: Vec2| {
+        if strokes.is_empty() {
+            strokes.push(Vec::new());
         }
-        nums.clear();
+        let s = strokes.last_mut().unwrap();
+        if s.last().is_none_or(|q| q.dist(p) > 1e-3) {
+            s.push(p);
+        }
     };
-    for tok in src.split_whitespace() {
-        match tok {
-            "M" | "L" | "A" | "D" => {
-                flush(cmd, &mut nums, &mut strokes);
-                cmd = tok.chars().next().unwrap();
+    let flush = |strokes: &mut Vec<Vec<Vec2>>, pending: &mut Option<Arc>| {
+        if let Some(a) = pending.take() {
+            for p in arc_points(a.cx, a.cy, a.rx, a.ry, a.from, a.to) {
+                push(strokes, p);
             }
-            n => nums.push(n.parse().expect("number in a laser-font drawing")),
+        }
+    };
+    for seg in PathParser::from(d) {
+        let seg = seg.map_err(|e| anyhow!("bad path data: {e}"))?;
+        let to = |abs: bool, x: f64, y: f64| if abs { (x, y) } else { (cur.0 + x, cur.1 + y) };
+        if !matches!(seg, PathSegment::EllipticalArc { .. }) {
+            flush(&mut strokes, &mut pending);
+        }
+        match seg {
+            PathSegment::MoveTo { abs, x, y } => {
+                cur = to(abs, x, y);
+                start = cur;
+                strokes.push(vec![font(cur.0, cur.1)]);
+            }
+            PathSegment::LineTo { abs, x, y } => {
+                cur = to(abs, x, y);
+                push(&mut strokes, font(cur.0, cur.1));
+            }
+            PathSegment::HorizontalLineTo { abs, x } => {
+                cur = (if abs { x } else { cur.0 + x }, cur.1);
+                push(&mut strokes, font(cur.0, cur.1));
+            }
+            PathSegment::VerticalLineTo { abs, y } => {
+                cur = (cur.0, if abs { y } else { cur.1 + y });
+                push(&mut strokes, font(cur.0, cur.1));
+            }
+            PathSegment::ClosePath { .. } => {
+                cur = start;
+                push(&mut strokes, font(cur.0, cur.1));
+            }
+            PathSegment::EllipticalArc { abs, rx, ry, x_axis_rotation, large_arc, sweep, x, y } => {
+                if x_axis_rotation != 0.0 {
+                    bail!("arcs are drawn unrotated (x-axis-rotation 0)");
+                }
+                let end = to(abs, x, y);
+                match Arc::from_endpoints(cur, end, rx, ry, large_arc, sweep) {
+                    Some(a) => match &mut pending {
+                        Some(p) if p.continues_into(&a) => p.to += a.to - a.from,
+                        _ => {
+                            flush(&mut strokes, &mut pending);
+                            pending = Some(a);
+                        }
+                    },
+                    // No radius (or no distance): SVG draws a straight line.
+                    None => {
+                        flush(&mut strokes, &mut pending);
+                        push(&mut strokes, font(end.0, end.1));
+                    }
+                }
+                cur = end;
+            }
+            _ => bail!("curves (C, S, Q, T) aren't used in the laser font: draw them as arcs (A)"),
         }
     }
-    flush(cmd, &mut nums, &mut strokes);
+    flush(&mut strokes, &mut pending);
     strokes.retain(|s| s.len() > 1);
-    strokes
+    Ok(strokes)
+}
+
+/// An elliptical arc in font units (y up), degrees counterclockwise from +x.
+#[derive(Clone, Copy, Debug)]
+struct Arc {
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    from: f32,
+    to: f32,
+}
+
+impl Arc {
+    /// From SVG's endpoint form (`A rx ry 0 large sweep x y` from the current point), as
+    /// the SVG spec converts it (implementation notes, "conversion from endpoint to centre
+    /// parameterization"), then turned into font units. None when it's a straight line.
+    fn from_endpoints(a: (f64, f64), b: (f64, f64), rx: f64, ry: f64, large: bool, sweep: bool) -> Option<Self> {
+        let (mut rx, mut ry) = (rx.abs(), ry.abs());
+        if rx < 1e-9 || ry < 1e-9 || (a.0 - b.0).hypot(a.1 - b.1) < 1e-9 {
+            return None;
+        }
+        let (x1, y1) = ((a.0 - b.0) / 2.0, (a.1 - b.1) / 2.0);
+        // Radii too small to reach are scaled up just enough.
+        let reach = (x1 / rx).powi(2) + (y1 / ry).powi(2);
+        if reach > 1.0 {
+            (rx, ry) = (rx * reach.sqrt(), ry * reach.sqrt());
+        }
+        let (rx2, ry2, x12, y12) = (rx * rx, ry * ry, x1 * x1, y1 * y1);
+        let sign = if large != sweep { 1.0 } else { -1.0 };
+        let k = sign * ((rx2 * ry2 - rx2 * y12 - ry2 * x12) / (rx2 * y12 + ry2 * x12)).max(0.0).sqrt();
+        let (cx1, cy1) = (k * rx * y1 / ry, -k * ry * x1 / rx);
+        let (cx, cy) = (cx1 + (a.0 + b.0) / 2.0, cy1 + (a.1 + b.1) / 2.0);
+        let u = ((x1 - cx1) / rx, (y1 - cy1) / ry);
+        let v = ((-x1 - cx1) / rx, (-y1 - cy1) / ry);
+        let theta = u.1.atan2(u.0).to_degrees();
+        let mut delta = (u.0 * v.1 - u.1 * v.0).atan2(u.0 * v.0 + u.1 * v.1).to_degrees();
+        if sweep && delta < 0.0 {
+            delta += 360.0;
+        } else if !sweep && delta > 0.0 {
+            delta -= 360.0;
+        }
+        // y down to y up: the centre moves, and angles change sign.
+        Some(Self { cx: cx as f32, cy: CAP_HEIGHT - cy as f32, rx: rx as f32, ry: ry as f32, from: -theta as f32, to: -(theta + delta) as f32 })
+    }
+
+    /// Whether `next` carries on round the same ellipse, the same way, from where this ends.
+    fn continues_into(&self, next: &Arc) -> bool {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-2;
+        let gap = (next.from - self.to).rem_euclid(360.0);
+        close(self.cx, next.cx) && close(self.cy, next.cy) && close(self.rx, next.rx) && close(self.ry, next.ry)
+            && (self.to - self.from).signum() == (next.to - next.from).signum()
+            && (gap < 0.05 || gap > 359.95)
+    }
 }
 
 /// How much narrower than designed letters and digits are drawn (1.0 = as designed), about
@@ -266,7 +350,7 @@ impl StrokeFont {
         let mut glyphs: Vec<Option<Glyph>> = (0..95).map(|_| None).collect();
         let table = laser_table();
         for &(c, advance, design) in &table {
-            let mut strokes = draw_design(design, advance, &table);
+            let mut strokes = draw_path(design).unwrap_or_else(|e| panic!("laser font {c:?}: {e:#}"));
             if c.is_ascii_alphanumeric() {
                 for p in strokes.iter_mut().flatten() {
                     p.x = advance / 2.0 + (p.x - advance / 2.0) * condense;
@@ -361,6 +445,24 @@ mod tests {
         for c in ['O', 'S', '8', 'C', '6'] {
             assert_eq!(bench::cost(&l.layout(&c.to_string()).0, CAP_HEIGHT).corners, 0, "{c}");
         }
+    }
+
+    #[test]
+    fn glyph_drawings_read_as_svg_path_data() {
+        // A ring in two half arcs (SVG can't draw one arc back to its start) reads as one
+        // arc, its vertices turning under the corner angle, y flipped up from the cap top.
+        let ring = draw_path("M 20 10.5 A 10 10 0 0 0 0 10.5 A 10 10 0 0 0 20 10.5").unwrap();
+        assert_eq!(ring.len(), 1);
+        let pts = &ring[0];
+        assert!(pts.iter().all(|p| (p.dist(Vec2::new(10.0, 10.5)) - 10.0).abs() < 1e-3), "on the circle");
+        assert!(pts.len() >= 360 / ARC_TURN as usize && pts.len() < 20, "{} vertices", pts.len());
+        assert!(pts[1].y > 10.5, "counterclockwise on the page: up first from the right");
+        // Relative commands, H, V and Z; a stroke per M.
+        let box_ = draw_path("M 1 0 h 4 v 21 H 1 Z m 8 0 l 2 2").unwrap();
+        assert_eq!(box_.len(), 2);
+        assert_eq!(box_[0], [Vec2::new(1.0, 21.0), Vec2::new(5.0, 21.0), Vec2::new(5.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 21.0)]);
+        assert_eq!(box_[1], [Vec2::new(9.0, 21.0), Vec2::new(11.0, 19.0)]);
+        assert!(draw_path("M 0 0 C 1 1 2 2 3 3").is_err(), "curves are drawn as arcs");
     }
 
     #[test]
