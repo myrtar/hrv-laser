@@ -1,6 +1,7 @@
 //! The show: the cycle of items to display and the live data they draw on (event times,
 //! leaderboards). Shared between the engine, which plays it, and the web server, which
-//! edits it. Persisted to `<data_dir>/show.json`; SVGs live in `<data_dir>/media`.
+//! edits it. Persisted to `<data_dir>/show.json`; media files (SVG drawings, ILDA files)
+//! live in `<data_dir>/media`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,7 +46,7 @@ fn is_one(v: &f32) -> bool {
     *v == 1.0
 }
 
-/// Per-item size range. Above 1.0 content can run off the field (it's flattened at the edge).
+/// Per-item size range. Above 1.0 content can run off the field (it's cut off at the edge).
 pub const ITEM_SCALE: std::ops::RangeInclusive<f32> = 0.1..=2.0;
 /// Show-wide size range.
 pub const SHOW_SCALE: std::ops::RangeInclusive<f32> = 0.1..=1.0;
@@ -192,30 +193,6 @@ pub const MAX_REST_PERCENT: f32 = 90.0;
 /// Longest single rest, however long the item before it ran.
 const MAX_REST: Duration = Duration::from_secs(60);
 
-impl Settings {
-    /// The calibration saved for `backend`, if any.
-    pub fn saved_calibration(&self, backend: crate::config::Backend) -> Option<&Calibration> {
-        let legacy = (backend != crate::config::Backend::Helios).then_some(self.calibration.as_ref()).flatten();
-        self.calibrations.get(backend.name()).or(legacy)
-    }
-
-    /// Saves `cal` for `backend`. Size and rest saved the old way are folded in by now.
-    pub fn save_calibration(&mut self, backend: crate::config::Backend, cal: Calibration) {
-        self.forget_calibration(backend);
-        self.calibrations.insert(backend.name().into(), cal);
-    }
-
-    /// Drops what's saved for `backend`, so the config file's applies again.
-    pub fn forget_calibration(&mut self, backend: crate::config::Backend) {
-        self.calibrations.remove(backend.name());
-        if backend != crate::config::Backend::Helios {
-            self.calibration = None;
-        }
-        self.scale = None;
-        self.rest_percent = None;
-    }
-}
-
 /// Rest owed after something was on for `on`, so that rest / (on + rest) = `percent`.
 pub fn rest_after(percent: f32, on: Duration) -> Duration {
     let p = f64::from(percent.clamp(0.0, MAX_REST_PERCENT)) / 100.0;
@@ -232,13 +209,13 @@ pub struct Settings {
     /// survives a restart.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub calibrations: std::collections::BTreeMap<String, Calibration>,
-    /// The one calibration saved before they were kept per backend. It was tuned on the
-    /// sound card, so it stands in for the sound card's (and the simulator's) until that
-    /// saves its own; never for the Helios.
+    /// A calibration not tied to an output, as show files written before `calibrations`
+    /// carry it. Those were tuned on the sound card, so it stands in for the sound card's
+    /// (and the simulator's) until that saves its own; never for the Helios.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calibration: Option<Calibration>,
-    /// Show size and rest as older versions saved them, on their own as soon as they
-    /// changed. They still apply over the calibration until it's next saved or forgotten.
+    /// Show size and rest kept outside the calibration, as show files written before they
+    /// joined it carry them. They apply over the calibration until it's next saved or forgotten.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -246,6 +223,31 @@ pub struct Settings {
     /// Signals on the DAC's spare colour channels (`crate::signals`).
     #[serde(default, skip_serializing_if = "crate::signals::Signals::is_empty")]
     pub signals: crate::signals::Signals,
+}
+
+impl Settings {
+    /// The calibration saved for `backend`, if any.
+    pub fn saved_calibration(&self, backend: crate::config::Backend) -> Option<&Calibration> {
+        let shared = (backend != crate::config::Backend::Helios).then_some(self.calibration.as_ref()).flatten();
+        self.calibrations.get(backend.name()).or(shared)
+    }
+
+    /// Saves `cal` for `backend`. `cal` carries the show size and rest, so any kept
+    /// outside it are dropped.
+    pub fn save_calibration(&mut self, backend: crate::config::Backend, cal: Calibration) {
+        self.forget_calibration(backend);
+        self.calibrations.insert(backend.name().into(), cal);
+    }
+
+    /// Drops what's saved for `backend`, so the config file's applies again.
+    pub fn forget_calibration(&mut self, backend: crate::config::Backend) {
+        self.calibrations.remove(backend.name());
+        if backend != crate::config::Backend::Helios {
+            self.calibration = None;
+        }
+        self.scale = None;
+        self.rest_percent = None;
+    }
 }
 
 /// A sub-playlist. A `group` item in the main cycle plays one (or a few) of these each
@@ -275,8 +277,8 @@ impl Group {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Show {
-    /// Event times are UTC. Shows saved before that held Pi-local times; they're converted
-    /// once on load.
+    /// Event times are UTC. A show without this flag holds Pi-local times, converted once
+    /// on load.
     #[serde(default)]
     pub times_utc: bool,
     #[serde(default)]
@@ -292,7 +294,7 @@ pub struct Show {
 }
 
 impl Show {
-    /// One-time upgrade: event times entered as Pi-local time become UTC.
+    /// Event times entered as Pi-local time become UTC (once: it sets `times_utc`).
     pub(crate) fn local_times_to_utc(&mut self) {
         let utc = |t: NaiveDateTime| Local.from_local_datetime(&t).earliest().map_or(t, |d| d.naive_utc());
         for e in &mut self.events {
@@ -448,7 +450,7 @@ pub fn unique_id<'a>(base: &str, taken: impl Iterator<Item = &'a str> + Clone) -
     (2..).map(|n| format!("{base}-{n}")).find(|c| !taken.clone().any(|t| t == c)).unwrap()
 }
 
-/// A whole show in one file, for backups and snapshots: the show plus its SVGs.
+/// A whole show in one file, for backups and snapshots: the show plus its media.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Bundle {
     pub format: String,
@@ -502,7 +504,7 @@ pub struct Parts {
     pub events: bool,
     /// Boards with their scores.
     pub boards: bool,
-    /// Show size, rest, saved calibration.
+    /// Show size, rest, saved calibrations, signals.
     pub settings: bool,
 }
 
@@ -539,13 +541,10 @@ impl ShowStore {
             }
             show
         } else {
-            for (name, svg) in [
-                ("hrv-shield.svg", include_str!("../examples/hrv-shield.svg")),
-            ] {
-                let path = media.join(name);
-                if !path.exists() {
-                    std::fs::write(&path, svg)?;
-                }
+            // The starter show's drawing.
+            let shield = media.join("hrv-shield.svg");
+            if !shield.exists() {
+                std::fs::write(&shield, include_str!("../examples/hrv-shield.svg"))?;
             }
             Show::demo()
         };
@@ -704,7 +703,7 @@ mod tests {
         let small = Item { scale: 0.5, ..item.clone() };
         assert!(!serde_json::to_string(&item).unwrap().contains("effects"), "no effects, no clutter");
         assert!(serde_json::to_string(&small).unwrap().contains(r#""scale":0.5"#));
-        // A show.json that saved rest on its own (before it moved into the calibration).
+        // A show.json with the rest kept outside the calibration.
         let show: Show = serde_json::from_str(r#"{"settings":{"rest_percent":10}}"#).unwrap();
         assert_eq!((show.settings.scale, show.settings.rest_percent), (None, Some(10.0)));
     }
@@ -783,7 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn old_local_event_times_become_utc_once() {
+    fn local_event_times_become_utc_once() {
         let local: NaiveDateTime = "2026-10-17T09:00:00".parse().unwrap();
         let json = r#"{"events":[{"id":"e","name":"E","start":"2026-10-17T09:00:00","end":"2026-10-17T10:00:00"}]}"#;
         let mut show: Show = serde_json::from_str(json).unwrap();

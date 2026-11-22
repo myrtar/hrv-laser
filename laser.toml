@@ -51,5 +51,5 @@ min_height = 0.12       # smallest readable capital height; longer board lines s
 [web]
 enabled = true
 bind = "0.0.0.0:8080"   # every interface: Ethernet and Wi-Fi
-password = ""           # set one before the event; empty = anyone on the network can drive the laser
-data_dir = "show"       # playlist, events, boards (show.json) and uploaded SVGs
+password = ""           # empty = anyone on the network can drive the laser; one set on the Setup tab takes over
+data_dir = "show"       # playlist, events, boards (show.json) and uploaded media

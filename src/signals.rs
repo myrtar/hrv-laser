@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::source::cw;
 
-/// The spare channels, in the Helios's order. Index = `Channel as usize`.
+/// The colour channels by name, in the Helios's order. Index = `Channel as usize`.
 pub const CHANNELS: [&str; 4] = ["red", "green", "blue", "intensity"];
 
 /// What one channel sends.
@@ -115,6 +115,9 @@ impl Signals {
                 Signal::Morse { text, wpm, .. } => {
                     if !(1.0..=100.0).contains(wpm) {
                         return Err(fail("Morse runs from 1 to 100 WPM".into()));
+                    }
+                    if text.chars().count() > 1000 {
+                        return Err(fail("the text is 1000 characters at most".into()));
                     }
                     if cw::keying(text).marks.is_empty() {
                         return Err(fail("nothing in that text can be sent in Morse".into()));

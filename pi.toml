@@ -32,8 +32,8 @@ scale_y = 1.0
 [web]
 enabled = true
 bind = "0.0.0.0:8080"   # every interface: Ethernet and Wi-Fi
-password = ""           # set one before the event; empty = anyone on the network can drive the laser
-data_dir = "show"       # playlist, events, boards (show.json) and uploaded SVGs
+password = ""           # empty = anyone on the network can drive the laser; one set on the Setup tab takes over
+data_dir = "show"       # playlist, events, boards (show.json) and uploaded media
 
 [setup]
 # A USB keyboard plugged into the Pi takes the laser over and uses it as a screen to pick

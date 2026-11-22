@@ -27,16 +27,16 @@ pub struct Calibration {
     /// Shift in normalized units, applied after scaling.
     pub offset_x: f32,
     pub offset_y: f32,
-    /// Vertical keystone, for projecting up or down at a surface: + narrows the top edge,
-    /// − narrows the bottom. A perspective correction, so straight lines stay straight.
+    /// Vertical keystone, for projecting up or down at a surface: positive narrows the top
+    /// edge, negative the bottom. A perspective correction, so straight lines stay straight.
     pub keystone_v: f32,
-    /// Horizontal keystone, for projecting at a surface from one side: + narrows the right
-    /// edge, − narrows the left.
+    /// Horizontal keystone, for projecting at a surface from one side: positive narrows the
+    /// right edge, negative the left.
     pub keystone_h: f32,
-    /// + widens the image towards its top and bottom (straightens left/right edges that bow
-    /// in: pincushion); − narrows it there (edges that bow out: barrel).
+    /// Positive widens the image towards its top and bottom (straightens left/right edges
+    /// that bow in: pincushion); negative narrows it there (edges that bow out: barrel).
     pub pincushion_x: f32,
-    /// + makes the image taller towards its left and right sides; − shorter.
+    /// Positive makes the image taller towards its left and right sides; negative, shorter.
     pub pincushion_y: f32,
     /// Show size: everything, about the centre (1.0 = full), times each item's own size.
     /// Not part of the mapping above: it's applied before the path is planned.
@@ -73,6 +73,7 @@ pub const MAX_LASER_SHIFT_US: i64 = 50_000;
 impl Default for Calibration {
     fn default() -> Self {
         Self {
+            rotate_deg: 0.0,
             swap_xy: false,
             flip_x: false,
             flip_y: false,
@@ -87,7 +88,6 @@ impl Default for Calibration {
             size: 1.0,
             rest_percent: 0.0,
             laser_shift_us: None,
-            rotate_deg: 0.0,
             clip_left: -1.0,
             clip_right: 1.0,
             clip_bottom: -1.0,
@@ -120,20 +120,12 @@ impl Distortion {
 
 impl Calibration {
     pub fn apply(&self, p: Vec2) -> Vec2 {
-        let p = self.rotate(p);
+        let p = if self.rotate_deg == 0.0 { p } else { p.rotate(self.rotate_deg.to_radians()) };
         let p = if self.swap_xy { Vec2::new(p.y, p.x) } else { p };
         let x = if self.flip_x { -p.x } else { p.x };
         let y = if self.flip_y { -p.y } else { p.y };
         let p = Vec2::new(x * self.scale_x + self.offset_x, y * self.scale_y + self.offset_y);
         self.pincushion(self.keystone(p))
-    }
-
-    fn rotate(&self, p: Vec2) -> Vec2 {
-        if self.rotate_deg == 0.0 {
-            return p;
-        }
-        let (s, c) = self.rotate_deg.to_radians().sin_cos();
-        Vec2::new(p.x * c - p.y * s, p.x * s + p.y * c)
     }
 
     /// Whether the beam may be lit at this point of the scan field (after `apply`).
@@ -215,6 +207,9 @@ impl Calibration {
 
     /// Clamps values read from a config file the same way the live controls do.
     pub fn sanitized(mut self) -> Self {
+        let finite = |v: f32, d: f32| if v.is_finite() { v } else { d };
+        (self.scale_x, self.scale_y) = (finite(self.scale_x, 1.0), finite(self.scale_y, 1.0));
+        (self.offset_x, self.offset_y) = (finite(self.offset_x, 0.0), finite(self.offset_y, 0.0));
         for d in [Distortion::KeystoneV, Distortion::KeystoneH, Distortion::PincushionX, Distortion::PincushionY] {
             let v = match d {
                 Distortion::KeystoneV => self.keystone_v,
@@ -241,7 +236,7 @@ impl Calibration {
     }
 }
 
-/// Prints as a `[calibration]` TOML section, ready to paste into laser.toml.
+/// Prints as a `[calibration]` TOML section, ready to paste into a config file.
 impl fmt::Display for Calibration {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         writeln!(f, "[calibration]")?;
@@ -277,7 +272,7 @@ mod tests {
     #[test]
     fn laser_timing_is_optional_clamped_and_printed_only_when_set() {
         let old: Calibration = serde_json::from_str(r#"{"scale_x": 0.5}"#).unwrap();
-        assert_eq!(old.laser_shift_us, None, "a calibration from before uses the config's");
+        assert_eq!(old.laser_shift_us, None, "a calibration without it uses the config's");
         assert!(!old.to_string().contains("laser_shift_us"));
         assert!(!serde_json::to_string(&old).unwrap().contains("laser_shift_us"));
         let set = Calibration { laser_shift_us: Some(-900_000), ..Default::default() }.sanitized();

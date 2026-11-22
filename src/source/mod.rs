@@ -17,7 +17,6 @@ pub use svg::{SvgConfig, SvgSource};
 pub use test_pattern::TestPattern;
 pub use text::{block, Text, TextConfig};
 
-use crate::font::FontName;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +25,7 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
+use crate::font::FontName;
 use crate::geom::Drawing;
 use crate::show::{Show, ShowStore};
 
@@ -155,10 +155,12 @@ pub enum Content {
     /// and decoys (`pings`).
     Pings {
         file: String,
-        /// What's on the map. Unset: an item saved before the list, read via `booth`.
+        /// What's on the map. Unset (an item with only `booth`): its booth, if it has one,
+        /// and random pings.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         marks: Option<Vec<pings::Mark>>,
-        /// The one booth mark items had before the list; read, never written once `marks` is.
+        /// A single booth mark, as items without `marks` have it. Read, but never written
+        /// alongside `marks`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         booth: Option<pings::Booth>,
     },
@@ -259,7 +261,6 @@ impl Content {
         }
     }
 
-    /// The text settings this content draws with: `[text]` with its own overrides.
     /// The font this item asks for, if it's a kind that draws text and has chosen one.
     pub fn font(&self) -> Option<FontName> {
         match self {
@@ -273,6 +274,7 @@ impl Content {
         }
     }
 
+    /// The text settings this content draws with: `[text]` with its own overrides.
     pub fn text_config(&self, cfg: &TextConfig) -> TextConfig {
         let mut c = cfg.clone();
         if let Some(f) = self.font() {
@@ -290,7 +292,7 @@ impl Content {
         c
     }
 
-    /// A map's marks, reading an item saved before the list as what it meant then; empty for
+    /// A map's marks (an item with only `booth` reads as that and random pings); empty for
     /// anything else.
     pub fn marks(&self) -> Vec<pings::Mark> {
         match self {

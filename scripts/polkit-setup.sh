@@ -1,8 +1,8 @@
 #!/bin/sh
-# Run ON the show host (pi-helios-setup.sh calls it), as the account
-# that runs the show; asks for sudo. Installs the polkit rule that lets this account start,
-# stop and restart its own hrv-laser@ service, and scan for and join Wi-Fi networks (for
-# setup mode), without sudo (see hrv-laser.polkit.rules).
+# Run ON the show host (pi-helios-setup.sh calls it), as the account that runs the show;
+# asks for sudo. Installs the polkit rule that lets this account start, stop and restart
+# its own hrv-laser@ service, and use the network controls (scan for and join Wi-Fi,
+# switch the Ethernet port), without sudo (see hrv-laser.polkit.rules).
 #   scripts/polkit-setup.sh
 set -eu
 cd "$(dirname "$0")/.."
@@ -20,4 +20,4 @@ sudo mkdir -p /etc/polkit-1/rules.d
 sed "s/@USER@/$me/g" scripts/hrv-laser.polkit.rules |
     sudo tee /etc/polkit-1/rules.d/50-hrv-laser.rules >/dev/null
 sudo chmod 644 /etc/polkit-1/rules.d/50-hrv-laser.rules
-echo "polkit: $me may now start/stop/restart hrv-laser@$me, and scan for and join Wi-Fi, without sudo"
+echo "polkit: $me may now start/stop/restart hrv-laser@$me and use the network controls, without sudo"

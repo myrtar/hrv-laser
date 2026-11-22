@@ -1,3 +1,5 @@
+//! SVG drawings: every visible path traced as a line, for logos and floorplans.
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -47,9 +49,7 @@ impl SvgSource {
         fit(&mut paths, cfg.fill).with_context(|| format!("{name}: no drawable paths"))?;
         Ok(Self { name, drawing: Drawing { paths } })
     }
-}
 
-impl SvgSource {
     pub fn into_drawing(self) -> Drawing {
         self.drawing
     }

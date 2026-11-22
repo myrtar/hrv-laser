@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copies the show itself -- playlist, events, boards, uploaded SVGs and the saved
+# Copies the show itself -- playlist, events, boards, uploaded media and the saved
 # calibrations (show/show.json) -- from one show box to another.
 #   scripts/show-copy.sh user@from-host user@to-host [remote-dir]
 # Deploys never touch show/, so this is the step that moves an event from the Pi to the

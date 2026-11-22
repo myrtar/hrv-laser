@@ -42,7 +42,7 @@ pub struct NowPlaying {
     pub next: Option<String>,
     pub pps: u32,
     pub frame_points: usize,
-    /// Live calibration (adjustable from the UI; copy into the config to keep it).
+    /// Live calibration (adjustable from the UI; saving it keeps it with the show).
     pub calibration: Calibration,
     /// Where a restart would take calibration from ("show" or "config"), and whether the
     /// live calibration matches it (false = unsaved changes).
@@ -62,7 +62,7 @@ pub struct NowPlaying {
     pub output_down: bool,
     /// Times the output device has dropped out and come back since the start.
     pub output_reconnects: u64,
-    /// The show is frozen until the output reaches the mirrors again.
+    /// The show is frozen: the output isn't reaching the mirrors, or setup mode has the laser.
     pub frozen: bool,
     /// Setup mode has the laser (a keyboard is plugged into the host): what it's doing.
     pub setup: Option<String>,
@@ -145,7 +145,8 @@ pub struct Program {
     /// Per group: the next position (in order) or the last one played (shuffle).
     rotation: HashMap<String, usize>,
     rng: u64,
-    /// When the show was frozen (the output stopped reaching the mirrors); None = running.
+    /// When the show was frozen (the output stopped reaching the mirrors, or setup mode
+    /// took the laser); None = running.
     frozen_at: Option<Instant>,
     /// Show size and rest, from the live calibration (the engine keeps them in step).
     size: f32,
@@ -251,7 +252,8 @@ impl Program {
         self.frozen_at.is_some()
     }
 
-    /// Freezes the show (the output stopped reaching the mirrors) or resumes it. Frozen,
+    /// Freezes the show (the output stopped reaching the mirrors, or setup mode has the
+    /// laser) or resumes it. Frozen,
     /// nothing advances: the item on air, a rest and the playlist all wait, and resume from
     /// the same point, as if the time in between hadn't happened. DJ actions still work;
     /// what they start begins when the show resumes.
@@ -529,13 +531,12 @@ impl Program {
                 None => pos.map(|p| show.items[p].clone()),
                 Some(v) => show.group(&v.group).and_then(|g| g.items.iter().find(|i| i.id == item.id)).filter(|i| i.enabled).cloned(),
             };
-            (pos, slot_ok, latest)
+            (pos.map(|p| (p, show.items[p].scale)), slot_ok, latest)
         };
-        if let Some(p) = pos {
+        if let Some((p, slot_scale)) = pos {
             self.index = Some(p);
             // A resized group slot applies to the member already on.
             if let (Some(v), Some(c)) = (visit.as_mut(), self.current.as_mut()) {
-                let slot_scale = self.store.read().items[p].scale;
                 v.scale = slot_scale;
                 if let Some(cv) = c.visit.as_mut() {
                     cv.scale = slot_scale;

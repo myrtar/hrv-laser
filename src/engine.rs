@@ -61,7 +61,7 @@ pub fn stored_calibration(cfg: &Config, store: &ShowStore) -> (Calibration, &'st
         Some(c) => (c, "show"),
         None => (cfg.calibration.clone(), "config"),
     };
-    // Show size and rest as older versions saved them, until the calibration is saved.
+    // Show size and rest kept outside the calibration apply until the calibration is saved.
     if let Some(size) = show.settings.scale {
         cal.size = size;
     }
@@ -415,7 +415,7 @@ impl Engine {
         if stats.dac_down.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("OUTPUT DOWN: the {} isn't responding; nothing reaches the mirrors", self.cfg.output.backend.name());
         }
-        if self.program.frozen() {
+        if self.program.frozen() && np.setup.is_none() {
             eprintln!("show frozen until the output is back");
         }
         let reconnects = stats.dac_reconnects.load(std::sync::atomic::Ordering::Relaxed);
@@ -426,13 +426,13 @@ impl Engine {
             eprintln!("resting {:.0}% of the time between items", np.rest_percent);
         }
         eprintln!(
-            "frame {} points = {:.0} Hz at {} pps; points_out={} frame_swaps={} laser_shift={}",
+            "frame {} points = {:.0} Hz at {} pps; points_out={} frame_swaps={} laser_shift={}µs",
             self.frame_points,
             self.cfg.output.pps as f32 / self.frame_points.max(1) as f32,
             self.cfg.output.pps,
             stats.points.load(std::sync::atomic::Ordering::Relaxed),
             stats.frame_swaps.load(std::sync::atomic::Ordering::Relaxed),
-            format!("{}µs", self.streamer.laser_shift()),
+            self.streamer.laser_shift(),
         );
     }
 }
@@ -466,12 +466,12 @@ mod tests {
     }
 
     #[test]
-    fn each_output_keeps_its_own_calibration_and_the_old_one_stays_with_the_sound_card() {
+    fn each_output_keeps_its_own_calibration_and_a_shared_one_stays_with_the_sound_card() {
         use crate::config::Backend;
         let dir = std::env::temp_dir().join(format!("hrv-engine-backends-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // A show saved before calibrations were per output: tuned on the headphone jack.
+        // A show with one calibration for every output, tuned on the headphone jack.
         std::fs::write(dir.join("show.json"), r#"{"settings":{"calibration":{"swap_xy":true,"scale_x":0.5}}}"#).unwrap();
         let store = ShowStore::open(&dir).unwrap();
         let cfg = |backend| Config { output: crate::config::OutputConfig { backend, ..Default::default() }, ..Default::default() };
@@ -491,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn size_and_rest_saved_the_old_way_apply_until_the_calibration_is_saved() {
+    fn size_and_rest_outside_the_calibration_apply_until_it_is_saved() {
         let dir = std::env::temp_dir().join(format!("hrv-engine-legacy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -500,9 +500,9 @@ mod tests {
         let mut cfg = Config::default();
         cfg.calibration.size = 0.9;
         let (cal, source) = stored_calibration(&cfg, &store);
-        assert_eq!((cal.size, cal.rest_percent, source), (0.6, 20.0, "config"), "old values win over the config's");
+        assert_eq!((cal.size, cal.rest_percent, source), (0.6, 20.0, "config"), "they win over the config's");
 
-        // Saving folds them into the calibration and drops the old copies.
+        // Saving folds them into the calibration and drops the separate copies.
         store.update(|s| { s.settings.save_calibration(cfg.output.backend, cal.clone()); Ok(()) }).unwrap();
         let json = std::fs::read_to_string(dir.join("show.json")).unwrap();
         assert!(json.contains(r#""size": 0.6"#) || json.contains(r#""size":0.6"#), "{json}");

@@ -1,4 +1,4 @@
-//! Backups: the whole show (and its SVGs) as one file to download or keep on the laser as a
+//! Backups: the whole show (and its media) as one file to download or keep on the laser as a
 //! named snapshot, and restoring all or part of one. Everything restored goes through the
 //! same checks as live edits, and every restore first snapshots the show it replaces.
 
@@ -116,11 +116,19 @@ fn check_bundle(app: &App, b: &mut Bundle) -> anyhow::Result<()> {
         if name.to_lowercase().ends_with(".ild") { check_ilda(name, &bytes)? } else { check_svg(app, name, &bytes)? }
     }
     let show: &mut Show = &mut b.show;
+    ids(show.events.iter().map(|e| e.id.as_str()), "event")?;
+    ids(show.groups.iter().map(|g| g.id.as_str()), "group")?;
+    ids(show.boards.iter().map(|b| b.id.as_str()), "board")?;
+    ids(show.items.iter().map(|i| i.id.as_str()), "playlist item")?;
     for e in &mut show.events {
         e.name = clean_name(&e.name, "event name")?;
+        if e.end <= e.start {
+            bail!("event {} ends before it starts", e.name);
+        }
     }
     for g in &mut show.groups {
         g.name = clean_name(&g.name, "group name")?;
+        ids(g.items.iter().map(|i| i.id.as_str()), "item in a group")?;
     }
     for board in &mut show.boards {
         board.title = clean_name(&board.title, "board title")?;
@@ -128,11 +136,18 @@ fn check_bundle(app: &App, b: &mut Bundle) -> anyhow::Result<()> {
         if board.entries.len() > ENTRIES_MAX {
             bail!("board {} has more than {ENTRIES_MAX} teams", board.title);
         }
+        let mut seen = std::collections::HashSet::new();
         for e in &mut board.entries {
             e.name = clean_name(&e.name, "team name")?;
             check_score(e.score).with_context(|| format!("team {:?}", e.name))?;
+            if !seen.insert(e.name.clone()) {
+                bail!("team {:?} is listed twice on board {}", e.name, board.title);
+            }
         }
     }
+    // Signals are checked against this laser's scan rate; any on a channel that carries the
+    // laser here are left off when they're played (`Signals::compile`).
+    show.settings.signals.check(app.cfg.output.pps).context("signal channels")?;
     let snapshot = show.clone();
     let groups = show.groups.iter_mut().flat_map(|g| g.items.iter_mut().map(|i| (i, true)));
     let items: Vec<_> = show.items.iter_mut().map(|i| (i, false)).chain(groups).collect();
@@ -146,6 +161,20 @@ fn check_bundle(app: &App, b: &mut Bundle) -> anyhow::Result<()> {
             continue;
         }
         check_content(app, &item.content, &snapshot, in_group).with_context(|| format!("item {}", item.id))?;
+    }
+    Ok(())
+}
+
+/// Ids as the panel makes them: letters, digits and dashes, each used once.
+fn ids<'a>(list: impl Iterator<Item = &'a str>, what: &str) -> anyhow::Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for id in list {
+        if id.is_empty() || slug(id) != id {
+            bail!("{what} id {id:?} isn't letters, digits and dashes");
+        }
+        if !seen.insert(id) {
+            bail!("two of the {what}s are called {id:?}");
+        }
     }
     Ok(())
 }

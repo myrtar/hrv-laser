@@ -1,10 +1,10 @@
-//! What the host's network looks like, for the Settings tab: the interfaces, the addresses
+//! What the host's network looks like, for the Setup tab: the interfaces, the addresses
 //! and MACs in use, how each address was come by, and the Wi-Fi it's joined to.
 //!
 //! What the kernel knows is read from the kernel: `/sys/class/net` for the interfaces,
 //! `getifaddrs` for their addresses, `/proc/net/route` for the gateways, the wireless ioctl
-//! for the SSID. So the panel still fills in on a host with no NetworkManager — which this
-//! program's own dev box is. The DHCP lease is NetworkManager's to know, so that part comes
+//! for the SSID. So the panel still fills in on a host with no NetworkManager (a dev box,
+//! say). The DHCP lease is NetworkManager's to know, so that part comes
 //! from `nmcli` when it's installed and is left out, said so, when it isn't.
 
 use std::collections::BTreeMap;
@@ -18,7 +18,7 @@ use serde::Serialize;
 
 use crate::setup::wifi::fields;
 
-/// Everything the Settings tab shows about the host's network.
+/// Everything the Setup tab shows about the host's network.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Report {
     /// Carrying an address first, then the rest; loopback last.

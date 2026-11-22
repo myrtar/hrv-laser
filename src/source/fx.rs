@@ -1,7 +1,7 @@
-//! Effects any playlist item can carry: glitch, rolling tear rows, a rolling ripple, a
+//! Effects any playlist item can carry: glitch, rolling tear rows, rolling ripples, a
 //! rolling blank-out stripe, CRT power on/off, and drawing the picture as a trace or as a
-//! slow beam. They work
-//! on the drawing (content space), so they combine with each other and with any content.
+//! slow beam. They work on the drawing (content space), so they combine with each other
+//! and with any content.
 
 use std::time::Duration;
 
@@ -32,7 +32,8 @@ pub struct Effects {
     /// Two rows roll down the picture a picture apart, so one at a time, each sliding
     /// sideways what it crosses.
     pub tear: bool,
-    /// A row rolls up the picture, pulling what it crosses into a small, pointy chevron.
+    /// Two rows roll up the picture, pulling what they cross into a sharp squiggle; every
+    /// other one swings 1.2× as far.
     pub ripple: bool,
     /// A blank stripe (a tenth of the picture's height) rolls down through it.
     pub scanline: bool,

@@ -3,7 +3,7 @@
 #   scripts/pi-deploy.sh user@pi-host [remote-dir]     (remote-dir defaults to hrv-laser)
 # Run configs (*.toml other than Cargo.toml) are only copied if the Pi doesn't have them
 # yet, so settings tuned on the Pi survive a redeploy. Delete one on the Pi to get a fresh copy.
-# The show data (show/: playlist, scores, uploaded SVGs) is never copied either way.
+# The show data (show/: playlist, scores, uploaded media) is never copied either way.
 # One-time setup on the Pi: see "Raspberry Pi" in README.md.
 #
 # It logs in once, at the start: every later step reuses that connection, so a password is

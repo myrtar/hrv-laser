@@ -1,15 +1,15 @@
 //! A tap on the output stream: the last few thousand points as they go out, for the web
-//! oscilloscope view. Each point is kept twice: as sent to the DAC (after calibration:
-//! scale, offset, flips, keystone, pincushion, and laser timing) and as the audience sees
-//! it on the wall (before calibration, i.e. rectified, assuming the calibration is right,
-//! with the laser on and off where the content has it).
+//! oscilloscope view. Each point is kept twice: as sent to the DAC (calibrated, with the
+//! laser timing applied) and as the audience sees it on the wall (before calibration, i.e.
+//! rectified, assuming the calibration is right, with the laser on and off where the
+//! content has it).
 
 use std::sync::Mutex;
 
+use crate::geom::Vec2;
+
 /// About 1.6 s at 20K pps; a viewer that falls further behind skips ahead.
 const CAPACITY: usize = 1 << 15;
-
-use crate::geom::Vec2;
 
 /// Which coordinates a viewer wants.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

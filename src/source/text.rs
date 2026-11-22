@@ -1,3 +1,6 @@
+//! Text in a stroke font: static lines, centred and shrunk to fit, or a marquee scrolling
+//! right to left.
+
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -27,7 +30,7 @@ pub struct TextConfig {
 
 impl Default for TextConfig {
     fn default() -> Self {
-        // 1.0 units/s is about 2.7 letters a second at the default height (0.6 crawled at 1.6).
+        // 1.0 units/s is about 2.7 letters a second at the default height.
         Self { height: 0.4, speed: 1.0, ticker_speed: 1.0, window: 1.0, min_height: 0.12, font: Default::default() }
     }
 }
@@ -292,7 +295,7 @@ mod tests {
         };
         assert!((top(&mut Text::new("HI", false, &cfg).placed(None)) - 0.95).abs() < 1e-4);
         assert!((top(&mut Text::new("SCROLLING", true, &cfg).placed(None)) - 0.95).abs() < 1e-4);
-        assert!(mid(&mut Text::new("HI", false, &cfg).placed(Some(-0.3))).abs() - 0.3 < 1e-3);
+        assert!((mid(&mut Text::new("HI", false, &cfg).placed(Some(-0.3))) + 0.3).abs() < 1e-3);
         // Asked to sit lower than it fits: kept inside the field.
         let low = Text::new("HI|THERE", false, &cfg).placed(Some(-1.0));
         assert!(low.strokes.iter().flat_map(|s| &s.points).all(|p| p.y >= -0.95 - 1e-4));

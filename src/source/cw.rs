@@ -5,9 +5,9 @@
 use std::time::Duration;
 
 use super::anim::label_in;
-use crate::font::{FontName, StrokeFont};
 use super::text::clip_x;
 use super::Source;
+use crate::font::{FontName, StrokeFont};
 use crate::geom::{Drawing, Polyline, Vec2};
 
 pub const DEFAULT_WPM: f32 = 15.0;

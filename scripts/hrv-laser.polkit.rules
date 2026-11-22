@@ -17,10 +17,11 @@ polkit.addRule(function (action, subject) {
     }
 });
 
-// 2. Wi-Fi setup from the laser (keyboard plugged in): scan for networks, and join one.
-//    The show runs as a service with no logged-in session, which NetworkManager treats
-//    strictly: without this a scan is refused and nmcli quietly lists its cache, which
-//    while connected holds only the network in use. Joining saves a system connection
+// 2. The network controls: Wi-Fi setup from the laser (keyboard plugged in) and from the
+//    Setup tab, and switching the Ethernet port between sharing and joining. The show runs
+//    as a service with no logged-in session, which NetworkManager treats strictly: without
+//    this a scan is refused and nmcli quietly lists its cache, which while connected holds
+//    only the network in use. Joining or switching saves a system connection
 //    (settings.modify.system) and brings it up (network-control).
 polkit.addRule(function (action, subject) {
     if (subject.user === "@USER@" &&

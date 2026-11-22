@@ -184,13 +184,13 @@ pub fn travel(from: Vec2, to: Vec2, cfg: &OptimizerConfig) -> Vec<LaserPoint> {
     // Smoothstep peaks at 1.5x the average speed; size the step count for that peak.
     let n = (1.5 * d / cfg.max_blank_step).ceil().max(1.0) as usize;
     let mut out = Vec::with_capacity(n + 2 * cfg.blank_dwell);
-    out.extend(std::iter::repeat(LaserPoint::blank(from)).take(cfg.blank_dwell));
+    out.extend(std::iter::repeat_n(LaserPoint::blank(from), cfg.blank_dwell));
     for i in 1..=n {
         let t = i as f32 / n as f32;
         let eased = t * t * (3.0 - 2.0 * t);
         out.push(LaserPoint::blank(from.lerp(to, eased)));
     }
-    out.extend(std::iter::repeat(LaserPoint::blank(to)).take(cfg.blank_dwell));
+    out.extend(std::iter::repeat_n(LaserPoint::blank(to), cfg.blank_dwell));
     out
 }
 
@@ -202,7 +202,7 @@ fn draw(out: &mut Frame, path: &Polyline, cfg: &OptimizerConfig) {
     let lit = |p: Vec2| LaserPoint::lit(p, path.intensity);
     let corner_cos = cfg.corner_angle_deg.to_radians().cos();
 
-    out.extend(std::iter::repeat(lit(pts[0])).take(cfg.start_dwell));
+    out.extend(std::iter::repeat_n(lit(pts[0]), cfg.start_dwell));
     for w in 1..pts.len() {
         let (a, b) = (pts[w - 1], pts[w]);
         let n = (a.dist(b) / cfg.max_lit_step).ceil().max(1.0) as usize;
@@ -219,11 +219,11 @@ fn draw(out: &mut Frame, path: &Polyline, cfg: &OptimizerConfig) {
         };
         if let Some(c) = next {
             if is_corner(a, b, c, corner_cos) {
-                out.extend(std::iter::repeat(lit(b)).take(cfg.corner_dwell));
+                out.extend(std::iter::repeat_n(lit(b), cfg.corner_dwell));
             }
         }
     }
-    out.extend(std::iter::repeat(lit(*pts.last().unwrap())).take(cfg.end_dwell));
+    out.extend(std::iter::repeat_n(lit(*pts.last().unwrap()), cfg.end_dwell));
 }
 
 fn is_corner(a: Vec2, b: Vec2, c: Vec2, corner_cos: f32) -> bool {

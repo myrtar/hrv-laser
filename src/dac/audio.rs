@@ -85,7 +85,7 @@ impl Resampler {
                 out.push((self.prev[1] + (next[1] - self.prev[1]) * t) as i16);
                 if channels > 2 {
                     out.push(self.prev[2] as i16);
-                    out.extend(std::iter::repeat(0).take(channels - 3));
+                    out.extend(std::iter::repeat_n(0, channels - 3));
                 }
                 self.phase += self.step;
             }

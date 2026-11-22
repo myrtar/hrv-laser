@@ -78,6 +78,10 @@ calibration (`scale <s> [<sy>]`, `offset <x> <y>`, `flip x|y`, `swap`, `rotate <
 
 `--backend sim|audio|helios` overrides the config's output.
 
+`hrv-laser helios` lists the Helioses plugged in. With more than one, they're numbered in
+USB port order, so each keeps its number while it stays in the same socket; pick one with
+`[helios] number = N` (or `name`, if they've been given different names).
+
 ## Raspberry Pi
 
 The Helios will work but periodically disconnect from the USB-A controller on a Pi 4, unless you see otherwise here: https://github.com/Grix/helios_dac/issues/40

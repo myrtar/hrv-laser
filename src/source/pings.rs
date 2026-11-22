@@ -4,7 +4,7 @@
 //! own spot, a decoy somewhere random inside the outline. Positions and timing come from the
 //! clock, so the preview, the scope and the laser agree.
 //!
-//! Marks can be named, so something outside (the DC Dash scorekeeping, later) can find a fox
+//! Marks can be named, so something outside (the DC Dash scorekeeping, say) can find a fox
 //! by name and move it or switch it off: `PUT /api/marks/{name}`.
 
 use std::f32::consts::TAU;
@@ -86,8 +86,8 @@ impl Mark {
     }
 }
 
-/// The booth mark items saved before the list (0.4.0 and older) had: with it, they also
-/// had random pings, which are now a decoy.
+/// A map's single booth mark, as items without a list of marks have it. Those also ping at
+/// random, as a decoy does.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Booth {
     pub x: f32,
@@ -96,7 +96,7 @@ pub struct Booth {
     pub marker: Marker,
 }
 
-/// The marks an item saved the old way meant: its booth, if it had one, and random pings.
+/// The marks an item without a list stands for: its booth, if it has one, and a decoy.
 pub fn legacy_marks(booth: Option<Booth>) -> Vec<Mark> {
     let mut out: Vec<Mark> = booth.map(|b| Mark::new(b.marker, b.x, b.y)).into_iter().collect();
     out.push(Mark::new(Marker::Decoy, 0.5, 0.5));
@@ -335,7 +335,7 @@ mod tests {
         // Switched off (found, say): no pings from it, and none at all with nothing else.
         let off = Mark { on: false, ..fox };
         assert_eq!(map(&[off.clone()]).ping_at(0), None);
-        assert!(map(&[off]).drawing(Duration::from_secs(3)).paths.len() == venue().outline.paths.len());
+        assert_eq!(map(&[off]).drawing(Duration::from_secs(3)).paths.len(), venue().outline.paths.len());
     }
 
     #[test]

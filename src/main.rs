@@ -1,3 +1,8 @@
+//! HRV Laser: drives a galvo laser projector for the club's booth. Content (text, SVG
+//! drawings, animations, live countdowns and scoreboards) is planned into point paths
+//! (`optimizer`), calibrated to the wall and sent to a DAC (`output`, `dac`); a playlist
+//! (`program`, `show`) decides what's on, and the web panel (`web`) is how the DJ runs it.
+
 mod calibration;
 mod config;
 mod control;
@@ -10,8 +15,8 @@ mod geom;
 mod laser;
 mod net;
 mod optimizer;
-mod power;
 mod output;
+mod power;
 mod preview;
 mod program;
 mod scope;
@@ -21,7 +26,7 @@ mod signals;
 mod source;
 mod web;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -117,7 +122,10 @@ fn main() -> Result<()> {
 fn content_spec(words: &[String]) -> Result<Content> {
     match Command::parse(&words.join(" "))? {
         Command::Take(content) => Ok(content),
-        _ => anyhow::bail!("expected content: pattern <name> | svg <file> | text <words> | marquee <words> | countdown <event> | board <id> | leaders <id>"),
+        _ => anyhow::bail!(
+            "expected content: pattern <name> | anim <name> | svg <file> | trace <file> | text <words> | marquee <words> \
+             | cw <words> | pings <file> | ild <file> | countdown <event> | board <id> | leaders <id>"
+        ),
     }
 }
 
@@ -127,11 +135,16 @@ fn helios_list() -> Result<()> {
     if found.is_empty() {
         anyhow::bail!("no Helios DAC on USB (`lsusb` should show 1209:e500 when it's plugged in)");
     }
-    for (place, info) in found {
+    let several = found.len() > 1;
+    for (number, place, info) in found {
+        let n = if several { format!("{number}. ") } else { String::new() };
         match info {
-            Ok(i) => println!("{place}: {:?}, firmware {}", i.name, i.firmware),
-            Err(e) => println!("{place}: can't open it: {e:#}"),
+            Ok(i) => println!("{n}{place}: {:?}, firmware {}", i.name, i.firmware),
+            Err(e) => println!("{n}{place}: can't open it: {e:#}"),
         }
+    }
+    if several {
+        println!("numbered by USB port: each keeps its number while it stays in the same socket. Pick one with [helios] number = N");
     }
     Ok(())
 }
@@ -152,9 +165,12 @@ fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
         Backend::Audio => anyhow::bail!("built without audio support (enable the `alsa` feature)"),
         #[cfg(feature = "helios")]
         Backend::Helios => {
-            let dac = dac::helios::HeliosDac::new(dac::helios::opener(cfg.helios.name.clone()), &cfg.helios, o.pps)?;
+            let dac = dac::helios::HeliosDac::new(dac::helios::opener(cfg.helios.name.clone(), cfg.helios.number), &cfg.helios, o.pps)?;
             let info = dac.info();
-            eprintln!("helios: {:?}, firmware {}, {} points a frame", info.name, info.firmware, cfg.helios.frame_points);
+            eprintln!("helios: {}{:?}, firmware {}, {} points a frame, at USB {}", info.numbered(), info.name, info.firmware, cfg.helios.frame_points, info.place);
+            if info.of > 1 && cfg.helios.number == 0 && cfg.helios.name.is_empty() {
+                eprintln!("helios: {} plugged in, using the first; pick one with [helios] number (`hrv-laser helios` lists them)", info.of);
+            }
             Box::new(dac)
         }
         #[cfg(not(feature = "helios"))]
@@ -222,7 +238,7 @@ fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
     Engine::new(streamer, cfg, store, now_playing, keyboard_hold).run(rx)
 }
 
-fn preview(cfg: Config, content: &Content, out: &PathBuf, t: f32) -> Result<()> {
+fn preview(cfg: Config, content: &Content, out: &Path, t: f32) -> Result<()> {
     let store = ShowStore::open(&cfg.web.data_dir)?;
     let mut src = content.build(&cfg, &store)?;
     let mut frame = optimizer::optimize(&src.drawing(Duration::from_secs_f32(t)), &cfg.optimizer);

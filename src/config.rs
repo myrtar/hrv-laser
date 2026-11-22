@@ -1,3 +1,6 @@
+//! The config file (TOML): which output and laser, the calibration to start from, path
+//! planning, the web UI and the rest. Anything left out takes its default.
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -51,7 +54,7 @@ pub struct WebConfig {
     pub bind: String,
     /// If set, the UI and API ask for it (any user name). Leave empty only on a trusted network.
     pub password: String,
-    /// Where show.json and uploaded SVGs live (relative to where the program is started).
+    /// Where show.json and uploaded media live (relative to where the program is started).
     pub data_dir: PathBuf,
     /// A second listener that sends every request on to the panel: port 80, for the
     /// captive portal on the Ethernet port and plain `http://<pi>/`. Empty = off.
@@ -61,22 +64,6 @@ pub struct WebConfig {
 impl Default for WebConfig {
     fn default() -> Self {
         Self { enabled: true, bind: "0.0.0.0:8080".into(), password: String::new(), data_dir: "show".into(), portal_bind: "0.0.0.0:80".into() }
-    }
-}
-
-impl Config {
-    /// The colour channels free for signals (`crate::signals`), by index (red, green, blue,
-    /// intensity): only the Helios has any, and only those not carrying the laser.
-    pub fn signal_channels(&self) -> Vec<usize> {
-        use crate::dac::helios::Channel;
-        if self.output.backend != Backend::Helios {
-            return Vec::new();
-        }
-        [Channel::Red, Channel::Green, Channel::Blue, Channel::Intensity]
-            .into_iter()
-            .filter(|c| !self.helios.channels.contains(c))
-            .map(|c| c as usize)
-            .collect()
     }
 }
 
@@ -149,12 +136,26 @@ impl Config {
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
     }
 
+    /// The colour channels free for signals (`crate::signals`), by index (red, green, blue,
+    /// intensity): only the Helios has any, and only those not carrying the laser.
+    pub fn signal_channels(&self) -> Vec<usize> {
+        use crate::dac::helios::Channel;
+        if self.output.backend != Backend::Helios {
+            return Vec::new();
+        }
+        [Channel::Red, Channel::Green, Channel::Blue, Channel::Intensity]
+            .into_iter()
+            .filter(|c| !self.helios.channels.contains(c))
+            .map(|c| c as usize)
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<()> {
         let o = &self.output;
         if !(1..=16).contains(&o.bits) {
             bail!("output.bits must be 1..=16, got {}", o.bits);
         }
-        if o.pps == 0 || o.fps <= 0.0 {
+        if o.pps == 0 || !(o.fps.is_finite() && o.fps > 0.0) {
             bail!("output.pps and output.fps must be positive");
         }
         if o.backend == Backend::Helios {
@@ -169,7 +170,7 @@ impl Config {
             }
         }
         let opt = &self.optimizer;
-        if opt.max_lit_step <= 0.0 || opt.max_blank_step <= 0.0 {
+        if !(opt.max_lit_step > 0.0 && opt.max_blank_step > 0.0) {
             bail!("optimizer step sizes must be positive");
         }
         Ok(())

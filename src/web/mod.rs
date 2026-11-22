@@ -2,6 +2,9 @@
 //! edits the show store and sends the same `Command`s stdin does. `/ws` streams the
 //! scope points (binary) and now-playing status (JSON text).
 
+mod access;
+mod backup;
+
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -28,9 +31,6 @@ use crate::optimizer;
 use crate::preview;
 use crate::program::NowPlaying;
 use crate::scope::{Scope, View};
-mod access;
-mod backup;
-
 use crate::show::{
     check_score, clean_text, slug, strip_unsafe, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore, ENTRIES_MAX, ITEM_SCALE,
     NAME_MAX, TEXT_MAX, UNIT_MAX,
@@ -322,7 +322,7 @@ async fn update_mark(State(app): State<App>, Path(name): Path<String>, Json(u): 
                 continue;
             }
             let mut list = item.content.marks();
-            let Some(m) = list.iter_mut().find(|m| m.name.eq_ignore_ascii_case(&name)) else { continue };
+            let Some(m) = list.iter_mut().find(|m| !m.name.is_empty() && m.name.to_lowercase() == name.to_lowercase()) else { continue };
             m.x = u.x.unwrap_or(m.x);
             m.y = u.y.unwrap_or(m.y);
             m.on = u.on.unwrap_or(m.on);
@@ -364,7 +364,7 @@ enum Control {
     Distort { which: Distortion, value: f32 },
     /// `{"action": "calibration", "op": "save"}` (or revert, forget)
     Calibration { op: CalOp },
-    /// Laser pin timing, `{"action": "shift", "us": -500}`
+    /// Laser timing, `{"action": "shift", "us": -500}`
     Shift { us: i64 },
 }
 
@@ -447,7 +447,7 @@ fn svg_response(app: &App, content: &Content, item_scale: f32, effects: &Effects
     let drawing = src.drawing(t).scaled(scale);
     let frame = optimizer::optimize(&drawing, &app.cfg.optimizer);
     let refresh = app.cfg.output.pps as f32 / frame.len().max(1) as f32;
-    // Over 100 % some content runs off the field and is flattened at the edge.
+    // Over 100 % some content runs off the field, and is cut off at its edge.
     let clipped = frame.iter().any(|p| p.pos.x.abs() > 1.0 || p.pos.y.abs() > 1.0);
     Ok((
         [
@@ -481,9 +481,8 @@ struct PreviewBody {
 }
 
 async fn preview_content(State(app): State<App>, Query(q): Query<PreviewQuery>, Json(b): Json<PreviewBody>) -> ApiResult<Response> {
-    svg_response(&app, &b.content, q.scale.unwrap_or(1.0).clamp(*ITEM_SCALE.start(), *ITEM_SCALE.end()), &b.effects)
+    svg_response(&app, &b.content, item_scale(q.scale.unwrap_or(1.0)), &b.effects)
 }
-
 
 #[derive(Deserialize)]
 struct NewItem {
@@ -511,7 +510,6 @@ fn item_scale(s: f32) -> f32 {
     if s.is_finite() { s.clamp(*ITEM_SCALE.start(), *ITEM_SCALE.end()) } else { 1.0 }
 }
 
-/// `in_group`: content for a group member, which can't itself be a group.
 /// A name from outside (team, board, event, group): cleaned and upper-cased.
 fn clean_name(s: &str, what: &str) -> anyhow::Result<String> {
     let name = clean_text(s, NAME_MAX, false, what)?.to_uppercase();
@@ -568,7 +566,7 @@ fn clean_content(content: &mut Content) -> anyhow::Result<()> {
             *top = (*top).clamp(1, 10);
         }
         Content::Pings { .. } => {
-            // Saved as a list from now on, whichever way it came in.
+            // Always stored as a list, whichever way it came in.
             let mut list = content.marks();
             if list.len() > pings::MAX_MARKS {
                 bail!("a map takes {} marks at most", pings::MAX_MARKS);
@@ -594,7 +592,7 @@ fn clean_content(content: &mut Content) -> anyhow::Result<()> {
             if !text.chars().any(|c| crate::source::cw::code(c).is_some()) {
                 bail!("nothing in that text can be sent in Morse");
             }
-            *wpm = if wpm.is_finite() { wpm.clamp(*crate::source::cw::WPM_RANGE.start(), *crate::source::cw::WPM_RANGE.end()) } else { 15.0 };
+            *wpm = if wpm.is_finite() { wpm.clamp(*crate::source::cw::WPM_RANGE.start(), *crate::source::cw::WPM_RANGE.end()) } else { crate::source::cw::DEFAULT_WPM };
         }
         Content::Countdown { after_text, .. } => *after_text = clean_text(after_text, NAME_MAX, false, "after-text")?,
         _ => {}
@@ -602,6 +600,8 @@ fn clean_content(content: &mut Content) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether content can go in the show as it is: its media, group, event or board exists.
+/// `in_group`: content for a group member, which can't itself be a group.
 fn check_content(app: &App, content: &Content, show: &Show, in_group: bool) -> anyhow::Result<()> {
     match content {
         // An empty group is fine to slot in; it's skipped until it has something to play.
@@ -772,7 +772,8 @@ async fn create_group(State(app): State<App>, Json(f): Json<GroupFields>) -> Api
     Ok(Json(group))
 }
 
-/// Renames a group or changes its order; its members are edited separately.
+/// Renames a group or changes how it picks (in turn or shuffled); its members are edited
+/// separately.
 async fn update_group(State(app): State<App>, Path(id): Path<String>, Json(f): Json<GroupFields>) -> ApiResult<StatusCode> {
     let name = clean_name(&f.name, "group name")?;
     app.store.update(|show| {
@@ -960,7 +961,7 @@ async fn delete_entry(State(app): State<App>, Path((id, name)): Path<(String, St
 fn media_files(store: &ShowStore) -> anyhow::Result<Vec<String>> {
     let mut names: Vec<String> = std::fs::read_dir(store.media_dir())?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| { let n = n.to_lowercase(); n.ends_with(".svg") || n.ends_with(".ild") })
+        .filter(|n| crate::show::is_media_name(n))
         .collect();
     names.sort();
     Ok(names)

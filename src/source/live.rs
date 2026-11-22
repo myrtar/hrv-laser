@@ -436,7 +436,7 @@ mod tests {
         assert_eq!(clock(Duration::from_secs(2 * 86_400 + 3723)), "2D 01:02:03");
         assert_eq!(score(12.0), "12");
         assert_eq!(score(12.5), "12.5");
-        assert_eq!(score(3.14159), "3.14");
+        assert_eq!(score(1.23456), "1.23");
     }
 
     #[test]

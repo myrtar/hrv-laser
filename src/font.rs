@@ -1,5 +1,6 @@
-//! Single-stroke (Hershey) font. Each glyph is a handful of open polylines, which is
-//! what a laser wants: outline fonts would trace every letter twice.
+//! Single-stroke fonts: Hershey Roman Simplex, and our own laser font. Each glyph is a
+//! handful of open polylines, which is what a laser wants: outline fonts would trace every
+//! letter twice.
 //!
 //! Data: assets/hershey (see NOTICE there for the required acknowledgements), and our own
 //! laser font in assets/laser.
@@ -176,9 +177,10 @@ fn draw_design(src: &str, advance: f32, table: &[(char, f32, &str)]) -> Vec<Vec<
     strokes
 }
 
-/// Letters and digits are drawn this much narrower than designed, about the middle of
-/// their space (which stays the same, so layouts don't move): every horizontal line
-/// shrinks, and ink is most of what text costs to scan.
+/// How much narrower than designed letters and digits are drawn (1.0 = as designed), about
+/// the middle of their space, which stays the same so layouts don't move: narrower, every
+/// horizontal line shrinks, and ink is most of what text costs to scan. `font_bench` below
+/// measures what narrower settings would save.
 const LASER_CONDENSE: f32 = 1.0;
 
 /// Turning per vertex on curves: just under the optimizer's corner angle (35°), so a curve
@@ -498,7 +500,7 @@ mod font_bench {
             let total: usize = STRINGS.iter().map(|s| cost(&f.layout(s).0, CAP_HEIGHT).points).sum();
             eprintln!("  condensed to {condense}: strings {total} ({:.0}% of hershey)", 100.0 * total as f32 / sh as f32);
         }
-        // What optimizer settings (all content, not just text) would add, for discussion.
+        // What optimizer settings (all content, not just text) would add.
         use crate::optimizer::OptimizerConfig;
         let base = OptimizerConfig::default();
         let variants: [(&str, OptimizerConfig); 4] = [

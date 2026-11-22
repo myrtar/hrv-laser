@@ -56,7 +56,7 @@ const PACKET: usize = 64;
 const STATUS_ERRORS: u32 = 10;
 /// How long before it's due to be ready to start asking. It's ready when the frame now
 /// playing ends, one frame after it last said so; asking only then keeps the USB traffic
-/// to a check or two a frame (it was 3 to 5 back to back).
+/// to a check or two a frame.
 const ASK_EARLY: Duration = Duration::from_millis(2);
 
 /// Which colour channels carry the laser drive. A single-colour TTL module on any one of
@@ -80,6 +80,10 @@ pub struct HeliosConfig {
     pub channels: Vec<Channel>,
     /// Which Helios, by the name it reports (`hrv-laser helios` lists them); empty = the first.
     pub name: String,
+    /// Which Helios, by its number when more than one is plugged in (`hrv-laser helios`
+    /// lists them): numbered in USB port order, so each keeps its number while it stays in
+    /// the same socket. 0 = by `name` (or the first). Takes over from `name`.
+    pub number: usize,
 }
 
 impl Default for HeliosConfig {
@@ -88,6 +92,7 @@ impl Default for HeliosConfig {
             frame_points: 500,
             channels: vec![Channel::Red, Channel::Green, Channel::Blue, Channel::Intensity],
             name: String::new(),
+            number: 0,
         }
     }
 }
@@ -103,6 +108,9 @@ impl HeliosConfig {
         if self.channels.is_empty() {
             bail!("helios.channels is empty: the laser would never come on");
         }
+        if self.number > 127 {
+            bail!("helios.number is the Helios's place in `hrv-laser helios` (1, 2, ...), or 0 for by name");
+        }
         Ok(())
     }
 }
@@ -112,9 +120,20 @@ impl HeliosConfig {
 pub struct Info {
     pub name: String,
     pub firmware: u32,
-    /// Where it is on USB ("bus 1 address 3"). The address changes when the device
-    /// restarts (or is replugged) and is detected again.
+    /// Where it is on USB ("bus 1 port 1.3 address 5"). The address changes when the device
+    /// restarts (or is replugged) and is detected again; the port is the socket.
     pub place: String,
+    /// Its number among the Helioses plugged in (1, 2, ... in USB port order), and how many
+    /// there are. Numbers are only shown when there's more than one.
+    pub number: usize,
+    pub of: usize,
+}
+
+impl Info {
+    /// "Helios 2 of 3 " when there's more than one, for messages; empty otherwise.
+    pub fn numbered(&self) -> String {
+        if self.of > 1 { format!("Helios {} of {} ", self.number, self.of) } else { String::new() }
+    }
 }
 
 /// The device as the DAC sees it, so the logic here can be tested without one.
@@ -228,7 +247,7 @@ impl HeliosDac {
                         } else {
                             String::from("; same USB address, so it didn't restart")
                         };
-                        eprintln!("helios: reconnected ({}, firmware {}) in {} ms{restarted}", info.name, info.firmware, t.elapsed().as_millis());
+                        eprintln!("helios: reconnected ({}{:?}, firmware {}) in {} ms{restarted}", info.numbered(), info.name, info.firmware, t.elapsed().as_millis());
                         self.info = info;
                         self.link = Some(link);
                         self.reconnects += 1;
@@ -246,7 +265,6 @@ impl HeliosDac {
             super::sleep_until(at);
         }
         let start = Instant::now();
-        let since_last = self.last_sent.map_or(String::from("none sent yet"), |t| format!("{} ms since the last frame", t.elapsed().as_millis()));
         // For the log: what the device said while we waited.
         let (mut busy, mut failed, mut last_error) = (0u32, 0u32, None);
         let deadline = start + ready_timeout(points.len(), self.pps);
@@ -294,6 +312,7 @@ impl HeliosDac {
             }
             Err(e) => {
                 self.next_ask = None;
+                let since_last = self.last_sent.map_or(String::from("none sent yet"), |t| format!("{} ms since the last frame", (start - t).as_millis()));
                 eprintln!(
                     "helios: {e:#} after {} ms ({busy} busy answers, {failed} failed checks{}; {since_last}, {} frames sent); reconnecting",
                     start.elapsed().as_millis(),
@@ -412,7 +431,7 @@ mod usb {
     }
 
     impl Usb {
-        fn open(info: &nusb::DeviceInfo) -> Result<(Self, Info)> {
+        fn open(info: &nusb::DeviceInfo, (number, of): (usize, usize)) -> Result<(Self, Info)> {
             let device = info.open().wait().map_err(|e| {
                 if e.kind() == nusb::ErrorKind::PermissionDenied {
                     anyhow!("no permission to open it: install the udev rule (scripts/70-helios.rules, see README)")
@@ -441,8 +460,7 @@ mod usb {
                 .ask(CMD_NAME)
                 .map(|r| String::from_utf8_lossy(&r[1..r.iter().skip(1).position(|&b| b == 0).map_or(r.len(), |n| n + 1)]).trim().to_string())
                 .unwrap_or_default();
-            let place = format!("bus {} address {}", info.bus_id(), info.device_address());
-            Ok((usb, Info { name, firmware, place }))
+            Ok((usb, Info { name, firmware, place: place(info), number, of }))
         }
 
         fn read_raw(&mut self, timeout: Duration) -> Result<Vec<u8>> {
@@ -512,32 +530,48 @@ mod usb {
         }
     }
 
+    fn place(d: &nusb::DeviceInfo) -> String {
+        let port: Vec<String> = d.port_chain().iter().map(u8::to_string).collect();
+        format!("bus {} port {} address {}", d.bus_id(), if port.is_empty() { "?".into() } else { port.join(".") }, d.device_address())
+    }
+
+    /// The Helioses plugged in, in USB port order: their numbers, 1 up.
     fn helioses() -> Result<Vec<nusb::DeviceInfo>> {
-        Ok(nusb::list_devices().wait()?.filter(|d| d.vendor_id() == VENDOR_ID && d.product_id() == PRODUCT_ID).collect())
+        let mut found: Vec<nusb::DeviceInfo> =
+            nusb::list_devices().wait()?.filter(|d| d.vendor_id() == VENDOR_ID && d.product_id() == PRODUCT_ID).collect();
+        found.sort_by(|a, b| (a.bus_id(), a.port_chain()).cmp(&(b.bus_id(), b.port_chain())));
+        Ok(found)
     }
 
-    /// Every Helios plugged in, with what it reports (or why it couldn't be opened).
-    pub fn list() -> Result<Vec<(String, Result<Info>)>> {
-        Ok(helioses()?
-            .iter()
-            .map(|d| (format!("bus {} address {}", d.bus_id(), d.device_address()), Usb::open(d).map(|(_, info)| info)))
-            .collect())
+    /// Every Helios plugged in, numbered, with what it reports (or why it couldn't be opened).
+    pub fn list() -> Result<Vec<(usize, String, Result<Info>)>> {
+        let found = helioses()?;
+        let of = found.len();
+        Ok(found.iter().enumerate().map(|(i, d)| (i + 1, place(d), Usb::open(d, (i + 1, of)).map(|(_, info)| info))).collect())
     }
 
-    /// Opens the Helios with this name (empty = the first that opens).
-    pub fn opener(name: String) -> Opener {
+    /// Opens Helios number `number` (1 up, in USB port order) if that's set, else the one
+    /// with this name (empty = the first that opens).
+    pub fn opener(name: String, number: usize) -> Opener {
         Box::new(move || {
             let found = helioses()?;
             if found.is_empty() {
                 bail!("no Helios DAC on USB (is it plugged in? `lsusb` shows it as 1209:e500)");
             }
+            let of = found.len();
+            if number > of {
+                bail!("helios.number is {number}, but {} plugged in (`hrv-laser helios` lists them)", if of == 1 { "only 1 Helios is".to_string() } else { format!("only {of} Helioses are") });
+            }
             let mut last = None;
-            for d in &found {
-                match Usb::open(d) {
+            for (i, d) in found.iter().enumerate() {
+                if number > 0 && i + 1 != number {
+                    continue;
+                }
+                match Usb::open(d, (i + 1, of)) {
                     // Opened, but not answering: still starting up after a restart. Treated as
                     // not there yet, so it's tried again rather than used half-awake.
                     Ok((_, info)) if info.firmware == 0 => last = Some(anyhow!("found at {}, but not answering yet", info.place)),
-                    Ok((usb, info)) if name.is_empty() || info.name == name => return Ok((Box::new(usb) as Box<dyn Link>, info)),
+                    Ok((usb, info)) if number > 0 || name.is_empty() || info.name == name => return Ok((Box::new(usb) as Box<dyn Link>, info)),
                     Ok((_, info)) => last = Some(anyhow!("found {:?}, not {name:?}", info.name)),
                     Err(e) => last = Some(e),
                 }
@@ -636,7 +670,7 @@ mod tests {
             f.opens += 1;
             // Letting go of it and opening it again is what clears a wedge.
             f.wedged = false;
-            Ok((Box::new(FakeLink(s.clone())) as Box<dyn Link>, Info { name: "Test".into(), firmware: 6, place: "bus 1 address 3".into() }))
+            Ok((Box::new(FakeLink(s.clone())) as Box<dyn Link>, Info { name: "Test".into(), firmware: 6, place: "bus 1 port 2 address 3".into(), number: 1, of: 1 }))
         });
         (state, open)
     }
@@ -743,6 +777,14 @@ mod tests {
     }
 
     #[test]
+    fn numbers_only_show_when_there_are_several() {
+        let one = Info { number: 1, of: 1, ..Default::default() };
+        assert_eq!(one.numbered(), "");
+        let two = Info { number: 2, of: 3, ..Default::default() };
+        assert_eq!(two.numbered(), "Helios 2 of 3 ");
+    }
+
+    #[test]
     fn config_checks() {
         let ok = HeliosConfig::default();
         assert!(ok.validate(20_000).is_ok());
@@ -750,6 +792,9 @@ mod tests {
         assert!(HeliosConfig { frame_points: 4096, ..Default::default() }.validate(20_000).is_err(), "4095 at most");
         assert!(HeliosConfig { frame_points: 4095, ..Default::default() }.validate(20_000).is_ok());
         assert!(HeliosConfig { channels: vec![], ..Default::default() }.validate(20_000).is_err());
+        assert!(HeliosConfig { number: 128, ..Default::default() }.validate(20_000).is_err());
+        let two: HeliosConfig = toml::from_str("number = 2").unwrap();
+        assert_eq!(two.number, 2);
         let toml: HeliosConfig = toml::from_str("frame_points = 300\nchannels = [\"red\"]").unwrap();
         assert_eq!((toml.frame_points, toml.channels), (300, vec![Channel::Red]));
     }

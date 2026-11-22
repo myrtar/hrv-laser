@@ -225,7 +225,6 @@ fn run(
         .collect();
     park.push(to_dac(&LaserPoint::blank(Vec2::ZERO)));
     write(&mut dac, &park)?;
-    drop(write);
     // Laser off (gate thread joined) before the DAC goes quiet.
     drop(gate);
     dac.shutdown()

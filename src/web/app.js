@@ -810,7 +810,7 @@ function collectContent() {
 const MAX_MARKS = 16;
 const MARKERS = [['shield', 'Club shield'], ['dot', 'Dot'], ['decoy', 'Decoy'], ['fox', 'Fox']];
 
-/** A map item's marks; one saved before the list had a booth mark (maybe) and random pings. */
+/** A map item's marks; an item without a list stands for its booth mark, if any, and a decoy. */
 function pingsMarks(c) {
   if (c.marks) return c.marks;
   return [...(c.booth ? [Object.assign({ marker: 'shield' }, c.booth)] : []), { marker: 'decoy', x: 0.5, y: 0.5 }];
@@ -1388,7 +1388,7 @@ function wirePassword() {
 
 let netTimer = null;
 
-/** Polls while the Settings tab is on screen, and not at all while it isn't. */
+/** Polls while the Setup tab is on screen, and not at all while it isn't. */
 function netPoll(on) {
   clearInterval(netTimer);
   netTimer = null;
@@ -1582,8 +1582,19 @@ const scope = { canvas: null, ctx: null, queue: [], last: null, showBlank: false
 
 const VIEW_LABELS = {
   floor: ['On the wall', 'What the audience sees: the content, rectified (calibration taken out).'],
-  dac: ['To the mirrors (calibrated)', 'Exactly what the DAC gets: rotation, scale, offset, flips, keystone and pincushion applied. Dashed box = mirror range; red = safety zone.'],
+  dac: ['To the mirrors (calibrated)', 'What the DAC sends, as it lands from the mirrors: rotation, scale, offset, keystone, pincushion and laser timing applied; the flips and swap, which only undo the wiring, left out. Dashed box = mirror range; red = safety zone.'],
 };
+
+/** For the mirror view: a DAC point as it lands from the mirrors. The flips and swap put
+ *  right how the galvos are wired, so the beam lands the other way round from the numbers
+ *  sent: undone here (flips first, then the swap: the reverse of the calibration's order). */
+function mirrorward(x, y) {
+  const c = state.now && state.now.calibration;
+  if (!c) return [x, y];
+  if (c.flip_x) x = -x;
+  if (c.flip_y) y = -y;
+  return c.swap_xy ? [y, x] : [x, y];
+}
 
 /** 'floor' everywhere except the Setup tab, which shows the calibrated DAC output. */
 function setScopeView(view) {
@@ -1698,9 +1709,11 @@ function drawScope(now) {
     const c = state.now && state.now.calibration;
     if (c && (c.clip_left > -1 || c.clip_right < 1 || c.clip_bottom > -1 || c.clip_top < 1)) {
       const zx = (v) => (v * 0.5 + 0.5) * w, zy = (v) => (0.5 - v * 0.5) * ht;
+      // The zone is in DAC numbers too: its corners land where the mirrors put them.
+      const [ax, ay] = mirrorward(c.clip_left, c.clip_bottom), [bx, by] = mirrorward(c.clip_right, c.clip_top);
       ctx.strokeStyle = 'rgba(255, 59, 59, 0.7)';
       ctx.lineWidth = 1.5;
-      ctx.strokeRect(zx(c.clip_left), zy(c.clip_top), zx(c.clip_right) - zx(c.clip_left), zy(c.clip_bottom) - zy(c.clip_top));
+      ctx.strokeRect(zx(Math.min(ax, bx)), zy(Math.max(ay, by)), Math.abs(zx(bx) - zx(ax)), Math.abs(zy(by) - zy(ay)));
     }
     ctx.setLineDash([]);
   }
@@ -1713,8 +1726,10 @@ function drawScope(now) {
     const lit = new Path2D();
     const dark = new Path2D();
     let p = scope.last;
+    const turn = scope.view === 'dac';
     for (let i = 0; i < q.length; i += 3) {
-      const x = sx(q[i]), y = sy(q[i + 1]), d = q[i + 2];
+      const [qx, qy] = turn ? mirrorward(q[i], q[i + 1]) : [q[i], q[i + 1]];
+      const x = sx(qx), y = sy(qy), d = q[i + 2];
       if (p) {
         const path = d > 0 && p[2] > 0 ? lit : scope.showBlank ? dark : null;
         if (path) { path.moveTo(p[0], p[1]); path.lineTo(x, y); }

@@ -118,7 +118,10 @@ impl Setup {
                     Key::Up if n > 0 => *at = (*at + n - 1) % n,
                     Key::Down if n > 0 => *at = (*at + 1) % n,
                     Key::Enter => {
-                        let Some(net) = nets.get(*at).cloned() else { return true };
+                        let Some(net) = nets.get(*at).cloned() else {
+                            self.scan();
+                            return true;
+                        };
                         if net.enterprise() {
                             // A user name, and usually a certificate: not something to ask
                             // for here, and it would only fail at the end.
@@ -201,7 +204,8 @@ impl Setup {
         self.touched.elapsed() < idle
     }
 
-    /// The network of that name from the last scan, to retry it without scanning again.
+    /// The network of that name, to retry it without scanning again: from the picker's list
+    /// if it's on screen, otherwise just its name (joining needs nothing more).
     fn net(&self, ssid: &str) -> Option<Network> {
         match &self.state {
             State::Pick { nets, .. } => nets.iter().find(|n| n.ssid == ssid).cloned(),

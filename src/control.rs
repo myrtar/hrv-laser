@@ -63,7 +63,8 @@ pub enum Command {
     Rotate(f32),
     /// Safety zone edges: left, right, bottom, top (scan field, −1..1).
     Zone(f32, f32, f32, f32),
-    /// Laser pin timing relative to the mirrors, µs (+ = later).
+    /// Laser timing relative to the mirrors, µs (+ = later): the laser pin's, or the
+    /// stream's on an output that carries both (the Helios).
     Shift(i64),
     Calibration(CalOp),
     /// A keyboard appeared on the host: setup mode takes the laser (`crate::setup`).
@@ -104,7 +105,7 @@ impl Command {
         }
 
         let words: Vec<&str> = line.split_whitespace().collect();
-        let num = |s: &str| s.parse::<f32>().map_err(|_| anyhow!("not a number: {s:?}"));
+        let num = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| anyhow!("not a number: {s:?}"));
         Ok(match words.as_slice() {
             ["pattern", name] => Self::Take(Content::Pattern { name: name.to_string() }),
             ["anim", name] => Self::Take(Content::Animation { name: name.to_string() }),
@@ -197,6 +198,7 @@ mod tests {
         assert_eq!(Command::parse("shift -300").unwrap(), Command::Shift(-300));
         assert!(Command::parse("shift 1.5").is_err());
         assert!(Command::parse("scale big").is_err());
+        assert!(Command::parse("scale nan").is_err() && Command::parse("offset inf 0").is_err(), "finite numbers only");
         assert!(Command::parse("flip z").is_err());
         assert!(Command::parse("blank now").is_err());
     }

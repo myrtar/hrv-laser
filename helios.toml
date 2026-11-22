@@ -12,6 +12,7 @@ pps = 20000
 frame_points = 500                    # 25 ms frames at 20K pps
 channels = ["green"]                  # the green TTL laser on ILDA pin 6 (19 = its ground); the rest are free for signals (Setup tab)
 name = ""                             # a particular Helios by name; empty = the first found
+# number = 2                          # or by number, with several plugged in (`hrv-laser helios` lists them, in USB port order)
 
 [laser]
 modulation = "ttl"
@@ -31,7 +32,7 @@ scale_y = 0.4
 [web]
 enabled = true
 bind = "0.0.0.0:8080"
-password = ""           # set one before the event
+password = ""           # empty = anyone on the network can drive the laser; one set on the Setup tab takes over
 data_dir = "show"       # the same show as pi.toml
 
 [setup]
