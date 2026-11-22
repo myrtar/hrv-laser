@@ -1186,8 +1186,12 @@ function netInterface(i) {
       d.expires && `until ${d.expires}`,
     ].filter(Boolean);
     rows.push(...netRow('DHCP', bits.length ? bits.join(', ') : 'yes'));
+  } else if (i.method === 'DHCP') {
+    rows.push(...netRow('DHCP', 'yes (NetworkManager shows no lease details)'));
   } else if (i.method === 'static' && i.addrs.length) {
-    rows.push(...netRow('DHCP', 'no lease: this address is set by hand'));
+    rows.push(...netRow('DHCP', 'no: this address is set by hand in its profile'));
+  } else if (i.method === 'shared') {
+    rows.push(...netRow('DHCP', 'no: this port hands out addresses itself'));
   }
   return h('div', { class: 'net-if' },
     h('div', { class: 'net-name' },

@@ -44,7 +44,9 @@ pub struct Interface {
     pub ssid: Option<String>,
     /// The lease, when the address came from DHCP.
     pub dhcp: Option<Dhcp>,
-    /// "DHCP" or "static", once NetworkManager has been asked; nothing without it.
+    /// How the address is set, from the NetworkManager profile behind it: "DHCP", "static"
+    /// or "shared" (the Pi hands out addresses on this port itself). Nothing when that's
+    /// unknown (no NetworkManager, or no profile on the interface).
     pub method: Option<&'static str>,
 }
 
@@ -294,7 +296,8 @@ fn from_manager(report: &mut Report) -> bool {
         let Some(name) = device.get("GENERAL.DEVICE") else { continue };
         let Some(i) = report.interfaces.iter_mut().find(|i| &i.name == name) else { continue };
         let lease: BTreeMap<&str, &str> = options(&device);
-        i.method = Some(if lease.is_empty() { "static" } else { "DHCP" });
+        let profile = device.get("GENERAL.CONNECTION").filter(|c| *c != "--").and_then(|c| profile_method(c));
+        i.method = method(profile.as_deref(), !lease.is_empty());
         if !lease.is_empty() {
             i.dhcp = Some(Dhcp {
                 server: lease.get("dhcp_server_identifier").map(|s| s.to_string()),
@@ -315,6 +318,28 @@ fn from_manager(report: &mut Report) -> bool {
         }
     }
     true
+}
+
+/// How a NetworkManager profile sets its IPv4 address (`ipv4.method`: auto, manual, shared...).
+fn profile_method(connection: &str) -> Option<String> {
+    let out = Command::new("nmcli").args(["--get-values", "ipv4.method", "connection", "show", "id", connection]).output().ok()?;
+    let method = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !method.is_empty()).then_some(method)
+}
+
+/// How the address was set: the profile says, and a lease is proof of DHCP whatever the
+/// profile. No DHCP options alone isn't proof of anything: they can be missing for an
+/// address that did come from DHCP.
+fn method(profile: Option<&str>, lease: bool) -> Option<&'static str> {
+    if lease {
+        return Some("DHCP");
+    }
+    match profile? {
+        "auto" => Some("DHCP"),
+        "manual" => Some("static"),
+        "shared" => Some("shared"),
+        _ => None,
+    }
 }
 
 /// `nmcli --terse device show` prints a `KEY:VALUE` block per device, blank line between.
@@ -430,7 +455,8 @@ IP6.DNS[1]:fd00::1
             let name = device.get("GENERAL.DEVICE").unwrap().clone();
             let i = report.interfaces.iter_mut().find(|i| i.name == name).unwrap();
             let lease = options(&device);
-            i.method = Some(if lease.is_empty() { "static" } else { "DHCP" });
+            let profile = if name == "eth0" { Some("manual") } else { Some("auto") };
+            i.method = method(profile, !lease.is_empty());
             if name == "wlan0" {
                 assert_eq!(device.get("GENERAL.HWADDR").unwrap(), "B8:27:EB:1A:2B:3C", "escaped colons come back");
                 assert_eq!(lease.get("dhcp_lease_time"), Some(&"3600"));
@@ -440,8 +466,13 @@ IP6.DNS[1]:fd00::1
             }
         }
         assert_eq!(report.interfaces[0].method, Some("DHCP"));
-        assert_eq!(report.interfaces[1].method, Some("static"), "an address with no lease behind it");
+        assert_eq!(report.interfaces[1].method, Some("static"), "a profile that sets it by hand");
         assert_eq!(report.interfaces[2].method, None, "nmcli doesn't manage this one at all");
+        // A DHCP profile whose lease details nmcli doesn't show is still DHCP.
+        assert_eq!(method(Some("auto"), false), Some("DHCP"));
+        assert_eq!(method(Some("manual"), true), Some("DHCP"), "a lease is proof");
+        assert_eq!(method(Some("shared"), false), Some("shared"));
+        assert_eq!(method(None, false), None, "no profile: not known, not \"static\"");
     }
 
     #[test]

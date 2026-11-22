@@ -22,7 +22,7 @@ step() { printf '\n== %s\n' "$*"; }
 
 step "connecting to $host"
 on "$host" true
-echo "connected; no more passwords from here"
+echo "connected, authenticated"
 
 # Stamped into the program and shown in the web UI, to tell which build is running: the
 # version from Cargo.toml (what cargo prints as it compiles), the commit, and when.
