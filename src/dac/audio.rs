@@ -140,7 +140,7 @@ mod tests {
     use super::*;
 
     fn pt(x: u16, y: u16, i: u16) -> DacPoint {
-        DacPoint { x, y, i }
+        DacPoint { x, y, i, aux: [0; 4] }
     }
 
     #[test]

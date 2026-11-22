@@ -4,6 +4,7 @@
 pub mod anim;
 pub mod cw;
 pub mod fx;
+pub mod ilda;
 mod live;
 pub mod pings;
 mod svg;
@@ -150,16 +151,26 @@ pub enum Content {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         font: Option<FontName>,
     },
-    /// A map (an SVG floorplan) with pings popping up inside it every 1.5-2 s.
+    /// A map (an SVG floorplan) with marks on it, and pings every 1.5-2 s from its foxes
+    /// and decoys (`pings`).
     Pings {
         file: String,
-        /// Where the contest booth is on the map, if marked.
+        /// What's on the map. Unset: an item saved before the list, read via `booth`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marks: Option<Vec<pings::Mark>>,
+        /// The one booth mark items had before the list; read, never written once `marks` is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         booth: Option<pings::Booth>,
     },
     /// An animated scene; see `anim::NAMES`.
     Animation {
         name: String,
+    },
+    /// An ILDA (.ild) file's frames, in a loop at `fps` (media file or path).
+    Ilda {
+        file: String,
+        #[serde(default = "default_fps")]
+        fps: f32,
     },
     /// Draws an SVG (media file or path) progressively over `seconds`, then holds it.
     Trace {
@@ -182,6 +193,10 @@ fn default_count() -> usize {
 
 fn default_wpm() -> f32 {
     cw::DEFAULT_WPM
+}
+
+fn default_fps() -> f32 {
+    ilda::DEFAULT_FPS
 }
 
 fn default_trace_seconds() -> f32 {
@@ -228,6 +243,14 @@ impl Content {
         Self::Leaders { board: board.into(), top, page_seconds: 3.0, style: BoardStyle::Auto, speed: None, font: None }
     }
 
+    /// The media file this content draws from, if any.
+    pub fn media_file(&self) -> Option<&str> {
+        match self {
+            Self::Svg { file } | Self::Trace { file, .. } | Self::Pings { file, .. } | Self::Ilda { file, .. } => Some(file),
+            _ => None,
+        }
+    }
+
     /// The board a leaderboard or leaders item shows.
     pub fn board_id(&self) -> Option<&str> {
         match self {
@@ -267,15 +290,26 @@ impl Content {
         c
     }
 
+    /// A map's marks, reading an item saved before the list as what it meant then; empty for
+    /// anything else.
+    pub fn marks(&self) -> Vec<pings::Mark> {
+        match self {
+            Self::Pings { marks: Some(m), .. } => m.clone(),
+            Self::Pings { marks: None, booth, .. } => pings::legacy_marks(*booth),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn build(&self, cfg: &Config, store: &Arc<ShowStore>) -> Result<Box<dyn Source>> {
         Ok(match self {
             Self::Pattern { name } => Box::new(TestPattern::parse(name)?),
             Self::Svg { file } => Box::new(SvgSource::load(&media_or_path(store, file), &cfg.svg)?),
             Self::Animation { name } => anim::build(name)?,
+            Self::Ilda { file, fps } => Box::new(ilda::Ilda::load(&media_or_path(store, file), *fps)?),
             Self::Cw { text, wpm, .. } => Box::new(cw::Cw::new(text, *wpm, self.text_config(&cfg.text).font)),
-            Self::Pings { file, booth } => {
+            Self::Pings { file, .. } => {
                 let map = SvgSource::load(&media_or_path(store, file), &cfg.svg)?;
-                Box::new(pings::Pings::new(file.clone(), map.into_drawing(), *booth)?)
+                Box::new(pings::Pings::new(file.clone(), map.into_drawing(), &self.marks())?)
             }
             Self::Trace { file, seconds } => {
                 let svg = SvgSource::load(&media_or_path(store, file), &cfg.svg)?;
@@ -313,8 +347,24 @@ impl Content {
             Self::Pattern { name } => format!("pattern {name}"),
             Self::Svg { file } => file.clone(),
             Self::Animation { name } => format!("animation {name}"),
+            Self::Ilda { file, .. } => file.clone(),
             Self::Cw { text, wpm, .. } => format!("CW {wpm:.0} wpm: {text}"),
-            Self::Pings { file, booth } => format!("pings on {file}{}", if booth.is_some() { " + booth" } else { "" }),
+            Self::Pings { file, .. } => {
+                let marks = self.marks();
+                let n = |k: pings::Marker| marks.iter().filter(|m| m.on && m.marker == k).count();
+                let mut parts = Vec::new();
+                for (k, one, many) in [(pings::Marker::Fox, "fox", "foxes"), (pings::Marker::Decoy, "decoy", "decoys")] {
+                    match n(k) {
+                        0 => {}
+                        1 => parts.push(format!("1 {one}")),
+                        c => parts.push(format!("{c} {many}")),
+                    }
+                }
+                if n(pings::Marker::Shield) + n(pings::Marker::Dot) > 0 {
+                    parts.push("booth".into());
+                }
+                if parts.is_empty() { format!("map {file}") } else { format!("pings on {file}: {}", parts.join(", ")) }
+            }
             Self::Trace { file, .. } => format!("trace {file}"),
             Self::Text { text, .. } | Self::Marquee { text, .. } => text.replace('\n', " | "),
             Self::Countdown { event, .. } => {

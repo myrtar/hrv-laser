@@ -19,11 +19,15 @@ use anyhow::Result;
 use crate::frame::LaserPoint;
 
 /// One quantized sample. u16 so backends of up to 16 bits share the type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DacPoint {
     pub x: u16,
     pub y: u16,
     pub i: u16,
+    /// Levels (0..255) for the colour channels that don't carry the laser, by channel
+    /// (red, green, blue, intensity): the signals in `crate::signals`. Only the Helios has
+    /// them; other backends ignore this.
+    pub aux: [u8; 4],
 }
 
 pub trait Dac: Send {
@@ -66,6 +70,7 @@ pub fn quantize(p: &LaserPoint, bits: u8) -> DacPoint {
         x: axis(p.pos.x),
         y: axis(p.pos.y),
         i: (p.intensity.clamp(0.0, 1.0) * max).round() as u16,
+        aux: [0; 4],
     }
 }
 

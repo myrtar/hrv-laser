@@ -220,7 +220,7 @@ mod tests {
     }
 
     fn pts(states: &[bool]) -> Vec<DacPoint> {
-        states.iter().map(|&on| DacPoint { x: 0, y: 0, i: if on { 255 } else { 0 } }).collect()
+        states.iter().map(|&on| DacPoint { x: 0, y: 0, i: if on { 255 } else { 0 }, aux: [0; 4] }).collect()
     }
 
     fn states(log: &Log) -> Vec<bool> {

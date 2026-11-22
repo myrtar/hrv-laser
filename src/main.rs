@@ -17,6 +17,7 @@ mod program;
 mod scope;
 mod setup;
 mod show;
+mod signals;
 mod source;
 mod web;
 
@@ -46,7 +47,7 @@ struct Cli {
     /// Override output.bits
     #[arg(long)]
     bits: Option<u8>,
-    /// Override output.backend (sim | audio)
+    /// Override output.backend (sim | audio | helios)
     #[arg(long)]
     backend: Option<Backend>,
     #[command(subcommand)]
@@ -188,11 +189,13 @@ fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
             cfg: Arc::new(cfg.clone()),
             sessions: Default::default(),
             power: power::spawn(),
+            password: Arc::new(web::Password::load(cfg.web.data_dir.clone(), &cfg.web.password)),
         };
-        let addr = web::spawn(app, &cfg.web.bind, cfg.web.password.clone())?;
+        let open = !app.password.is_set();
+        let addr = web::spawn(app, &cfg.web.bind, &cfg.web.portal_bind)?;
         eprintln!(
             "web UI on http://{addr}{}",
-            if cfg.web.password.is_empty() { " (no password set: anyone on the network can drive the laser)" } else { "" }
+            if open { " (no password set: anyone on the network can drive the laser; set one on the Setup tab)" } else { "" }
         );
     }
     // Ctrl-C, kill, or a dropped SSH session: shut down cleanly so the laser goes off.

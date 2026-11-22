@@ -39,6 +39,9 @@ pub struct Engine {
     stalled: bool,
     /// Setup mode: a keyboard on the host has the laser, and the show waits.
     setup: Option<Setup>,
+    /// The show revision the signals were last taken from, and what they were.
+    signals_from: u64,
+    signals: Option<crate::signals::Signals>,
     /// What setup mode joins networks with. A field so a test can hand it a fake radio
     /// instead of the host's NetworkManager.
     wifi: Arc<dyn crate::setup::wifi::Wifi>,
@@ -92,6 +95,8 @@ impl Engine {
             sent: (0, Instant::now()),
             stalled: false,
             setup: None,
+            signals_from: 0,
+            signals: None,
             wifi: Arc::new(crate::setup::wifi::Nmcli),
             hold,
         };
@@ -102,6 +107,7 @@ impl Engine {
     pub fn run(mut self, commands: Receiver<Command>) -> Result<()> {
         let mut next_tick = Instant::now();
         loop {
+            self.follow_signals();
             self.watch_output();
             self.render();
             self.publish();
@@ -162,6 +168,18 @@ impl Engine {
             Command::Flip(Axis::X) => self.cal.flip_x = !self.cal.flip_x,
             Command::Flip(Axis::Y) => self.cal.flip_y = !self.cal.flip_y,
             Command::Swap => self.cal.swap_xy = !self.cal.swap_xy,
+            Command::Rotate(deg) => {
+                self.cal.set_rotation(deg);
+            }
+            Command::Zone(l, r, b, t) => {
+                self.cal.set_zone(l, r, b, t);
+                if self.cal.zoned() {
+                    eprintln!(
+                        "safety zone: x {:.2}..{:.2}, y {:.2}..{:.2} (`cal save` to keep it)",
+                        self.cal.clip_left, self.cal.clip_right, self.cal.clip_bottom, self.cal.clip_top
+                    );
+                }
+            }
             Command::Distort(which, value) => {
                 let used = self.cal.set_distortion(which, value);
                 if (used - value).abs() > 1e-6 {
@@ -201,6 +219,28 @@ impl Engine {
         self.dirty = true;
         self.streamer.set_calibration(&self.cal);
         self.apply_laser_shift();
+    }
+
+    /// Puts the show's signals on the spare channels whenever the show changes.
+    fn follow_signals(&mut self) {
+        let rev = self.store.revision();
+        if rev == self.signals_from {
+            return;
+        }
+        self.signals_from = rev;
+        let s = self.store.read().settings.signals.clone();
+        // Most show changes (scores, edits) leave the signals as they were.
+        if self.signals.as_ref() == Some(&s) {
+            return;
+        }
+        let free = self.cfg.signal_channels();
+        let used: Vec<&str> = crate::signals::CHANNELS.iter().zip(s.channels()).enumerate()
+            .filter(|(i, (_, sig))| sig.is_some() && free.contains(i)).map(|(_, (n, _))| *n).collect();
+        if !used.is_empty() || self.signals.is_some() {
+            eprintln!("signals: {}", if used.is_empty() { "none".to_string() } else { format!("on {}", used.join(", ")) });
+        }
+        self.streamer.set_signals(&s, &free);
+        self.signals = Some(s);
     }
 
     /// Opens setup mode, which then owns the laser until it's finished or the keyboard goes.

@@ -135,7 +135,8 @@ pub fn encode(points: &[DacPoint], pps: u32, channels: &[Channel], out: &mut Vec
     let mut put = |p: &DacPoint| {
         let (x, y) = (p.x.min(0xFFF), p.y.min(0xFFF));
         let level = (p.i.min(0xFFF) >> 4) as u8;
-        let on = |c| if channels.contains(&c) { level } else { 0 };
+        // The laser's channels get its drive; the others, whatever signal they carry.
+        let on = |c: Channel| if channels.contains(&c) { level } else { p.aux[c as usize] };
         out.extend_from_slice(&[
             (x >> 4) as u8,
             (((x & 0x0F) << 4) | (y >> 8)) as u8,
@@ -554,23 +555,26 @@ mod tests {
 
     #[test]
     fn points_pack_into_seven_bytes_and_the_frame_ends_with_rate_count_flags() {
-        let p = DacPoint { x: 0xABC, y: 0x123, i: 0xFFF };
-        let blank = DacPoint { x: 0, y: 0xFFF, i: 0 };
+        let p = DacPoint { x: 0xABC, y: 0x123, i: 0xFFF, ..Default::default() };
+        let blank = DacPoint { x: 0, y: 0xFFF, i: 0, ..Default::default() };
         let mut out = Vec::new();
         encode(&[p, blank], 20_000, &[Channel::Red, Channel::Intensity], &mut out);
         assert_eq!(&out[..7], &[0xAB, 0xC1, 0x23, 0xFF, 0, 0, 0xFF], "x high, x low|y high, y low, r g b i");
         assert_eq!(&out[7..14], &[0x00, 0x0F, 0xFF, 0, 0, 0, 0]);
         assert_eq!(&out[14..], &[0x20, 0x4E, 2, 0, 2], "20000 pps, 2 points, played once");
         // 12-bit intensity becomes 8-bit colour.
-        encode(&[DacPoint { x: 0, y: 0, i: 0x800 }], 20_000, &[Channel::Green], &mut out);
+        encode(&[DacPoint { x: 0, y: 0, i: 0x800, ..Default::default() }], 20_000, &[Channel::Green], &mut out);
         assert_eq!(&out[3..7], &[0, 0x80, 0, 0]);
+        // Signals ride on the other channels; the laser's channel stays the laser's.
+        encode(&[DacPoint { x: 0, y: 0, i: 0x800, aux: [10, 20, 30, 40] }], 20_000, &[Channel::Green], &mut out);
+        assert_eq!(&out[3..7], &[10, 0x80, 30, 40]);
     }
 
     #[test]
     fn no_frame_is_an_exact_multiple_of_the_usb_packet() {
         let mut out = Vec::new();
         for n in 1..MAX_POINTS {
-            encode(&vec![DacPoint { x: 1, y: 2, i: 3 }; n], 20_000, &[Channel::Red], &mut out);
+            encode(&vec![DacPoint { x: 1, y: 2, i: 3, ..Default::default() }; n], 20_000, &[Channel::Red], &mut out);
             assert_ne!(out.len() % PACKET, 0, "{n} points");
             let count = u16::from_le_bytes([out[out.len() - 3], out[out.len() - 2]]) as usize;
             assert_eq!(count * 7 + 5, out.len(), "the count matches what's sent");
@@ -644,7 +648,7 @@ mod tests {
         let mut dac = HeliosDac::new(open, &cfg, 20_000).unwrap();
         assert_eq!(dac.info().firmware, 6);
         for _ in 0..10 {
-            dac.write(&[DacPoint { x: 0x800, y: 0x800, i: 0xFFF }; 64]).unwrap();
+            dac.write(&[DacPoint { x: 0x800, y: 0x800, i: 0xFFF, ..Default::default() }; 64]).unwrap();
         }
         {
             let f = state.lock().unwrap();
@@ -665,17 +669,17 @@ mod tests {
         let (state, open) = fake();
         let cfg = HeliosConfig { frame_points: 100, ..Default::default() };
         let mut dac = HeliosDac::new(open, &cfg, 20_000).unwrap();
-        dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
+        dac.write(&[DacPoint { x: 0, y: 0, i: 0, ..Default::default() }; 100]).unwrap();
         state.lock().unwrap().unplugged = true;
         let t = Instant::now();
-        dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 400]).unwrap();
+        dac.write(&[DacPoint { x: 0, y: 0, i: 0, ..Default::default() }; 400]).unwrap();
         assert!(!dac.connected(), "reported as down while it's missing");
         // 4 frames of 5 ms dropped in real time (reconnecting waits 250 ms, so none of them try).
         assert!(t.elapsed() >= Duration::from_millis(15), "kept real time while missing: {:?}", t.elapsed());
         assert_eq!(state.lock().unwrap().frames.len(), 1);
         state.lock().unwrap().unplugged = false;
         std::thread::sleep(Duration::from_millis(300));
-        dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
+        dac.write(&[DacPoint { x: 0, y: 0, i: 0, ..Default::default() }; 100]).unwrap();
         let f = state.lock().unwrap();
         assert_eq!(f.opens, 2, "opened again");
         assert_eq!(f.frames.len(), 2, "and sending again");
@@ -689,7 +693,7 @@ mod tests {
         let cfg = HeliosConfig { frame_points: 100, ..Default::default() };
         let mut dac = HeliosDac::new(open, &cfg, 20_000).unwrap();
         state.lock().unwrap().flaky = STATUS_ERRORS - 1;
-        dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
+        dac.write(&[DacPoint { x: 0, y: 0, i: 0, ..Default::default() }; 100]).unwrap();
         let f = state.lock().unwrap();
         assert_eq!((f.frames.len(), f.opens, dac.reconnects), (1, 1, 0));
     }
@@ -707,13 +711,13 @@ mod tests {
         let (state, open) = fake();
         let cfg = HeliosConfig { frame_points: 100, ..Default::default() };
         let mut dac = HeliosDac::new(open, &cfg, 20_000).unwrap();
-        dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
+        dac.write(&[DacPoint { x: 0, y: 0, i: 0, ..Default::default() }; 100]).unwrap();
         state.lock().unwrap().wedged = true;
         // The stuck frame is given up on, and the next one goes out through a fresh handle.
-        dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
+        dac.write(&[DacPoint { x: 0, y: 0, i: 0, ..Default::default() }; 100]).unwrap();
         assert_eq!(state.lock().unwrap().opens, 1, "it waits a moment before opening it again");
         std::thread::sleep(Duration::from_millis(300));
-        dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
+        dac.write(&[DacPoint { x: 0, y: 0, i: 0, ..Default::default() }; 100]).unwrap();
         let f = state.lock().unwrap();
         assert_eq!((f.frames.len(), f.opens), (2, 2), "one frame lost, then opened again and sending");
         assert_eq!((dac.reconnects, dac.reconnects()), (1, 1));
@@ -727,7 +731,7 @@ mod tests {
         let cfg = HeliosConfig { frame_points: 100, ..Default::default() };
         let mut dac = HeliosDac::new(open, &cfg, 20_000).unwrap();
         for _ in 0..3 {
-            dac.write(&[DacPoint { x: 0, y: 0, i: 0 }; 100]).unwrap();
+            dac.write(&[DacPoint { x: 0, y: 0, i: 0, ..Default::default() }; 100]).unwrap();
         }
         let f = state.lock().unwrap();
         // The pretend device says ready on every other check: checks 2, 4, 6 said ready.

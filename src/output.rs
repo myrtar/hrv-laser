@@ -40,6 +40,8 @@ pub struct Streamer {
     laser_shift: Arc<AtomicI64>,
     pin: bool,
     pps: u32,
+    /// Signals on the spare colour channels, swapped whole when they change.
+    signals: crate::signals::Shared,
     handle: Option<JoinHandle<Result<()>>>,
 }
 
@@ -60,13 +62,21 @@ impl Streamer {
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(StreamStats::default());
         let calibration = Arc::new(Mutex::new(Calibration::default()));
+        let signals: crate::signals::Shared = Default::default();
         let pin = gate.is_some();
         let laser_shift = gate.as_ref().map_or_else(|| Arc::new(AtomicI64::new(0)), LaserGate::shift_handle);
         let handle = std::thread::Builder::new().name("laser-output".into()).spawn({
-            let (stop, stats, cal, shift) = (stop.clone(), stats.clone(), calibration.clone(), laser_shift.clone());
-            move || run(dac, gate, scope, rx, stop, stats, cal, shift, opt, laser, pps, chunk.max(1))
+            let (stop, stats, cal, shift, sig) = (stop.clone(), stats.clone(), calibration.clone(), laser_shift.clone(), signals.clone());
+            move || run(dac, gate, scope, rx, stop, stats, cal, shift, sig, opt, laser, pps, chunk.max(1))
         })?;
-        Ok(Self { frames: tx, stop, stats, calibration, laser_shift, pin, pps, handle: Some(handle) })
+        Ok(Self { frames: tx, stop, stats, calibration, laser_shift, pin, pps, signals, handle: Some(handle) })
+    }
+
+    /// Signals for the spare colour channels, from the next chunk on. `free`: the channels
+    /// that don't carry the laser (`Config::signal_channels`); the rest stay the laser's.
+    pub fn set_signals(&self, s: &crate::signals::Signals, free: &[usize]) {
+        let laser: Vec<usize> = (0..4).filter(|c| !free.contains(c)).collect();
+        *self.signals.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(s.compile(&laser));
     }
 
     /// Calibration for the points sent from now on (takes effect within one chunk).
@@ -123,6 +133,7 @@ fn run(
     stats: Arc<StreamStats>,
     calibration: Arc<Mutex<Calibration>>,
     laser_shift: Arc<AtomicI64>,
+    signals: crate::signals::Shared,
     opt: OptimizerConfig,
     laser: LaserConfig,
     pps: u32,
@@ -145,6 +156,8 @@ fn run(
     let to_dac = |p: &LaserPoint| quantize(&driven(p), bits);
     let mut tapped = Vec::with_capacity(chunk);
     let mut current: Arc<Frame> = Arc::new(optimizer::blank_frame(&opt));
+    // Points sent, as the signals' clock.
+    let mut sent: u64 = 0;
     let mut idx = 0;
     let mut transition: VecDeque<LaserPoint> = VecDeque::new();
     // Content position (for transitions between frames) and where the mirrors are.
@@ -156,6 +169,7 @@ fn run(
         buf.clear();
         let cal = calibration.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let shift = if in_stream { points_for(laser_shift.load(Ordering::Relaxed), pps) } else { 0 };
+        let sig = signals.lock().unwrap_or_else(|e| e.into_inner()).clone();
         while buf.len() < chunk {
             let p = match transition.pop_front() {
                 Some(p) => p,
@@ -175,10 +189,20 @@ fn run(
                 }
             };
             last_pos = p.pos;
-            let d = driven(&LaserPoint { pos: cal.apply(p.pos), ..p });
+            let mut d = driven(&LaserPoint { pos: cal.apply(p.pos), ..p });
+            // Outside the safety zone (or past the field's edge) the beam is off, whatever
+            // the content asked for; the mirrors still go there.
+            if !cal.in_zone(d.pos) {
+                d.intensity = 0.0;
+            }
             last_dac = d.pos;
             let s = delay.push(Sample { dac: d.pos, drive: d.intensity }, shift);
-            buf.push(quantize(&LaserPoint { pos: s.dac, intensity: s.drive }, bits));
+            let mut q = quantize(&LaserPoint { pos: s.dac, intensity: s.drive }, bits);
+            if !sig.is_empty() {
+                q.aux = sig.levels(sent as f64 / pps as f64);
+            }
+            sent += 1;
+            buf.push(q);
             if scope.is_some() {
                 // What's sent (timing applied) for the mirror view; the content as it should
                 // look, untimed, for the wall view.

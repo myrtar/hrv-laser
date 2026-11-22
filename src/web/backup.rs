@@ -12,7 +12,7 @@ use axum::Json;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use super::{check_content, check_svg, clean_content, clean_name, clean_unit, ApiResult, App};
+use super::{check_content, check_ilda, check_svg, clean_content, clean_name, clean_unit, ApiResult, App};
 use crate::control::{CalOp, Command};
 use crate::show::{check_score, slug, unique_id, Bundle, Parts, Show, BUNDLE_FORMAT, ENTRIES_MAX};
 
@@ -107,12 +107,13 @@ fn check_bundle(app: &App, b: &mut Bundle) -> anyhow::Result<()> {
     if b.format != BUNDLE_FORMAT {
         bail!("not an HRV Laser show backup");
     }
-    for (name, svg) in &b.media {
-        if !name.to_lowercase().ends_with(".svg") {
-            bail!("media file {name:?} isn't an SVG");
+    for (name, value) in &b.media {
+        if !crate::show::is_media_name(name) {
+            bail!("media file {name:?} isn't an SVG or ILDA file");
         }
         app.store.media_path(name)?;
-        check_svg(app, name, svg.as_bytes())?;
+        let bytes = crate::show::media_from_bundle(name, value)?;
+        if name.to_lowercase().ends_with(".ild") { check_ilda(name, &bytes)? } else { check_svg(app, name, &bytes)? }
     }
     let show: &mut Show = &mut b.show;
     for e in &mut show.events {
@@ -138,7 +139,7 @@ fn check_bundle(app: &App, b: &mut Bundle) -> anyhow::Result<()> {
     for (item, in_group) in items {
         clean_content(&mut item.content)?;
         // Media must be in the bundle or already on the laser.
-        if let crate::source::Content::Svg { file } | crate::source::Content::Trace { file, .. } | crate::source::Content::Pings { file, .. } = &item.content {
+        if let Some(file) = item.content.media_file() {
             if !b.media.contains_key(file) && !app.store.media_path(file)?.exists() {
                 bail!("item {} needs {file}, which isn't in the backup", item.id);
             }

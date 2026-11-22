@@ -106,6 +106,10 @@ label.chk input { width: auto; margin: 0; }
 .status .row { justify-content: space-between; align-items: center; }
 .status .warn, .status .note { color: var(--warn); }
 .status .bad { color: var(--danger); }
+#pw-state.warn { color: var(--warn); }
+.warn-note { color: var(--warn); font-size: 13px; }
+fieldset.signal .signal-fields > label { min-width: 110px; }
+#ethernet label.chk { margin-bottom: 6px; }
 /* Label | value pairs, two pairs a row where there's room. */
 .stats { display: grid; grid-template-columns: max-content 1fr max-content 1fr; gap: 3px 10px; margin: 0; }
 .stats dt { color: var(--muted); }
@@ -126,6 +130,10 @@ button.icon svg { width: 22px; height: 22px; fill: currentColor; display: block;
 .rest label + input + small { display: block; margin-bottom: 10px; }
 .slider { margin: 12px 0; }
 fieldset.fx { border: 1px solid var(--line); border-radius: 8px; margin: 4px 0 10px; padding: 8px 12px; }
+.marks .mark { border-top: 1px solid var(--line); padding: 6px 0; }
+.marks .mark:first-child { border-top: 0; }
+.marks .mark input[data-f=name] { flex: 1; min-width: 120px; }
+.marks .mark-drop { min-width: 32px; padding: 0 8px; }
 fieldset.fx legend { color: var(--muted); font-size: 13px; padding: 0 4px; }
 /* Font: Hershey | Laser, side by side. */
 fieldset.font-switch { border: 1px solid var(--line); border-radius: 8px; margin: 4px 0 10px; padding: 6px 12px; display: flex; gap: 18px; }
@@ -180,6 +188,15 @@ label.look input[type=range] { padding: 0; border: 0; background: transparent; a
 .item .what small { display: block; }
 .item .acts { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 .item .acts button { min-height: 34px; padding: 4px 10px; }
+.item .acts { align-items: center; }
+/* In the cycle or skipped: a slide switch, white on grey when on, grey on dark when off,
+   in the buttons' own greys. */
+button.switch { position: relative; width: 44px; min-height: 0; height: 24px; padding: 0; border-radius: 12px; background: #161c1a; border-color: var(--line); flex: none; }
+button.switch .knob { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #4a5650; transition: transform 0.15s, background 0.15s; }
+button.switch[aria-checked="true"] { background: var(--muted); border-color: var(--muted); }
+button.switch[aria-checked="true"] .knob { transform: translateX(20px); background: #fff; }
+.item .acts button.switch { min-height: 0; padding: 0; }
+@media (prefers-reduced-motion: reduce) { button.switch .knob { transition: none; } }
 
 .editor-grid { display: grid; grid-template-columns: 1fr 200px; gap: 14px; }
 @media (max-width: 520px) { .editor-grid { grid-template-columns: 1fr; } }

@@ -243,6 +243,9 @@ pub struct Settings {
     pub scale: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rest_percent: Option<f32>,
+    /// Signals on the DAC's spare colour channels (`crate::signals`).
+    #[serde(default, skip_serializing_if = "crate::signals::Signals::is_empty")]
+    pub signals: crate::signals::Signals,
 }
 
 /// A sub-playlist. A `group` item in the main cycle plays one (or a few) of these each
@@ -379,7 +382,6 @@ impl Show {
                     name: "VARIETY".into(),
                     shuffle: true,
                     items: vec![
-                        item("face", 5.0, Content::Svg { file: "one-line-face.svg".into() }),
                         item("73", 5.0, Content::text("73!")),
                         item("more-wire", 0.0, Content::marquee("ANTENNAS: THE ONLY HOBBY WHERE MORE WIRE IS THE ANSWER")),
                         item("tower", 0.0, Content::marquee("NOW RECRUITING: VOLUNTEER TOWER CLIMBERS")),
@@ -457,9 +459,36 @@ pub struct Bundle {
     #[serde(default)]
     pub build: String,
     pub show: Show,
-    /// SVG files by name.
+    /// Media files by name: SVGs as their text, ILDA files as "base64:" and their bytes.
     #[serde(default)]
     pub media: std::collections::BTreeMap<String, String>,
+}
+
+/// Is this media file name one the show can use: an SVG or an ILDA file?
+pub fn is_media_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.ends_with(".svg") || n.ends_with(".ild")
+}
+
+/// A media file as a bundle carries it (see `Bundle::media`).
+pub fn media_to_bundle(name: &str, bytes: &[u8]) -> Result<String> {
+    use base64::Engine as _;
+    Ok(if name.to_lowercase().ends_with(".ild") {
+        format!("base64:{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+    } else {
+        String::from_utf8(bytes.to_vec()).with_context(|| format!("{name} isn't text"))?
+    })
+}
+
+/// A media file's bytes, back out of a bundle.
+pub fn media_from_bundle(name: &str, value: &str) -> Result<Vec<u8>> {
+    use base64::Engine as _;
+    match value.strip_prefix("base64:") {
+        Some(b64) if name.to_lowercase().ends_with(".ild") => {
+            base64::engine::general_purpose::STANDARD.decode(b64.trim()).with_context(|| format!("{name} is damaged in the backup"))
+        }
+        _ => Ok(value.as_bytes().to_vec()),
+    }
 }
 
 pub const BUNDLE_FORMAT: &str = "hrv-laser-show";
@@ -512,7 +541,6 @@ impl ShowStore {
         } else {
             for (name, svg) in [
                 ("hrv-shield.svg", include_str!("../examples/hrv-shield.svg")),
-                ("one-line-face.svg", include_str!("../examples/one-line-face.svg")),
             ] {
                 let path = media.join(name);
                 if !path.exists() {
@@ -564,14 +592,15 @@ impl ShowStore {
         start
     }
 
-    /// The whole show and its SVGs, as one bundle.
+    /// The whole show and its media, as one bundle.
     pub fn bundle(&self, build: &str) -> Result<Bundle> {
         let mut media = std::collections::BTreeMap::new();
         for entry in std::fs::read_dir(&self.media)? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else { continue };
-            if name.to_lowercase().ends_with(".svg") {
-                media.insert(name, std::fs::read_to_string(entry.path())?);
+            if is_media_name(&name) {
+                let value = media_to_bundle(&name, &std::fs::read(entry.path())?)?;
+                media.insert(name, value);
             }
         }
         Ok(Bundle {
@@ -584,10 +613,10 @@ impl ShowStore {
         })
     }
 
-    /// Puts the chosen parts of a (checked) bundle in place and writes its SVGs.
+    /// Puts the chosen parts of a (checked) bundle in place and writes its media.
     pub fn restore(&self, bundle: Bundle, parts: Parts) -> Result<()> {
-        for (name, svg) in &bundle.media {
-            std::fs::write(self.media_path(name)?, svg).with_context(|| format!("writing {name}"))?;
+        for (name, value) in &bundle.media {
+            std::fs::write(self.media_path(name)?, media_from_bundle(name, value)?).with_context(|| format!("writing {name}"))?;
         }
         let mut incoming = bundle.show;
         if !incoming.times_utc {
@@ -844,7 +873,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let store = ShowStore::open(&dir).unwrap();
         assert!(!store.read().items.is_empty(), "demo show seeded");
-        assert!(store.media_dir().join("one-line-face.svg").exists());
         assert!(store.media_dir().join("hrv-shield.svg").exists());
         // Every starter item must actually play.
         let cfg = crate::config::Config::default();

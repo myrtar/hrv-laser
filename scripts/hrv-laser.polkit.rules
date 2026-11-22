@@ -1,11 +1,11 @@
-// Lets the account that runs the show start, stop and restart its own show service without
-// sudo, so a deploy can restart it. Installed by scripts/polkit-setup.sh, which fills in
-// the account (@USER@); that account already has sudo, so nothing new is granted to it.
-//
-// Deliberately one named account, not "any user, their own instance": the service runs a
-// program from the user's home folder with extra groups (input, video, netdev...), so a
-// rule open to every account would let any of them run their own program with those.
-// Only these three verbs, and only this one unit: not enable/disable, not editing it.
+// What the account that runs the show may do without sudo. Installed by
+// scripts/polkit-setup.sh, which fills in the account (@USER@); that account already has
+// sudo, so nothing new is granted to it. Deliberately one named account, never "any user":
+// the show service runs a program from the user's home folder with extra groups (input,
+// video, netdev...), so a rule open to every account would let any of them use these.
+
+// 1. Start, stop and restart its own show service, so a deploy can restart it. Only these
+//    three verbs, and only this one unit: not enable/disable, not editing it.
 polkit.addRule(function (action, subject) {
     if (action.id === "org.freedesktop.systemd1.manage-units" &&
         subject.user === "@USER@" &&
@@ -14,5 +14,19 @@ polkit.addRule(function (action, subject) {
         if (verb === "start" || verb === "stop" || verb === "restart") {
             return polkit.Result.YES;
         }
+    }
+});
+
+// 2. Wi-Fi setup from the laser (keyboard plugged in): scan for networks, and join one.
+//    The show runs as a service with no logged-in session, which NetworkManager treats
+//    strictly: without this a scan is refused and nmcli quietly lists its cache, which
+//    while connected holds only the network in use. Joining saves a system connection
+//    (settings.modify.system) and brings it up (network-control).
+polkit.addRule(function (action, subject) {
+    if (subject.user === "@USER@" &&
+        (action.id === "org.freedesktop.NetworkManager.wifi.scan" ||
+         action.id === "org.freedesktop.NetworkManager.network-control" ||
+         action.id === "org.freedesktop.NetworkManager.settings.modify.system")) {
+        return polkit.Result.YES;
     }
 });

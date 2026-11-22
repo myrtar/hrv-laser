@@ -1492,29 +1492,60 @@ const LANDS: [&[(f32, f32)]; 5] = [
     &[(-5.0, 50.0), (1.0, 51.0), (-2.0, 57.0), (-6.0, 58.0), (-5.0, 54.0)],
 ];
 
-/// Places with plenty of hams, (longitude, latitude), for the stations at each end.
-const STATIONS: [(f32, f32); 22] = [
+/// Places with plenty of hams, (longitude, latitude), spread round the world so contacts
+/// don't keep to the same few paths. Each station is scattered a little about its city.
+const STATIONS: [(f32, f32); 46] = [
+    // North America
     (-115.1, 36.2), // Las Vegas
     (-78.9, 42.9),  // Buffalo
     (-122.3, 47.6), // Seattle
+    (-118.2, 34.1), // Los Angeles
+    (-87.6, 41.9),  // Chicago
+    (-97.7, 30.3),  // Austin
+    (-104.9, 39.7), // Denver
     (-80.2, 25.8),  // Miami
+    (-71.1, 42.4),  // Boston
+    (-79.4, 43.7),  // Toronto
+    (-114.1, 51.0), // Calgary
     (-99.1, 19.4),  // Mexico City
     (-149.9, 61.2), // Anchorage
     (-157.9, 21.3), // Honolulu
+    // South America
     (-46.6, -23.5), // São Paulo
     (-58.4, -34.6), // Buenos Aires
+    (-70.7, -33.4), // Santiago
+    (-77.0, -12.0), // Lima
+    (-74.1, 4.7),   // Bogotá
+    // Europe
     (-0.1, 51.5),   // London
     (13.4, 52.5),   // Berlin
     (-3.7, 40.4),   // Madrid
-    (-21.9, 64.1),  // Reykjavik
+    (12.5, 41.9),   // Rome
+    (2.4, 48.9),    // Paris
+    (18.1, 59.3),   // Stockholm
+    (21.0, 52.2),   // Warsaw
     (37.6, 55.8),   // Moscow
+    (-21.9, 64.1),  // Reykjavik
+    // Africa and the Middle East
     (31.2, 30.0),   // Cairo
     (28.0, -26.2),  // Johannesburg
+    (18.4, -33.9),  // Cape Town
     (36.8, -1.3),   // Nairobi
+    (3.4, 6.5),     // Lagos
+    (55.3, 25.3),   // Dubai
+    // Asia
     (72.9, 19.1),   // Mumbai
+    (77.6, 13.0),   // Bangalore
     (103.8, 1.4),   // Singapore
+    (100.5, 13.8),  // Bangkok
+    (121.0, 14.6),  // Manila
     (139.7, 35.7),  // Tokyo
+    (127.0, 37.6),  // Seoul
+    (121.5, 25.0),  // Taipei
+    (82.9, 55.0),   // Novosibirsk
+    // Oceania
     (151.2, -33.9), // Sydney
+    (115.9, -32.0), // Perth
     (174.8, -36.8), // Auckland
 ];
 
@@ -1534,29 +1565,39 @@ fn sphere(lon: f32, lat: f32) -> V3 {
     v3(la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin())
 }
 
-/// The great-circle path between two places, as map points, bowed a little so it reads as
-/// an arc even where the path itself runs straight on the map.
+/// The great-circle path between two places, as map points. A long path already curves on
+/// the map, the way radio paths do (north of a straight line in the north, south of it in
+/// the south); one that would run nearly straight gets a gentle bow the same way, so every
+/// contact still reads as an arc.
 fn path(a: (f32, f32), b: (f32, f32)) -> Vec<Vec2> {
     const STEPS: usize = 32;
+    /// The least an arc bows, as a share of its length on the map.
+    const BOW: f32 = 0.08;
     let (pa, pb) = (sphere(a.0, a.1), sphere(b.0, b.1));
     let angle = pa.dot(pb).clamp(-1.0, 1.0).acos();
     let (ma, mb) = (map_at(a.0, a.1), map_at(b.0, b.1));
     let chord = mb - ma;
     let len = (chord.x * chord.x + chord.y * chord.y).sqrt().max(1e-6);
-    // Bow towards the top of the map whichever way it's drawn, so both directions share it.
-    let mut n = v(-chord.y / len, chord.x / len);
-    if n.y < 0.0 {
-        n = n * -1.0;
-    }
-    (0..=STEPS)
+    let n = v(-chord.y / len, chord.x / len);
+    let great: Vec<Vec2> = (0..=STEPS)
         .map(|i| {
             let s = i as f32 / STEPS as f32;
             // Slerp along the great circle.
             let (wa, wb) = (((1.0 - s) * angle).sin() / angle.sin(), (s * angle).sin() / angle.sin());
             let p = pa.mul(wa).add(pb.mul(wb));
-            let (lon, lat) = (p.y.atan2(p.x).to_degrees(), p.z.clamp(-1.0, 1.0).asin().to_degrees());
-            map_at(lon, lat) + n * (0.12 * len * (std::f32::consts::PI * s).sin())
+            map_at(p.y.atan2(p.x).to_degrees(), p.z.clamp(-1.0, 1.0).asin().to_degrees())
         })
+        .collect();
+    // How far, and which way, the path already bows off the straight line at its middle.
+    let mid = great[STEPS / 2] - (ma + mb) * 0.5;
+    let off = mid.x * n.x + mid.y * n.y;
+    // Nearly straight: bow it poleward (north in the north, south in the south).
+    let side = if off.abs() > 1e-3 { off.signum() } else if (a.1 + b.1) >= 0.0 { n.y.signum() } else { -n.y.signum() };
+    let extra = (BOW * len - off.abs()).max(0.0) * side;
+    great
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| p + n * (extra * (std::f32::consts::PI * i as f32 / STEPS as f32).sin()))
         .collect()
 }
 
@@ -1574,35 +1615,59 @@ fn stretch(pts: &[Vec2], from: f32, to: f32) -> Vec<Vec2> {
     out
 }
 
-/// Two stations for exchange `k`: different places, a long way apart (a DX contact), on a
-/// path that doesn't cross the map's left and right edge.
-fn ft8_pair(k: u64) -> ((f32, f32), (f32, f32)) {
-    for attempt in 0.. {
-        let pick = |n: u64| STATIONS[(rand01(k * 977 + attempt * 31 + n) * STATIONS.len() as f32) as usize % STATIONS.len()];
-        let (a, b) = (pick(1), pick(2));
-        let apart = sphere(a.0, a.1).dot(sphere(b.0, b.1)).clamp(-1.0, 1.0).acos();
-        if (a.0 - b.0).abs() < 170.0 && apart > 0.6 && apart < 2.8 {
-            return (a, b);
-        }
-    }
-    unreachable!()
+/// Station `which` (0 or 1) of contact `k`: a city, scattered up to 2° about it.
+fn ft8_station(k: u64, which: u64, attempt: u64) -> ((f32, f32), usize) {
+    let seed = hash(k.wrapping_mul(0x51_7CC1) ^ (attempt << 32) ^ which.wrapping_mul(0x9E37));
+    let i = (rand01(seed) * STATIONS.len() as f32) as usize % STATIONS.len();
+    let (lon, lat) = STATIONS[i];
+    let (dx, dy) = (rand01(seed ^ 0xA5A5) - 0.5, rand01(seed ^ 0x5A5A) - 0.5);
+    ((lon + 4.0 * dx, lat + 4.0 * dy), i)
 }
 
-/// Seconds for one transmission: drawn in, then wiped away from the sender's end.
-const FT8_TX: f32 = 1.2;
-/// Transmissions a contact: CQ answered, reports exchanged, RR73.
-const FT8_OVERS: usize = 4;
-const FT8_PAUSE: f32 = 0.6;
+/// Try `attempt` at contact `k`: two different cities a DX contact apart (over ~1,500 km,
+/// short of the antipode), on a path that doesn't cross the map's left and right edge.
+fn ft8_try(k: u64, attempt: u64) -> Option<([usize; 2], ((f32, f32), (f32, f32)))> {
+    let ((a, ia), (b, ib)) = (ft8_station(k, 0, attempt), ft8_station(k, 1, attempt));
+    let apart = sphere(a.0, a.1).dot(sphere(b.0, b.1)).clamp(-1.0, 1.0).acos();
+    (ia != ib && (a.0 - b.0).abs() < 170.0 && apart > 0.25 && apart < 2.8).then_some(([ia, ib], (a, b)))
+}
 
-/// FT8 contacts around the world: a low-poly map, and for each contact two stations
-/// trading transmissions, each an arc that grows from the sender to the receiver and is
-/// then wiped away from the sender's end, A to B, B to A, A to B, B to A; then the next pair.
+/// The cities of contact `k`'s two stations, and where they are: neither city at either
+/// end of the contact before, so each one goes somewhere new.
+fn ft8_contact(k: u64) -> ([usize; 2], ((f32, f32), (f32, f32))) {
+    // Each contact looks at the one before, which looks at the one before that, and so on;
+    // rebuilt every frame, so the chain is cut a few contacts back (where it takes the first
+    // fitting pair). Being right about a contact 4 back almost never matters to this one.
+    ft8_contact_from(k, 4)
+}
+
+fn ft8_contact_from(k: u64, depth: u32) -> ([usize; 2], ((f32, f32), (f32, f32))) {
+    let prev = if depth == 0 { None } else { k.checked_sub(1).map(|j| ft8_contact_from(j, depth - 1).0) };
+    (0..)
+        .filter_map(|n| ft8_try(k, n).filter(|(c, _)| n > 40 || prev.is_none_or(|p| !p.contains(&c[0]) && !p.contains(&c[1]))))
+        .next()
+        .unwrap()
+}
+
+/// Contact `k`'s two stations, sender first.
+fn ft8_pair(k: u64) -> ((f32, f32), (f32, f32)) {
+    ft8_contact(k).1
+}
+
+/// Seconds for a contact's arc: drawn in from the sender, then wiped away behind it.
+const FT8_TX: f32 = 0.7;
+/// Map alone between contacts.
+const FT8_PAUSE: f32 = 0.3;
+
+/// FT8 contacts around the world: a low-poly map, and one contact after another between
+/// random stations, each a single arc that grows from the sender to the receiver and is
+/// wiped away from the sender's end as it lands.
 fn ft8(t: f32) -> Vec<Polyline> {
-    let per = FT8_TX * FT8_OVERS as f32 + FT8_PAUSE;
+    let per = FT8_TX + FT8_PAUSE;
     let k = (t / per) as u64;
     let u = t % per;
     let mut out = world();
-    if u >= FT8_TX * FT8_OVERS as f32 {
+    if u >= FT8_TX {
         return out;
     }
     let (a, b) = ft8_pair(k);
@@ -1611,9 +1676,8 @@ fn ft8(t: f32) -> Vec<Polyline> {
         let at = map_at(lon, lat);
         out.push(line(at - v(0.005, 0.0), at + v(0.005, 0.0)));
     }
-    let over = (u / FT8_TX) as usize;
-    let p = (u % FT8_TX) / FT8_TX;
-    let arc = if over % 2 == 0 { path(a, b) } else { path(b, a) };
+    let arc = path(a, b);
+    let p = u / FT8_TX;
     // The front races ahead, the back follows: drawn in, then wiped from the sender.
     let head = smoothstep(p / 0.6);
     let tail = smoothstep((p - 0.4) / 0.6);
@@ -2009,31 +2073,49 @@ mod tests {
     }
 
     #[test]
-    fn ft8_contacts_go_back_and_forth_from_the_sender_then_move_on() {
-        let per = FT8_TX * FT8_OVERS as f32 + FT8_PAUSE;
+    fn ft8_contacts_run_once_from_sender_to_receiver_then_move_on() {
+        let per = FT8_TX + FT8_PAUSE;
         let near = |p: Vec2, q: Vec2| p.dist(q) < 0.03;
-        for k in 0..12u64 {
-            let (a, b) = ft8_pair(k);
-            assert_ne!(a, b);
+        for k in 0..40u64 {
+            let (cities, (a, b)) = ft8_contact(k);
+            assert_ne!(cities[0], cities[1]);
             assert!((a.0 - b.0).abs() < 170.0, "no path across the map's edge");
             let (ma, mb) = (map_at(a.0, a.1), map_at(b.0, b.1));
-            for over in 0..FT8_OVERS {
-                let (from, to) = if over % 2 == 0 { (ma, mb) } else { (mb, ma) };
-                let t0 = k as f32 * per + over as f32 * FT8_TX;
-                // Early on, the arc starts at the sender and hasn't reached the receiver.
-                let arc = ft8(t0 + 0.3 * FT8_TX).pop().unwrap();
-                assert!(near(arc.points[0], from) && !near(*arc.points.last().unwrap(), to), "contact {k} over {over}: growing from the sender");
-                // Later, its start has left the sender and its end is at the receiver.
-                let arc = ft8(t0 + 0.8 * FT8_TX).pop().unwrap();
-                assert!(!near(arc.points[0], from) && near(*arc.points.last().unwrap(), to), "contact {k} over {over}: wiped from the sender");
+            let t0 = k as f32 * per;
+            // Early on, the arc starts at the sender and hasn't reached the receiver.
+            let arc = ft8(t0 + 0.3 * FT8_TX).pop().unwrap();
+            assert!(near(arc.points[0], ma) && !near(*arc.points.last().unwrap(), mb), "contact {k}: growing from the sender");
+            // Later, its start has left the sender and its end is at the receiver.
+            let arc = ft8(t0 + 0.8 * FT8_TX).pop().unwrap();
+            assert!(!near(arc.points[0], ma) && near(*arc.points.last().unwrap(), mb), "contact {k}: wiped from the sender");
+            // Then just the map: one way only, no reply.
+            assert_eq!(ft8(t0 + FT8_TX + 0.05).len(), LANDS.len());
+            // No city at either end of the contact before.
+            if k > 0 {
+                let prev = ft8_contact(k - 1).0;
+                assert!(!prev.contains(&cities[0]) && !prev.contains(&cities[1]), "contact {k} reuses a city");
             }
-            // Between contacts: just the map.
-            assert_eq!(ft8(k as f32 * per + FT8_TX * FT8_OVERS as f32 + 0.1).len(), LANDS.len());
         }
-        let pairs: std::collections::HashSet<String> = (0..12).map(|k| format!("{:?}", ft8_pair(k))).collect();
-        assert!(pairs.len() >= 8, "contacts change from one to the next");
+        // Spread round the world: most of the cities turn up, none hogs the contacts, and
+        // the arcs bow both ways (north in the north, south in the south).
+        let mut seen = vec![0; STATIONS.len()];
+        let (mut up, mut down) = (0, 0);
+        for k in 0..400 {
+            let (cities, (a, b)) = ft8_contact(k);
+            cities.iter().for_each(|&c| seen[c] += 1);
+            let arc = path(a, b);
+            let mid = arc[arc.len() / 2] - (map_at(a.0, a.1) + map_at(b.0, b.1)) * 0.5;
+            if mid.y > 0.0 { up += 1 } else { down += 1 }
+        }
+        assert!(seen.iter().filter(|&&n| n > 0).count() >= STATIONS.len() - 2, "cities used: {seen:?}");
+        assert!(*seen.iter().max().unwrap() < 800 / 10, "no city in over a tenth of the ends: {seen:?}");
+        let reykjavik = STATIONS.iter().position(|s| s.0 == -21.9).unwrap();
+        assert!(seen[reykjavik] < 800 / 20, "Iceland no more than its share: {}", seen[reykjavik]);
+        assert!(down > 400 / 10, "some arcs bow south: {up} up, {down} down");
+        let repeats = (1..2000).filter(|&k| { let (p, c) = (ft8_contact(k - 1).0, ft8_contact(k).0); p.contains(&c[0]) || p.contains(&c[1]) }).count();
+        assert_eq!(repeats, 0, "a city at both ends of back-to-back contacts");
         for i in 0..600 {
-            assert!(ft8(i as f32 * 0.1).iter().flat_map(|p| &p.points).all(|p| p.x.abs() <= 1.0 && p.y.abs() <= 1.0));
+            assert!(ft8(i as f32 * 0.05).iter().flat_map(|p| &p.points).all(|p| p.x.abs() <= 1.0 && p.y.abs() <= 1.0));
         }
     }
 

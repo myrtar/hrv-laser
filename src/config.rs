@@ -53,11 +53,30 @@ pub struct WebConfig {
     pub password: String,
     /// Where show.json and uploaded SVGs live (relative to where the program is started).
     pub data_dir: PathBuf,
+    /// A second listener that sends every request on to the panel: port 80, for the
+    /// captive portal on the Ethernet port and plain `http://<pi>/`. Empty = off.
+    pub portal_bind: String,
 }
 
 impl Default for WebConfig {
     fn default() -> Self {
-        Self { enabled: true, bind: "0.0.0.0:8080".into(), password: String::new(), data_dir: "show".into() }
+        Self { enabled: true, bind: "0.0.0.0:8080".into(), password: String::new(), data_dir: "show".into(), portal_bind: "0.0.0.0:80".into() }
+    }
+}
+
+impl Config {
+    /// The colour channels free for signals (`crate::signals`), by index (red, green, blue,
+    /// intensity): only the Helios has any, and only those not carrying the laser.
+    pub fn signal_channels(&self) -> Vec<usize> {
+        use crate::dac::helios::Channel;
+        if self.output.backend != Backend::Helios {
+            return Vec::new();
+        }
+        [Channel::Red, Channel::Green, Channel::Blue, Channel::Intensity]
+            .into_iter()
+            .filter(|c| !self.helios.channels.contains(c))
+            .map(|c| c as usize)
+            .collect()
     }
 }
 
@@ -154,5 +173,22 @@ impl Config {
             bail!("optimizer step sizes must be positive");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dac::helios::Channel;
+
+    #[test]
+    fn only_the_helios_channels_not_carrying_the_laser_are_free_for_signals() {
+        let mut cfg = Config::default();
+        assert!(cfg.signal_channels().is_empty(), "the simulator has no colour channels");
+        cfg.output.backend = Backend::Helios;
+        cfg.helios.channels = vec![Channel::Green];
+        assert_eq!(cfg.signal_channels(), [0, 2, 3], "red, blue, intensity");
+        cfg.helios.channels = vec![Channel::Red, Channel::Green, Channel::Blue, Channel::Intensity];
+        assert!(cfg.signal_channels().is_empty(), "the default: all four drive the laser");
     }
 }

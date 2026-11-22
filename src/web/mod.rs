@@ -28,13 +28,14 @@ use crate::optimizer;
 use crate::preview;
 use crate::program::NowPlaying;
 use crate::scope::{Scope, View};
+mod access;
 mod backup;
 
 use crate::show::{
     check_score, clean_text, slug, strip_unsafe, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore, ENTRIES_MAX, ITEM_SCALE,
     NAME_MAX, TEXT_MAX, UNIT_MAX,
 };
-use crate::source::{anim, Content, Effects, FxSource, SvgSource, TestPattern};
+use crate::source::{anim, pings, Content, Effects, FxSource, SvgSource, TestPattern};
 
 #[derive(Clone)]
 pub struct App {
@@ -47,7 +48,11 @@ pub struct App {
     pub sessions: Arc<Sessions>,
     /// The Pi's supply and temperature, sampled every second (`crate::power`).
     pub power: Arc<Mutex<crate::power::Report>>,
+    /// The panel's password (`access::Password`).
+    pub password: Arc<access::Password>,
 }
+
+pub use access::Password;
 
 /// What's playing, with the host's power report alongside, as the page's status updates.
 fn status(app: &App) -> serde_json::Value {
@@ -115,12 +120,13 @@ impl Drop for Joined {
 }
 
 /// Binds now (so a busy port fails at startup) and serves on a background thread.
-pub fn spawn(app: App, bind: &str, password: String) -> anyhow::Result<SocketAddr> {
+pub fn spawn(app: App, bind: &str, portal: &str) -> anyhow::Result<SocketAddr> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let listener = rt
         .block_on(tokio::net::TcpListener::bind(bind))
         .with_context(|| format!("web UI: can't listen on {bind}"))?;
     let addr = listener.local_addr()?;
+    let password = app.password.clone();
     let router = router(app, password);
     // Served with the connect info, so `/ws` can tell the panel which addresses are on it.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
@@ -129,10 +135,11 @@ pub fn spawn(app: App, bind: &str, password: String) -> anyhow::Result<SocketAdd
             eprintln!("web UI stopped: {e}");
         }
     })?;
+    access::spawn_portal(portal, addr.port());
     Ok(addr)
 }
 
-fn router(app: App, password: String) -> Router {
+fn router(app: App, password: Arc<Password>) -> Router {
     Router::new()
         .route("/", get(|| async { page() }))
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_str!("app.js")) }))
@@ -140,6 +147,11 @@ fn router(app: App, password: String) -> Router {
         .route("/ws", get(ws))
         .route("/api/state", get(state))
         .route("/api/network", get(network))
+        .route("/api/network/ethernet", put(access::put_ethernet))
+        .route("/api/network/wifi", get(access::wifi_scan).post(access::wifi_join))
+        .route("/api/password", put(access::set_password))
+        .route("/api/signals", put(set_signals))
+        .route("/api/marks/{name}", put(update_mark))
         .route("/api/control", post(control))
         .route("/api/take", post(take))
         .route("/api/preview", post(preview_content))
@@ -167,7 +179,7 @@ fn router(app: App, password: String) -> Router {
         .route("/api/snapshots/{name}", get(backup::download_snapshot).delete(backup::delete_snapshot))
         .route("/api/snapshots/{name}/restore", post(backup::restore_snapshot))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
-        .layer(middleware::from_fn_with_state(Arc::new(password), guard))
+        .layer(middleware::from_fn_with_state(password, guard))
         .with_state(app)
 }
 
@@ -188,7 +200,7 @@ fn asset(content_type: &'static str, body: &'static str) -> Response {
 /// Cross-site: a web page open in the DJ's browser could otherwise send commands to the Pi
 /// using the browser's access (CSRF), or open the live websocket. Browsers send `Origin`
 /// on those requests; it must name this host. Scripts and score feeds send no `Origin`.
-async fn guard(State(password): State<Arc<String>>, headers: HeaderMap, req: Request, next: Next) -> Response {
+async fn guard(State(password): State<Arc<Password>>, headers: HeaderMap, req: Request, next: Next) -> Response {
     if let Some(origin) = headers.get(header::ORIGIN) {
         let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
         let from = origin.to_str().ok().and_then(|o| o.split_once("://")).map_or("", |(_, h)| h);
@@ -196,17 +208,13 @@ async fn guard(State(password): State<Arc<String>>, headers: HeaderMap, req: Req
             return (StatusCode::FORBIDDEN, "cross-site request refused").into_response();
         }
     }
-    if password.is_empty() {
-        return next.run(req).await;
-    }
-    let ok = headers
+    let given = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Basic "))
         .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
-        .and_then(|d| String::from_utf8(d).ok())
-        .is_some_and(|cred| cred.split_once(':').is_some_and(|(_, p)| p == password.as_str()));
-    if ok {
+        .and_then(|d| String::from_utf8(d).ok());
+    if password.accepts(given.as_deref().and_then(|c| c.split_once(':')).map(|(_, p)| p)) {
         next.run(req).await
     } else {
         (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Basic realm=\"HRV Laser\"")], "password required").into_response()
@@ -239,6 +247,10 @@ struct StateView {
     patterns: &'static [&'static str],
     animations: &'static [&'static str],
     media: Vec<String>,
+    /// Whether the panel asks for a password, and where it was set.
+    password: access::PasswordView,
+    /// The colour channels free for signals (by name), empty unless the output is the Helios.
+    signal_channels: Vec<&'static str>,
     /// Text defaults from the config, which per-item letter height and speed adjust.
     text: crate::source::TextConfig,
 }
@@ -252,6 +264,8 @@ async fn state(State(app): State<App>) -> ApiResult<Json<StateView>> {
         animations: anim::NAMES,
         text: app.cfg.text.clone(),
         media: media_files(&app.store)?,
+        password: access::PasswordView::of(&app.password),
+        signal_channels: app.cfg.signal_channels().into_iter().map(|i| crate::signals::CHANNELS[i]).collect(),
     }))
 }
 
@@ -259,6 +273,8 @@ async fn state(State(app): State<App>) -> ApiResult<Json<StateView>> {
 struct NetworkView {
     #[serde(flatten)]
     network: crate::net::Report,
+    /// What the Ethernet port does; None when it isn't set up for it (`scripts/network-setup.sh`).
+    ethernet: Option<access::EthernetMode>,
     /// The browsers on the panel right now, this one among them.
     sessions: Vec<SessionView>,
 }
@@ -266,8 +282,62 @@ struct NetworkView {
 /// What the host's network looks like, and who else has the panel open. Gathering it reads
 /// files and may run `nmcli`, so it happens off the async threads and is cached briefly.
 async fn network(State(app): State<App>) -> ApiResult<Json<NetworkView>> {
-    let network = tokio::task::spawn_blocking(crate::net::cached).await?;
-    Ok(Json(NetworkView { network, sessions: app.sessions.view() }))
+    let (network, ethernet) = tokio::task::spawn_blocking(|| (crate::net::cached(), access::ethernet_mode())).await?;
+    Ok(Json(NetworkView { network, ethernet, sessions: app.sessions.view() }))
+}
+
+/// `PUT /api/signals`: what each spare colour channel sends (`crate::signals::Signals`).
+async fn set_signals(State(app): State<App>, Json(s): Json<crate::signals::Signals>) -> ApiResult<StatusCode> {
+    s.check(app.cfg.output.pps)?;
+    let free = app.cfg.signal_channels();
+    for (i, (name, sig)) in crate::signals::CHANNELS.iter().zip(s.channels()).enumerate() {
+        if sig.is_some() && !free.contains(&i) {
+            return Err(anyhow!("{name} isn't free for a signal: it carries the laser, or this output has no colour channels").into());
+        }
+    }
+    app.store.update(|show| {
+        show.settings.signals = s;
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /api/marks/{name}`: what changes on the named map mark; anything left out stays.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarkUpdate {
+    x: Option<f32>,
+    y: Option<f32>,
+    on: Option<bool>,
+}
+
+/// Moves or switches the named mark (a fox, say) on every map item that has one, in groups
+/// too: how a scorekeeping feed shows a fox found or moved. Items rebuild on air at once.
+async fn update_mark(State(app): State<App>, Path(name): Path<String>, Json(u): Json<MarkUpdate>) -> ApiResult<Json<Vec<String>>> {
+    let changed = app.store.update(|show| {
+        let mut changed = Vec::new();
+        let items = show.items.iter_mut().chain(show.groups.iter_mut().flat_map(|g| g.items.iter_mut()));
+        for item in items {
+            if !matches!(item.content, Content::Pings { .. }) {
+                continue;
+            }
+            let mut list = item.content.marks();
+            let Some(m) = list.iter_mut().find(|m| m.name.eq_ignore_ascii_case(&name)) else { continue };
+            m.x = u.x.unwrap_or(m.x);
+            m.y = u.y.unwrap_or(m.y);
+            m.on = u.on.unwrap_or(m.on);
+            m.clamp();
+            if let Content::Pings { marks, booth, .. } = &mut item.content {
+                (*marks, *booth) = (Some(list), None);
+            }
+            changed.push(item.id.clone());
+        }
+        if changed.is_empty() {
+            bail!("no map has a mark called {name:?}");
+        }
+        Ok(changed)
+    })?;
+    Ok(Json(changed))
 }
 
 #[derive(Deserialize)]
@@ -285,6 +355,11 @@ enum Control {
     Offset { x: f32, y: f32 },
     Flip { axis: Axis },
     Swap,
+    /// `{"action": "rotate", "degrees": -2.5}`
+    Rotate { degrees: f32 },
+    /// `{"action": "zone", "left": -1, "right": 1, "bottom": -0.2, "top": 1}` (the scan field
+    /// is −1..1 each way; the laser is off outside the zone)
+    Zone { left: f32, right: f32, bottom: f32, top: f32 },
     /// `{"action": "distort", "which": "keystone_v", "value": 0.1}`
     Distort { which: Distortion, value: f32 },
     /// `{"action": "calibration", "op": "save"}` (or revert, forget)
@@ -319,6 +394,8 @@ async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<St
         Control::Offset { x, y } => Command::Offset(x, y),
         Control::Flip { axis } => Command::Flip(axis),
         Control::Swap => Command::Swap,
+        Control::Rotate { degrees } => Command::Rotate(degrees),
+        Control::Zone { left, right, bottom, top } => Command::Zone(left, right, bottom, top),
         Control::Distort { which, value } => Command::Distort(which, value),
         Control::Calibration { op } => Command::Calibration(op),
         Control::Shift { us } => {
@@ -490,9 +567,27 @@ fn clean_content(content: &mut Content) -> anyhow::Result<()> {
             *speed = speed.map(clamp_speed);
             *top = (*top).clamp(1, 10);
         }
-        Content::Pings { booth: Some(b), .. } => {
-            let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
-            (b.x, b.y) = (unit(b.x), unit(b.y));
+        Content::Pings { .. } => {
+            // Saved as a list from now on, whichever way it came in.
+            let mut list = content.marks();
+            if list.len() > pings::MAX_MARKS {
+                bail!("a map takes {} marks at most", pings::MAX_MARKS);
+            }
+            let mut seen = std::collections::HashSet::new();
+            for m in &mut list {
+                m.clamp();
+                if !m.name.trim().is_empty() {
+                    m.name = clean_text(&m.name, NAME_MAX, false, "mark name")?;
+                } else {
+                    m.name.clear();
+                }
+                if !m.name.is_empty() && !seen.insert(m.name.to_lowercase()) {
+                    bail!("two marks are called {:?}: a name has to find just one", m.name);
+                }
+            }
+            if let Content::Pings { marks, booth, .. } = content {
+                (*marks, *booth) = (Some(list), None);
+            }
         }
         Content::Cw { text, wpm, .. } => {
             *text = clean_text(text, TEXT_MAX, false, "text")?.to_uppercase();
@@ -519,8 +614,8 @@ fn check_content(app: &App, content: &Content, show: &Show, in_group: bool) -> a
             }
             return Ok(());
         }
-        Content::Svg { file } | Content::Trace { file, .. } | Content::Pings { file, .. } if !app.store.media_path(file)?.exists() => {
-            bail!("no media file {file:?}; upload it first")
+        c if c.media_file().is_some_and(|f| !app.store.media_path(f).is_ok_and(|p| p.exists())) => {
+            bail!("no media file {:?}; upload it first", c.media_file().unwrap_or_default())
         }
         Content::Animation { name } => {
             anim::build(name)?;
@@ -865,7 +960,7 @@ async fn delete_entry(State(app): State<App>, Path((id, name)): Path<(String, St
 fn media_files(store: &ShowStore) -> anyhow::Result<Vec<String>> {
     let mut names: Vec<String> = std::fs::read_dir(store.media_dir())?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.to_lowercase().ends_with(".svg"))
+        .filter(|n| { let n = n.to_lowercase(); n.ends_with(".svg") || n.ends_with(".ild") })
         .collect();
     names.sort();
     Ok(names)
@@ -873,6 +968,12 @@ fn media_files(store: &ShowStore) -> anyhow::Result<Vec<String>> {
 
 async fn list_media(State(app): State<App>) -> ApiResult<Json<Vec<String>>> {
     Ok(Json(media_files(&app.store)?))
+}
+
+/// Only ILDA files that read cleanly and stay within the limits.
+pub(crate) fn check_ilda(name: &str, data: &[u8]) -> anyhow::Result<()> {
+    crate::source::ilda::parse(data).with_context(|| format!("{name} isn't a usable ILDA file"))?;
+    Ok(())
 }
 
 /// Only SVGs the laser can actually draw, at a detail it can keep up with.
@@ -890,9 +991,11 @@ async fn upload_media(State(app): State<App>, mut form: Multipart) -> ApiResult<
     while let Some(field) = form.next_field().await? {
         let Some(orig) = field.file_name().map(str::to_string) else { continue };
         let data: Bytes = field.bytes().await?;
-        let stem = orig.rsplit_once('.').map_or(orig.as_str(), |(s, _)| s);
-        let name = format!("{}.svg", if slug(stem).is_empty() { "drawing".into() } else { slug(stem) });
-        check_svg(&app, &orig, &data)?;
+        let (stem, ext) = orig.rsplit_once('.').unwrap_or((orig.as_str(), ""));
+        let ilda = ext.eq_ignore_ascii_case("ild");
+        let stem = if slug(stem).is_empty() { "drawing".to_string() } else { slug(stem) };
+        let name = format!("{stem}.{}", if ilda { "ild" } else { "svg" });
+        if ilda { check_ilda(&orig, &data)? } else { check_svg(&app, &orig, &data)? }
         std::fs::write(app.store.media_path(&name)?, &data)?;
         return Ok(Json(name));
     }
@@ -900,7 +1003,7 @@ async fn upload_media(State(app): State<App>, mut form: Multipart) -> ApiResult<
 }
 
 async fn delete_media(State(app): State<App>, Path(name): Path<String>) -> ApiResult<StatusCode> {
-    users(&app.store.read(), |c| matches!(c, Content::Svg { file } | Content::Trace { file, .. } | Content::Pings { file, .. } if *file == name))?;
+    users(&app.store.read(), |c| c.media_file() == Some(name.as_str()))?;
     std::fs::remove_file(app.store.media_path(&name)?).with_context(|| format!("no media file {name:?}"))?;
     Ok(StatusCode::NO_CONTENT)
 }

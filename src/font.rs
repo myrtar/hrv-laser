@@ -1,7 +1,8 @@
 //! Single-stroke (Hershey) font. Each glyph is a handful of open polylines, which is
 //! what a laser wants: outline fonts would trace every letter twice.
 //!
-//! Data: assets/hershey (see NOTICE there for the required acknowledgements).
+//! Data: assets/hershey (see NOTICE there for the required acknowledgements), and our own
+//! laser font in assets/laser.
 
 use std::sync::OnceLock;
 
@@ -101,85 +102,25 @@ impl StrokeFont {
 
 /// The laser font: capitals, digits and ASCII symbols, drawn for scanning speed. Same
 /// cap height (21 units) and advance widths as the Hershey font, so layouts don't change.
-///
-/// Each glyph is `(char, advance, drawing)`. Drawings: `M x y` starts a stroke, `L x y ..`
-/// draws lines, `A cx cy rx ry from to` an elliptical arc (degrees, counterclockwise when
-/// `to` > `from`) in steps of at most 30°, under the optimizer's corner angle so curves
-/// cost no pauses, and `D x y` a dot (a tiny stroke). `~c` mirrors glyph `c` left to
-/// right, `@c` turns it half round. Units: y up from the baseline, x from the pen.
-const LASER: &[(char, f32, &str)] = &[
-    (' ', 16.0, ""),
-    ('A', 18.0, "M 1 0 L 9 21 L 17 0 M 4 7 L 14 7"),
-    ('B', 21.0, "M 4 11 L 12 11 A 12 16 5 5 -90 90 L 4 21 L 4 0 L 13 0 A 13 5.5 5 5.5 -90 90"),
-    ('C', 21.0, "A 10.5 10.5 7.5 10.5 40 320"),
-    ('D', 21.0, "M 4 0 L 4 21 L 10 21 A 10 10.5 8 10.5 90 -90 L 4 0"),
-    ('E', 19.0, "M 17 21 L 4 21 L 4 0 L 17 0 M 4 11 L 13 11"),
-    ('F', 18.0, "M 17 21 L 4 21 L 4 0 M 4 11 L 13 11"),
-    ('G', 21.0, "A 10.5 10.5 7.5 10.5 45 360 L 12 10.5"),
-    ('H', 22.0, "M 4 21 L 4 0 M 4 11 L 18 11 M 18 21 L 18 0"),
-    ('I', 8.0, "M 4 0 L 4 21"),
-    ('J', 16.0, "M 12 21 L 12 6 A 7 6 5 6 0 -180"),
-    ('K', 21.0, "M 4 21 L 4 0 M 18 21 L 5 11 L 18 0"),
-    ('L', 17.0, "M 4 21 L 4 0 L 16 0"),
-    ('M', 24.0, "M 4 0 L 4 21 L 12 6 L 20 21 L 20 0"),
-    ('N', 22.0, "M 4 0 L 4 21 L 18 0 L 18 21"),
-    ('O', 22.0, "A 11 10.5 8 10.5 0 360"),
-    ('P', 21.0, "M 4 0 L 4 21 L 13 21 A 13 15.5 5 5.5 90 -90 L 4 10"),
-    ('Q', 22.0, "A 11 10.5 8 10.5 -60 300 L 19 -2"),
-    ('R', 21.0, "M 4 0 L 4 21 L 13 21 A 13 15.5 5 5.5 90 -90 L 4 10 L 18 0"),
-    ('S', 20.0, "A 10 15.75 6.5 5.25 20 270 A 10 5.25 6.5 5.25 90 -160"),
-    ('T', 16.0, "M 1 21 L 15 21 L 8 21 L 8 0"),
-    ('U', 22.0, "M 4 21 L 4 7 A 11 7 7 7 180 360 L 18 21"),
-    ('V', 18.0, "M 1 21 L 9 0 L 17 21"),
-    ('W', 24.0, "M 2 21 L 7 0 L 12 12 L 17 0 L 22 21"),
-    ('X', 20.0, "M 3 21 L 17 0 M 17 21 L 3 0"),
-    ('Y', 18.0, "M 1 21 L 9 10 L 9 0 M 17 21 L 9 10"),
-    ('Z', 20.0, "M 3 21 L 17 21 L 3 0 L 17 0"),
-    ('0', 20.0, "A 10 10.5 6.5 10.5 0 360"),
-    ('1', 20.0, "M 6 17 L 10 21 L 10 0"),
-    ('2', 20.0, "A 10 15 6.5 6 160 -20 L 3 0 L 17 0"),
-    ('3', 20.0, "A 10 15.75 6 5.25 150 -90 A 10 5.25 6.5 5.25 90 -150"),
-    ('4', 20.0, "M 14 0 L 14 21 L 3 6 L 18 6"),
-    ('5', 20.0, "M 16 21 L 5 21 L 4.5 11 A 10 6.5 6.5 6.5 135 -150"),
-    ('6', 20.0, "A 10 10.5 6.5 10.5 60 270 A 10 6.5 6.5 6.5 270 560"),
-    ('7', 20.0, "M 3 21 L 17 21 L 8 0"),
-    ('8', 20.0, "A 10 5.25 6.5 5.25 90 450 A 10 15.75 5.5 5.25 270 -90"),
-    ('9', 20.0, "@6"),
-    ('!', 10.0, "M 5 21 L 5 7 D 5 0.5"),
-    ('"', 16.0, "M 6 21 L 6 15 M 10 21 L 10 15"),
-    ('#', 21.0, "M 8 18 L 7 3 M 14 18 L 13 3 M 4 14 L 17 14 M 4 7 L 17 7"),
-    ('$', 20.0, "A 10 15.75 6.5 5.25 20 270 A 10 5.25 6.5 5.25 90 -160 M 10 24 L 10 -3"),
-    ('%', 24.0, "M 18 21 L 6 0 D 7 17 D 17 4"),
-    ('&', 26.0, "M 19 0 L 8.03 14.17 A 10.5 17 3.5 4 225 -45 L 5.3 7.7 A 8.5 4.5 4.5 4.5 135 330 L 18 9"),
-    ('\'', 10.0, "M 5 21 L 5 15"),
-    ('(', 14.0, "A 15 9 10 16 120 240"),
-    (')', 14.0, "~("),
-    ('*', 16.0, "M 8 15 L 8 3 M 3 12 L 13 6 M 3 6 L 13 12"),
-    ('+', 26.0, "M 13 16 L 13 2 M 6 9 L 20 9"),
-    (',', 8.0, "M 5 2 L 3 -3"),
-    ('-', 26.0, "M 7 9 L 19 9"),
-    ('.', 8.0, "D 4 0.5"),
-    ('/', 22.0, "M 19 23 L 3 -3"),
-    (':', 8.0, "D 4 12 D 4 0.5"),
-    (';', 8.0, "D 4 12 M 5 2 L 3 -3"),
-    ('<', 24.0, "M 19 16 L 5 9 L 19 2"),
-    ('=', 26.0, "M 6 12 L 20 12 M 6 6 L 20 6"),
-    ('>', 24.0, "~<"),
-    ('?', 18.0, "A 9 15.5 6 5.5 160 -70 L 9 6 D 9 0.5"),
-    ('@', 27.0, "A 13.5 10.5 4 4.5 0 360 L 17.5 7 A 13.5 10.5 10 10.5 -25 300"),
-    ('[', 14.0, "M 11 23 L 5 23 L 5 -5 L 11 -5"),
-    ('\\', 14.0, "M 1 23 L 13 -3"),
-    (']', 14.0, "~["),
-    ('^', 16.0, "M 3 13 L 8 21 L 13 13"),
-    ('_', 16.0, "M 0 -3 L 16 -3"),
-    ('`', 8.0, "M 3 21 L 5 17"),
-    ('{', 14.0, "M 10 24 L 8 23 L 7 21 L 7 12 L 4 9 L 7 6 L 7 -3 L 8 -5 L 10 -6"),
-    ('|', 8.0, "M 4 23 L 4 -5"),
-    ('}', 14.0, "~{"),
-    ('~', 24.0, "M 3 7 L 5 10 L 8 11 L 12 9 L 16 7 L 19 8 L 21 11"),
-];
+/// The glyphs and their drawing language: assets/laser (README.md there).
+const LASER: &str = include_str!("../assets/laser/laser.font");
 
-/// Turns a `LASER` drawing into strokes (`table` for `~` and `@`).
+/// The glyph table from `LASER`: (character, advance, drawing), one a line, tab-separated.
+fn laser_table() -> Vec<(char, f32, &'static str)> {
+    LASER
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with("//"))
+        .map(|l| {
+            let mut f = l.splitn(3, '\t');
+            let name = f.next().unwrap_or_default();
+            let c = if name == "space" { ' ' } else { name.chars().next().expect("a character") };
+            let advance = f.next().and_then(|a| a.trim().parse().ok()).unwrap_or_else(|| panic!("advance for {name:?}"));
+            (c, advance, f.next().unwrap_or("").trim())
+        })
+        .collect()
+}
+
+/// Turns a laser-font drawing into strokes (`table` for `~` and `@`).
 fn draw_design(src: &str, advance: f32, table: &[(char, f32, &str)]) -> Vec<Vec<Vec2>> {
     if let Some(rest) = src.strip_prefix('~').or_else(|| src.strip_prefix('@')) {
         let of = rest.chars().next().unwrap();
@@ -227,7 +168,7 @@ fn draw_design(src: &str, advance: f32, table: &[(char, f32, &str)]) -> Vec<Vec<
                 flush(cmd, &mut nums, &mut strokes);
                 cmd = tok.chars().next().unwrap();
             }
-            n => nums.push(n.parse().expect("number in a LASER drawing")),
+            n => nums.push(n.parse().expect("number in a laser-font drawing")),
         }
     }
     flush(cmd, &mut nums, &mut strokes);
@@ -321,8 +262,9 @@ impl StrokeFont {
 
     fn laser_with(condense: f32) -> Self {
         let mut glyphs: Vec<Option<Glyph>> = (0..95).map(|_| None).collect();
-        for &(c, advance, design) in LASER {
-            let mut strokes = draw_design(design, advance, LASER);
+        let table = laser_table();
+        for &(c, advance, design) in &table {
+            let mut strokes = draw_design(design, advance, &table);
             if c.is_ascii_alphanumeric() {
                 for p in strokes.iter_mut().flatten() {
                     p.x = advance / 2.0 + (p.x - advance / 2.0) * condense;

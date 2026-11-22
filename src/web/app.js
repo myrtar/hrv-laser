@@ -125,12 +125,25 @@ function boardTitle(id) {
   return b ? b.title : id;
 }
 
+/** The show's media by type: SVG drawings, and ILDA (.ild) animations. */
+const svgs = () => state.media.filter((m) => m.toLowerCase().endsWith('.svg'));
+const ilds = () => state.media.filter((m) => m.toLowerCase().endsWith('.ild'));
+/** What a media file plays as. */
+const mediaContent = (name) => (name.toLowerCase().endsWith('.ild') ? { kind: 'ilda', file: name } : { kind: 'svg', file: name });
+
 function contentLabel(c) {
   switch (c.kind) {
     case 'text': case 'marquee': return c.text.replace(/\n/g, ' | ');
     case 'svg': return c.file;
+    case 'ilda': return c.file;
     case 'cw': return `CW ${c.wpm || 15} wpm: ${c.text}`;
-    case 'pings': return 'pings on ' + c.file + (c.booth ? ' + booth' : '');
+    case 'pings': {
+      const on = pingsMarks(c).filter((m) => m.on !== false);
+      const n = (k) => on.filter((m) => m.marker === k).length;
+      const parts = [[n('fox'), 'fox', 'foxes'], [n('decoy'), 'decoy', 'decoys']].filter(([k]) => k).map(([k, a, b]) => `${k} ${k === 1 ? a : b}`);
+      if (n('shield') + n('dot')) parts.push('booth');
+      return parts.length ? `pings on ${c.file}: ${parts.join(', ')}` : `map ${c.file}`;
+    }
     case 'trace': return 'trace ' + c.file;
     case 'animation': return 'animation ' + c.name;
     case 'pattern': return 'pattern ' + c.name;
@@ -155,6 +168,8 @@ async function refresh(fromTimer) {
   const json = JSON.stringify([next.show, next.media]);
   state = next;
   renderNow(next.now);
+  renderPassword(next.password);
+  renderSignals();
   if (json === showJson || dragging) return;
   const typing = document.activeElement && document.activeElement.closest('.panel') &&
     /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
@@ -232,7 +247,15 @@ const ICONS = {
   stop: '<rect x="5.5" y="5.5" width="13" height="13" rx="1.5"/>',
   prev: '<rect x="5" y="5" width="2.5" height="14" rx="1"/><path d="M19 5v14L8.5 12z"/>',
   next: '<rect x="16.5" y="5" width="2.5" height="14" rx="1"/><path d="M5 5v14l10.5-7z"/>',
+  pencil: '<path d="M15.2 4.3l4.5 4.5L8.9 19.6 3.6 20.4l.8-5.3z"/><path d="M13.6 5.9l4.5 4.5" style="stroke:var(--card);stroke-width:1.4"/>',
 };
+
+/** A small button showing just an icon, named for screen readers and on hover. */
+function iconButton(name, label, onclick) {
+  const b = h('button', { class: 'icon', onclick });
+  setIcon(b, name, label);
+  return b;
+}
 /** Puts an icon on a button (drawn, so phones don't swap in a colour emoji). 'playpause'
  *  is the U+23EF character instead, held to its text form. */
 function setIcon(btn, name, label) {
@@ -388,7 +411,7 @@ function showRest(pct) {
 
 // ---------- playlist ----------
 
-const KIND_NAMES = { text: 'Text', marquee: 'Marquee', cw: 'CW', pings: 'Pings', countdown: 'Countdown', leaders: 'Leaders', leaderboard: 'Participants rank', svg: 'SVG', trace: 'Trace', animation: 'Animation', pattern: 'Pattern', group: 'Group' };
+const KIND_NAMES = { text: 'Text', marquee: 'Marquee', cw: 'CW', pings: 'Pings', countdown: 'Countdown', leaders: 'Leaders', leaderboard: 'Participants rank', svg: 'SVG', ilda: 'ILDA', trace: 'Trace', animation: 'Animation', pattern: 'Pattern', group: 'Group' };
 
 /** API base for the main playlist (group null) or a group's members. */
 const listPath = (group) => (group ? `/api/groups/${encodeURIComponent(group)}` : '/api');
@@ -492,10 +515,12 @@ function renderList(list, items, group) {
       h('div', { class: 'acts' },
         ppButton(item, group),
         h('button', {
-          title: item.enabled ? 'Skip it' : 'Put it back',
+          class: 'switch', role: 'switch', 'aria-checked': String(!!item.enabled),
+          title: item.enabled ? 'In the cycle: tap to skip it' : 'Skipped: tap to put it back',
+          'aria-label': 'In the cycle',
           onclick: () => act(() => api('PUT', path, Object.assign({}, item, { enabled: !item.enabled }))),
-        }, item.enabled ? 'On' : 'Off'),
-        h('button', { onclick: () => openEditor(item, group) }, 'Edit'),
+        }, h('span', { class: 'knob' })),
+        iconButton('pencil', 'Edit', () => openEditor(item, group)),
         h('button', {
           title: 'Delete',
           onclick: () => { if (confirm('Delete this item?')) act(() => api('DELETE', path)); },
@@ -577,7 +602,7 @@ function renderGroups() {
 }
 
 // New items show for 5 s; marquees, boards, traces and groups run until they're done.
-const DEFAULT_SECONDS = { text: 5, marquee: 0, cw: 0, pings: 20, countdown: 5, leaders: 0, leaderboard: 0, svg: 5, trace: 0, animation: 5, pattern: 5, group: 0 };
+const DEFAULT_SECONDS = { text: 5, marquee: 0, cw: 0, pings: 20, countdown: 5, leaders: 0, leaderboard: 0, svg: 5, ilda: 0, trace: 0, animation: 5, pattern: 5, group: 0 };
 
 /** What each animation is, for the editor and Take tab. */
 const ANIMATION_NOTES = {
@@ -691,35 +716,40 @@ function kindFields(kind, c) {
       return [h('label', {}, 'Scrolling text', h('input', { name: 'text', required: true, value: c.text || '' })),
         heightSlider(c), speedSlider(c, false), placeSlider(c)];
     case 'pings': {
-      const b = c.booth || { x: 0.5, y: 0.5, marker: 'shield' };
-      const pct = (v) => Math.round(v * 100);
-      return state.media.length
-        ? [h('label', {}, 'Map (a closed outline, e.g. the venue floorplan)', h('select', { name: 'file' }, options(state.media, c.file))),
-          h('small', {}, 'A ping pops up somewhere inside the outline every 1.5–2 s while the item is up.'),
-          h('fieldset', { class: 'fx' },
-            h('legend', {}, 'Contest booth'),
-            h('label', { class: 'chk' }, h('input', { type: 'checkbox', name: 'booth_on', checked: !!c.booth }), 'Mark the booth on the map'),
-            h('label', {}, 'Marker', h('select', { name: 'booth_marker' }, options(['shield', 'dot'], b.marker, ['Club shield', 'Dot']))),
-            lookSlider('booth_x', 'Across', pct(b.x), 0, 100, (v) => `${v}% from the left`, 1),
-            lookSlider('booth_y', 'Up', pct(b.y), 0, 100, (v) => `${v}% from the bottom`, 1))]
-        : [h('p', { class: 'hint' }, 'No drawings yet: upload the floorplan on the Media tab.')];
+      if (!svgs().length) return [h('p', { class: 'hint' }, 'No drawings yet: upload the floorplan on the Media tab.')];
+      const list = h('div', { class: 'marks' });
+      const add = h('button', { type: 'button' }, '+ Add a mark');
+      const grow = () => { add.disabled = list.children.length >= MAX_MARKS; };
+      add.onclick = () => { list.append(markRow({ marker: 'fox', x: 0.5, y: 0.5 }, grow)); grow(); updatePreview(); };
+      list.append(...pingsMarks(c).map((m) => markRow(m, grow)));
+      grow();
+      return [h('label', {}, 'Map (a closed outline, e.g. the venue floorplan)', h('select', { name: 'file' }, options(svgs(), c.file))),
+        h('small', {}, 'A ping pops up every 1.5–2 s, the foxes and decoys taking turns: a fox at its spot, a decoy anywhere inside the outline. The shield and dot stay drawn.'),
+        h('fieldset', { class: 'fx' }, h('legend', {}, 'Marks on the map'), list, h('div', { class: 'row' }, add),
+          h('small', {}, 'A name lets the scorekeeping find a mark later (PUT /api/marks/{name}): move a fox, or switch it off once found.'))];
     }
     case 'cw':
       return [h('label', {}, 'Text to send', h('input', { name: 'text', required: true, value: c.text || '', placeholder: 'CQ CQ DE K0HRV' })),
         h('label', {}, 'Speed (WPM)', h('input', { name: 'wpm', type: 'number', min: 5, max: 60, step: 1, value: c.wpm || 15 }),
           h('small', {}, 'standard timing (PARIS): one dit = 1.2 / WPM seconds'))];
     case 'svg':
-      return state.media.length
-        ? [h('label', {}, 'Drawing', h('select', { name: 'file' }, options(state.media, c.file)))]
+      return svgs().length
+        ? [h('label', {}, 'Drawing', h('select', { name: 'file' }, options(svgs(), c.file)))]
         : [h('p', { class: 'hint' }, 'No drawings yet: upload one on the Media tab.')];
+    case 'ilda':
+      return ilds().length
+        ? [h('label', {}, 'ILDA file', h('select', { name: 'file' }, options(ilds(), c.file))),
+          h('label', {}, 'Frames a second', h('input', { name: 'fps', type: 'number', min: 1, max: 120, step: 1, value: c.fps || 30 }),
+            h('small', {}, 'ILDA files don\'t say how fast they play; 30 is common. Seconds 0 = one pass through, then on.'))]
+        : [h('p', { class: 'hint' }, 'No ILDA files yet: upload a .ild on the Media tab.')];
     case 'pattern':
       return [h('label', {}, 'Pattern', h('select', { name: 'name' }, options(state.patterns, c.name)))];
     case 'animation':
       return [h('label', {}, 'Animation', h('select', { name: 'name' },
         options(state.animations, c.name, state.animations.map((a) => `${a} — ${ANIMATION_NOTES[a] || ''}`))))];
     case 'trace':
-      return state.media.length
-        ? [h('label', {}, 'Drawing', h('select', { name: 'file' }, options(state.media, c.file))),
+      return svgs().length
+        ? [h('label', {}, 'Drawing', h('select', { name: 'file' }, options(svgs(), c.file))),
           h('label', {}, 'Seconds to draw it (then it holds 2.5 s)', h('input', { name: 'trace_seconds', type: 'number', min: 1, step: 0.5, value: c.seconds || 8 }))]
         : [h('p', { class: 'hint' }, 'No drawings yet: upload one on the Media tab.')];
     case 'countdown':
@@ -775,6 +805,53 @@ function collectContent() {
   return c;
 }
 
+// ---- map marks (pings) ----
+
+const MAX_MARKS = 16;
+const MARKERS = [['shield', 'Club shield'], ['dot', 'Dot'], ['decoy', 'Decoy'], ['fox', 'Fox']];
+
+/** A map item's marks; one saved before the list had a booth mark (maybe) and random pings. */
+function pingsMarks(c) {
+  if (c.marks) return c.marks;
+  return [...(c.booth ? [Object.assign({ marker: 'shield' }, c.booth)] : []), { marker: 'decoy', x: 0.5, y: 0.5 }];
+}
+
+/** One mark's controls: what it is, a name, on/off, and where (not for a decoy: it's random). */
+function markRow(m, changed) {
+  const pct = (v) => Math.round((v === undefined ? 0.5 : v) * 100);
+  const kind = h('select', { 'data-f': 'marker' }, ...MARKERS.map(([v, l]) => h('option', { value: v, selected: v === m.marker }, l)));
+  const at = h('div', { class: 'mark-at' },
+    lookSlider('', 'Across', pct(m.x), 0, 100, (v) => `${v}% from the left`, 1),
+    lookSlider('', 'Up', pct(m.y), 0, 100, (v) => `${v}% from the bottom`, 1));
+  const [x, y] = at.querySelectorAll('input');
+  x.dataset.f = 'x'; y.dataset.f = 'y';
+  const drop = h('button', { type: 'button', class: 'mark-drop', title: 'Remove this mark', 'aria-label': 'Remove this mark' }, '×');
+  const row = h('div', { class: 'mark' },
+    h('div', { class: 'row' },
+      kind,
+      h('input', { 'data-f': 'name', value: m.name || '', placeholder: 'Name (optional), e.g. Fox 1', maxlength: 40 }),
+      h('label', { class: 'chk', title: 'Off: not drawn, no pings (a fox found, or not on the air yet)' },
+        h('input', { type: 'checkbox', 'data-f': 'on', checked: m.on !== false }), 'On'),
+      drop),
+    at);
+  drop.onclick = () => { row.parentNode.removeChild(row); changed(); updatePreview(); };
+  const show = () => { at.hidden = kind.value === 'decoy'; };
+  kind.addEventListener('change', show);
+  show();
+  return row;
+}
+
+function collectMarks() {
+  return $$('#editor .marks .mark').map((row) => {
+    const f = (n) => row.querySelector(`[data-f=${n}]`);
+    const m = { marker: f('marker').value, x: Number(f('x').value) / 100, y: Number(f('y').value) / 100 };
+    const name = f('name').value.trim();
+    if (name) m.name = name;
+    if (!f('on').checked) m.on = false;
+    return m;
+  });
+}
+
 function collectKindContent() {
   const f = $('#editor');
   const kind = f.kind.value;
@@ -787,15 +864,10 @@ function collectKindContent() {
         height: lookValue('look_height', state.text.height), speed: lookValue('look_speed', state.text.speed), y: placeValue(),
       };
     case 'svg': return { kind, file: val('file') };
+    case 'ilda': return { kind, file: val('file'), fps: Number(val('fps')) || 30 };
     case 'pattern': return { kind, name: val('name') };
     case 'cw': return { kind, text: val('text'), wpm: Number(val('wpm')) || 15 };
-    case 'pings': {
-      const f = $('#editor').elements;
-      const booth = f.booth_on && f.booth_on.checked
-        ? { x: Number(f.booth_x.value) / 100, y: Number(f.booth_y.value) / 100, marker: f.booth_marker.value }
-        : null;
-      return booth ? { kind, file: val('file'), booth } : { kind, file: val('file') };
-    }
+    case 'pings': return { kind, file: val('file'), marks: collectMarks() };
     case 'animation': return { kind, name: val('name') };
     case 'trace': return { kind, file: val('file'), seconds: Number(val('trace_seconds')) || 8 };
     case 'countdown': return { kind, event: val('event'), after_text: val('after_text') || 'COMPLETE' };
@@ -934,7 +1006,8 @@ function renderTake() {
   $('#pattern-chips').replaceChildren(...state.patterns.map((p) =>
     chip(p === 'ilda' ? 'ILDA test' : p, () => takeContent({ kind: 'pattern', name: p }), p === 'ilda' ? 'accent' : '')));
   const chips = [];
-  state.media.forEach((m) => {
+  ilds().forEach((m) => chips.push(chip('▶ ' + m, () => takeContent({ kind: 'ilda', file: m }))));
+  svgs().forEach((m) => {
     chips.push(chip('✎ ' + m, () => takeContent({ kind: 'svg', file: m })));
     chips.push(chip('✍ trace ' + m, () => takeContent({ kind: 'trace', file: m, seconds: 8 })));
     chips.push(chip('📡 pings on ' + m, () => takeContent({ kind: 'pings', file: m })));
@@ -1066,7 +1139,7 @@ function renderMedia() {
   const box = $('#media');
   box.replaceChildren();
   state.media.forEach((name) => {
-    const content = { kind: 'svg', file: name };
+    const content = mediaContent(name);
     const prev = h('div', { class: 'preview' });
     svgPreview(prev, content);
     box.append(h('div', { class: 'card' },
@@ -1074,7 +1147,7 @@ function renderMedia() {
       h('b', { title: name }, name),
       h('div', { class: 'row' },
         h('button', { class: 'small', onclick: () => takeContent(content) }, 'Take'),
-        h('button', { class: 'small', onclick: () => act(() => api('POST', '/api/items', { seconds: 10, content }), 'Added to playlist') }, '+ Playlist'),
+        h('button', { class: 'small', onclick: () => act(() => api('POST', '/api/items', { seconds: content.kind === 'ilda' ? 0 : 10, content }), 'Added to playlist') }, '+ Playlist'),
         h('button', {
           class: 'small',
           onclick: () => { if (confirm(`Delete ${name}?`)) act(() => api('DELETE', `/api/media/${encodeURIComponent(name)}`)); },
@@ -1147,6 +1220,170 @@ async function renderNetwork() {
     net.manager ? null : h('p', { class: 'hint' }, 'No NetworkManager on this host, so there is no DHCP lease to read; the rest comes from the kernel.'),
   ];
   box.replaceChildren(...parts.filter(Boolean));
+  renderEthernet(net.ethernet);
+}
+
+/** The Ethernet port's mode, or a note that it isn't set up for switching. */
+function renderEthernet(mode) {
+  const busy = $('#ethernet').dataset.busy === '1';
+  $$('#ethernet input[name=eth]').forEach((r) => {
+    r.disabled = !mode || busy;
+    if (!busy) r.checked = r.value === mode;
+  });
+  $('#eth-note').textContent = !mode
+    ? 'Not set up on this host: run scripts/network-setup.sh on the Pi once (pi-helios-setup.sh does).'
+    : mode === 'share'
+      ? 'Sharing: the Pi is 10.42.0.1 on this port. Switch to Join before plugging it into a venue\'s network, or it will hand out addresses there too.'
+      : 'Joining: it takes an address from the network it\'s plugged into. Switch back to Share for a laptop plugged straight in.';
+}
+
+function wireNetwork() {
+  $$('#ethernet input[name=eth]').forEach((r) => {
+    r.addEventListener('change', () => {
+      const box = $('#ethernet');
+      box.dataset.busy = '1';
+      act(async () => {
+        try {
+          await api('PUT', '/api/network/ethernet', { mode: r.value });
+        } finally {
+          box.dataset.busy = '';
+          renderNetwork();
+        }
+      }, r.value === 'share' ? 'Ethernet: sharing' : 'Ethernet: joining');
+    });
+  });
+  const form = $('#wifi-join');
+  $('#wifi-scan').onclick = () => act(async () => {
+    $('#wifi-scan').textContent = 'Looking…';
+    try {
+      const nets = await api('GET', '/api/network/wifi');
+      form.ssid.replaceChildren(...nets.map((n) => h('option', { value: n.ssid },
+        `${n.ssid} (${n.signal}%${n.security ? '' : ', open'})${n.in_use ? ' · on it now' : ''}`)));
+      form.hidden = !nets.length;
+      if (!nets.length) toast('No networks in range');
+    } finally {
+      $('#wifi-scan').textContent = 'Find networks';
+    }
+  });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const ssid = form.ssid.value;
+    act(async () => {
+      const joined = await api('POST', '/api/network/wifi', { ssid, password: form.password.value });
+      form.password.value = '';
+      toast(`Joined ${ssid}${joined && joined.address ? ` at ${joined.address}` : ''}`, true);
+    });
+  });
+}
+
+// ---------- signal channels ----------
+
+const SIGNAL_MODES = [['off', 'Off'], ['on', 'Steady'], ['pwm', 'PWM'], ['morse', 'Morse'], ['data', 'Serial data']];
+/** The settings last drawn, so a refresh doesn't wipe what's being typed. */
+let signalsShown = null;
+
+/** One channel's controls, for the signal it has now (or off). */
+function signalRow(name, sig) {
+  const s = sig || { mode: 'off' };
+  const pct = (v) => Math.round((v === undefined ? 1 : v) * 100);
+  const field = (label, input, note) => h('label', {}, label, input, note ? h('small', {}, note) : null);
+  const num = (n, value, attrs) => h('input', Object.assign({ name: n, type: 'number', value }, attrs));
+  const fields = {
+    on: [field('Level %', num('level', pct(s.level), { min: 0, max: 100, step: 1 }))],
+    pwm: [field('Frequency (Hz)', num('hz', s.hz || 1000, { min: 0.1, step: 0.1 })),
+      field('Duty %', num('duty', pct(s.duty === undefined ? 0.5 : s.duty), { min: 0, max: 100, step: 1 })),
+      field('Level %', num('level', pct(s.level), { min: 0, max: 100, step: 1 }))],
+    morse: [field('Text', h('input', { name: 'text', value: s.text || 'CQ CQ DE K0HRV' })),
+      field('WPM', num('wpm', s.wpm || 20, { min: 1, max: 100, step: 1 })),
+      field('Level %', num('level', pct(s.level), { min: 0, max: 100, step: 1 }))],
+    data: [field('Message', h('input', { name: 'text', value: s.text || 'K0HRV' })),
+      field('Baud', num('baud', s.baud || 1200, { min: 1, step: 1 }), 'up to half the scan rate'),
+      field('Gap between repeats (ms)', num('gap_ms', s.gap_ms === undefined ? 100 : s.gap_ms, { min: 0, step: 10 })),
+      field('Level %', num('level', pct(s.level), { min: 0, max: 100, step: 1 })),
+      h('label', { class: 'chk' }, h('input', { type: 'checkbox', name: 'invert', checked: !!s.invert }), 'Invert (idle off)')],
+  };
+  const box = h('div', { class: 'row signal-fields' });
+  const mode = h('select', { name: 'mode' }, ...SIGNAL_MODES.map(([v, l]) => h('option', { value: v, selected: v === s.mode }, l)));
+  const show = () => box.replaceChildren(...(fields[mode.value] || []));
+  mode.addEventListener('change', show);
+  show();
+  return h('fieldset', { class: 'fx signal', 'data-channel': name },
+    h('legend', {}, name[0].toUpperCase() + name.slice(1)),
+    h('label', {}, 'Sends', mode), box);
+}
+
+/** A channel's controls as the API takes them; null = off. */
+function signalValue(fs) {
+  const v = (n) => { const el = fs.querySelector(`[name=${n}]`); return el ? el.value : undefined; };
+  const n = (k) => Number(v(k));
+  const level = n('level') / 100;
+  switch (v('mode')) {
+    case 'on': return { mode: 'on', level };
+    case 'pwm': return { mode: 'pwm', hz: n('hz'), duty: n('duty') / 100, level };
+    case 'morse': return { mode: 'morse', text: v('text'), wpm: n('wpm'), level };
+    case 'data': return { mode: 'data', text: v('text'), baud: n('baud'), gap_ms: n('gap_ms'), invert: fs.querySelector('[name=invert]').checked, level };
+    default: return null;
+  }
+}
+
+function renderSignals() {
+  const card = $('#signals');
+  if (!state.show) return;
+  const free = state.signal_channels || [];
+  const current = (state.show.settings && state.show.settings.signals) || {};
+  const key = JSON.stringify([free, current]);
+  if (key === signalsShown || card.contains(document.activeElement)) return;
+  signalsShown = key;
+  $('#signals-apply').hidden = !free.length;
+  $('#signal-rows').replaceChildren(...(free.length
+    ? free.map((c) => signalRow(c, current[c]))
+    : [h('p', { class: 'hint' }, 'None free: only the Helios has spare colour channels, and only those not listed in [helios] channels.')]));
+}
+
+function wireSignals() {
+  $('#signals').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const body = {};
+    $$('#signal-rows fieldset.signal').forEach((fs) => {
+      const s = signalValue(fs);
+      if (s) body[fs.dataset.channel] = s;
+    });
+    act(async () => {
+      await api('PUT', '/api/signals', body);
+      signalsShown = null;
+    }, Object.keys(body).length ? 'Signals on' : 'Signals off');
+  });
+}
+
+/** Whether the panel asks for a password, and where it was set. */
+function renderPassword(pw) {
+  if (!pw) return;
+  const st = $('#pw-state');
+  st.textContent = pw.set
+    ? (pw.source === 'config' ? 'Set in the config file ([web] password). Setting one here takes over from it.' : 'Set. The panel and API ask for it.')
+    : 'None: anyone on the network can drive the laser. Set one before the event.';
+  st.className = pw.set ? '' : 'warn';
+  $('#pw-off').hidden = !pw.set;
+}
+
+function wirePassword() {
+  const f = $('#password-form');
+  const set = (password, msg) => act(async () => {
+    await api('PUT', '/api/password', { password });
+    f.reset();
+    // The browser asks for the new password on its next request: reload into that now.
+    setTimeout(() => location.reload(), 900);
+  }, msg);
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const pw = f.password.value;
+    if (pw.length < 6) return toast('A password needs 6 characters or more');
+    if (pw !== f.again.value) return toast("The two don't match");
+    set(pw, 'Password set');
+  });
+  $('#pw-off').onclick = () => {
+    if (confirm('Turn the password off? Anyone on the network could then drive the laser.')) set('', 'Password off');
+  };
 }
 
 let netTimer = null;
@@ -1244,6 +1481,18 @@ function renderCal(cal) {
       showSlider(s);
     }
   });
+  const rot = $('#rotate');
+  if (document.activeElement !== $('input', rot) && !rot.dragging) {
+    $('input', rot).value = cal.rotate_deg || 0;
+    showRotation();
+  }
+  $$('#zone .slider').forEach((s) => {
+    const input = $('input', s);
+    if (document.activeElement !== input && !s.dragging) {
+      input.value = Math.round((cal[s.dataset.edge] ?? (s.dataset.edge.endsWith('left') || s.dataset.edge.endsWith('bottom') ? -1 : 1)) * 100);
+      showEdge(s);
+    }
+  });
   $('#cal-toml').textContent = '[calibration]\n' + Object.entries(cal).map(([k, v]) => `${k} = ${v}`).join('\n');
   const np = state.now || {};
   const st = $('#cal-state');
@@ -1255,6 +1504,18 @@ function renderCal(cal) {
     : 'A restart loads [calibration] from the config file') + ` for the ${output} output.`;
   $('#cal-revert').disabled = np.calibration_saved;
   $('#cal-forget').hidden = np.calibration_source !== 'show';
+}
+
+function showRotation() {
+  const v = Number($('#rotate input').value);
+  $('#rotate b').textContent = (v > 0 ? '+' : '') + v.toFixed(1) + '°';
+}
+
+/** A safety zone edge, as a share of the field from its centre. */
+function showEdge(s) {
+  const v = Number($('input', s).value);
+  const full = Math.abs(v) === 100 && (v > 0) === /right|top/.test(s.dataset.edge);
+  $('b', s).textContent = full ? 'field edge' : `${v > 0 ? '+' : ''}${v}%`;
 }
 
 function showSlider(s) {
@@ -1298,6 +1559,18 @@ function wireGeometry() {
   $('#cal-forget').onclick = () => {
     if (confirm('Forget the saved calibration and use the config file values?')) calOp('forget', 'Using the config file');
   };
+  const rot = $('#rotate'), rotInput = $('input', rot);
+  const sendRot = throttle(() => api('POST', '/api/control', { action: 'rotate', degrees: Number(rotInput.value) }).catch((e) => toast(e.message)), 80);
+  rotInput.addEventListener('input', () => { rot.dragging = true; showRotation(); sendRot(); });
+  rotInput.addEventListener('change', () => { rot.dragging = false; sendRot(); rotInput.blur(); });
+  const edges = () => Object.fromEntries($$('#zone .slider').map((s) => [s.dataset.edge.slice(5), Number($('input', s).value) / 100]));
+  const sendZone = throttle(() => api('POST', '/api/control', Object.assign({ action: 'zone' }, edges())).catch((e) => toast(e.message)), 80);
+  $$('#zone .slider').forEach((s) => {
+    const input = $('input', s);
+    input.addEventListener('input', () => { s.dragging = true; showEdge(s); sendZone(); });
+    input.addEventListener('change', () => { s.dragging = false; sendZone(); input.blur(); });
+  });
+  $('#zone-clear').onclick = () => act(() => api('POST', '/api/control', { action: 'zone', left: -1, right: 1, bottom: -1, top: 1 }), 'Whole field');
   $('#geometry-reset').onclick = () => act(async () => {
     for (const which of ['keystone_v', 'keystone_h', 'pincushion_x', 'pincushion_y']) await send(which, 0);
   }, 'Geometry reset');
@@ -1309,7 +1582,7 @@ const scope = { canvas: null, ctx: null, queue: [], last: null, showBlank: false
 
 const VIEW_LABELS = {
   floor: ['On the wall', 'What the audience sees: the content, rectified (calibration taken out).'],
-  dac: ['To the mirrors (calibrated)', 'Exactly what the DAC gets: scale, offset, flips, keystone and pincushion applied. Dashed box = mirror range.'],
+  dac: ['To the mirrors (calibrated)', 'Exactly what the DAC gets: rotation, scale, offset, flips, keystone and pincushion applied. Dashed box = mirror range; red = safety zone.'],
 };
 
 /** 'floor' everywhere except the Setup tab, which shows the calibrated DAC output. */
@@ -1422,6 +1695,13 @@ function drawScope(now) {
     ctx.lineWidth = 1;
     ctx.strokeStyle = 'rgba(255, 176, 32, 0.35)';
     ctx.strokeRect(0.5, 0.5, w - 1, ht - 1);
+    const c = state.now && state.now.calibration;
+    if (c && (c.clip_left > -1 || c.clip_right < 1 || c.clip_bottom > -1 || c.clip_top < 1)) {
+      const zx = (v) => (v * 0.5 + 0.5) * w, zy = (v) => (0.5 - v * 0.5) * ht;
+      ctx.strokeStyle = 'rgba(255, 59, 59, 0.7)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(zx(c.clip_left), zy(c.clip_top), zx(c.clip_right) - zx(c.clip_left), zy(c.clip_bottom) - zy(c.clip_top));
+    }
     ctx.setLineDash([]);
   }
 
@@ -1603,6 +1883,9 @@ function wire() {
 wire();
 wireGeometry();
 wireBackup();
+wireNetwork();
+wirePassword();
+wireSignals();
 setupScope();
 $('#scope-view').title = VIEW_LABELS.floor[1];
 renderStatus();

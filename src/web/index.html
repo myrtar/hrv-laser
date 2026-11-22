@@ -76,6 +76,7 @@
                 <option value="leaders">Leaders (top places)</option>
                 <option value="leaderboard">Participants rank</option>
                 <option value="svg">SVG drawing</option>
+                <option value="ilda">ILDA animation (.ild)</option>
                 <option value="trace">Trace an SVG (slow drawing)</option>
                 <option value="pings">Fox pings on a map (SVG)</option>
                 <option value="animation">Animation</option>
@@ -189,9 +190,9 @@
 
     <div class="tab" id="tab-media" hidden>
       <form class="card" id="upload">
-        <h3>Upload SVG</h3>
-        <p class="hint">Single-line drawings work best. Convert text to paths before exporting.</p>
-        <input type="file" name="file" accept=".svg,image/svg+xml" required>
+        <h3>Upload SVG or ILDA</h3>
+        <p class="hint">SVG: single-line drawings work best; convert text to paths before exporting. ILDA (.ild): laser frames and animations from other laser software, played at the frame rate you set on the item (30 fps unless you change it).</p>
+        <input type="file" name="file" accept=".svg,image/svg+xml,.ild" required>
         <button class="accent">Upload</button>
       </form>
       <div class="media" id="media"></div>
@@ -209,7 +210,43 @@
       <div class="card" id="network">
         <h3>Network</h3>
         <div id="network-body"><p class="hint">Reading the network…</p></div>
+        <div class="net-panel" id="ethernet">
+          <h3>Ethernet port</h3>
+          <label class="chk"><input type="radio" name="eth" value="share"> Share: a laptop or phone plugged in gets an address, and the panel opens by itself</label>
+          <label class="chk"><input type="radio" name="eth" value="join"> Join: plugged into a venue's wired network, like any computer</label>
+          <p class="hint" id="eth-note"></p>
+        </div>
+        <div class="net-panel" id="wifi">
+          <h3>Wi-Fi</h3>
+          <div class="row"><button type="button" id="wifi-scan">Find networks</button></div>
+          <form class="row" id="wifi-join" hidden>
+            <label>Network <select name="ssid"></select></label>
+            <label>Password <input name="password" type="password" autocomplete="off"></label>
+            <button class="accent">Join</button>
+          </form>
+          <p class="hint">The Pi remembers every network it has joined and goes back to whichever is in range. Joining a new one moves it there: if this page reaches the laser over Wi-Fi, it loses it, so plug into the Ethernet port first to keep a way in.</p>
+        </div>
       </div>
+      <form class="card" id="signals">
+        <h3>Signal channels</h3>
+        <p class="hint">The Helios's colour channels that don't carry the laser can each send a signal: a steady level, PWM, Morse, or a text message as serial data (8N1, idle on: for a light sensor on a UART, LiFi-style). They run all the time, blackout and rests included.</p>
+        <p class="warn-note"><b>Never wire a laser to one of these pins:</b> it would switch on with the mirrors standing still. A laser's channel belongs in <code>[helios] channels</code>, and those aren't offered here.</p>
+        <div id="signal-rows"></div>
+        <div class="row"><button class="accent" id="signals-apply">Apply</button></div>
+      </form>
+      <form class="card" id="password-form">
+        <h3>Control password</h3>
+        <p id="pw-state"></p>
+        <div class="row">
+          <label>New password <input name="password" type="password" autocomplete="new-password"></label>
+          <label>Again <input name="again" type="password" autocomplete="new-password"></label>
+        </div>
+        <div class="row">
+          <button class="accent">Set password</button>
+          <button type="button" id="pw-off">Turn it off</button>
+        </div>
+        <p class="hint">Your browser asks for it next (any user name will do). Score feeds and scripts send it as HTTP Basic auth.</p>
+      </form>
       <div class="card rest">
         <h3>Show size &amp; rest</h3>
         <label for="size">Show size <b id="size-val">100%</b></label>
@@ -271,6 +308,11 @@
       </div>
       <form class="card" id="cal">
         <h3>Scale, offset &amp; orientation</h3>
+        <div class="slider" id="rotate">
+          <label>Rotation <b></b></label>
+          <input type="range" min="-180" max="180" step="0.5" value="0">
+          <small>Turns the picture about its centre, for a head mounted at a tilt: + counterclockwise</small>
+        </div>
         <div class="row">
           <label>Scale X <input name="scale_x" type="number" step="0.01"></label>
           <label>Scale Y <input name="scale_y" type="number" step="0.01"></label>
@@ -287,6 +329,27 @@
         </div>
         <pre id="cal-toml"></pre>
       </form>
+      <div class="card" id="zone">
+        <h3>Safety zone</h3>
+        <p class="hint">The laser is off outside this box, whatever is playing: keep the beam out of the audience or off a doorway. The mirrors still move there, dark. Its edges are in the scan field, after all the calibration above; the scope shows it as a red box while you're on this tab.</p>
+        <div class="slider" data-edge="clip_left">
+          <label>Left edge <b></b></label>
+          <input type="range" min="-100" max="100" step="1" value="-100">
+        </div>
+        <div class="slider" data-edge="clip_right">
+          <label>Right edge <b></b></label>
+          <input type="range" min="-100" max="100" step="1" value="100">
+        </div>
+        <div class="slider" data-edge="clip_bottom">
+          <label>Bottom edge <b></b></label>
+          <input type="range" min="-100" max="100" step="1" value="-100">
+        </div>
+        <div class="slider" data-edge="clip_top">
+          <label>Top edge <b></b></label>
+          <input type="range" min="-100" max="100" step="1" value="100">
+        </div>
+        <button type="button" id="zone-clear">Whole field</button>
+      </div>
       <div class="card backup" id="backup">
         <h3>Backup &amp; restore</h3>
         <h4>Back up the whole show</h4>

@@ -1,6 +1,7 @@
-//! Maps content space onto the physical scan field: axis swap, flips, per-axis scale
-//! and offset, then keystone and pincushion correction for the projection geometry.
-//! Applied to finished frames, so the optimizer works in content space.
+//! Maps content space onto the physical scan field: rotation, axis swap, flips, per-axis
+//! scale and offset, then keystone and pincushion correction for the projection geometry.
+//! Applied to finished frames, so the optimizer works in content space. Also holds the
+//! safety zone: the part of the scan field the beam may be lit in.
 
 use std::fmt;
 
@@ -12,6 +13,10 @@ use crate::geom::Vec2;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct Calibration {
+    /// Turns the picture about its centre, degrees counterclockwise: for a projector head
+    /// mounted at a tilt. First, in content space, so it stays a true rotation whatever the
+    /// per-axis scale.
+    pub rotate_deg: f32,
     /// Exchange X and Y (galvo axes wired the other way round).
     pub swap_xy: bool,
     pub flip_x: bool,
@@ -43,7 +48,19 @@ pub struct Calibration {
     /// config's `[laser_pin]`. Only matters with a laser pin.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub laser_shift_us: Option<i64>,
+    /// The safety zone, in the scan field (−1..1 each way, after all of the above): the
+    /// laser is off for any point outside it, so the beam can be kept out of the audience or
+    /// off a doorway whatever the content does. The mirrors still move there, dark. The
+    /// full field by default, which also blanks content pushed past the field's edge rather
+    /// than drawing it squashed against the edge.
+    pub clip_left: f32,
+    pub clip_right: f32,
+    pub clip_bottom: f32,
+    pub clip_top: f32,
 }
+
+/// The narrowest a safety zone can be, field units: past this it's a mistake, not a zone.
+pub const MIN_ZONE: f32 = 0.05;
 
 /// Each keystone axis is limited to this, and the two together to `MAX_KEYSTONE_SUM`,
 /// so the perspective divisor stays well away from zero.
@@ -70,6 +87,11 @@ impl Default for Calibration {
             size: 1.0,
             rest_percent: 0.0,
             laser_shift_us: None,
+            rotate_deg: 0.0,
+            clip_left: -1.0,
+            clip_right: 1.0,
+            clip_bottom: -1.0,
+            clip_top: 1.0,
         }
     }
 }
@@ -98,11 +120,53 @@ impl Distortion {
 
 impl Calibration {
     pub fn apply(&self, p: Vec2) -> Vec2 {
+        let p = self.rotate(p);
         let p = if self.swap_xy { Vec2::new(p.y, p.x) } else { p };
         let x = if self.flip_x { -p.x } else { p.x };
         let y = if self.flip_y { -p.y } else { p.y };
         let p = Vec2::new(x * self.scale_x + self.offset_x, y * self.scale_y + self.offset_y);
         self.pincushion(self.keystone(p))
+    }
+
+    fn rotate(&self, p: Vec2) -> Vec2 {
+        if self.rotate_deg == 0.0 {
+            return p;
+        }
+        let (s, c) = self.rotate_deg.to_radians().sin_cos();
+        Vec2::new(p.x * c - p.y * s, p.x * s + p.y * c)
+    }
+
+    /// Whether the beam may be lit at this point of the scan field (after `apply`).
+    pub fn in_zone(&self, p: Vec2) -> bool {
+        const EDGE: f32 = 1e-4;
+        p.x >= self.clip_left - EDGE && p.x <= self.clip_right + EDGE && p.y >= self.clip_bottom - EDGE && p.y <= self.clip_top + EDGE
+    }
+
+    /// Whether the safety zone is narrower than the whole field.
+    pub fn zoned(&self) -> bool {
+        self.clip_left > -1.0 || self.clip_right < 1.0 || self.clip_bottom > -1.0 || self.clip_top < 1.0
+    }
+
+    /// Sets the rotation, wrapped into ±180°. Returns the value used.
+    pub fn set_rotation(&mut self, deg: f32) -> f32 {
+        let d = if deg.is_finite() { (deg + 180.0).rem_euclid(360.0) - 180.0 } else { 0.0 };
+        self.rotate_deg = d;
+        d
+    }
+
+    /// Sets the safety zone: each edge inside the field, and the zone at least `MIN_ZONE`
+    /// across each way (edges given the wrong way round are put the right way round).
+    pub fn set_zone(&mut self, left: f32, right: f32, bottom: f32, top: f32) {
+        let edge = |v: f32, d: f32| if v.is_finite() { v.clamp(-1.0, 1.0) } else { d };
+        let span = |a: f32, b: f32| {
+            let (lo, hi) = (a.min(b), a.max(b));
+            if hi - lo >= MIN_ZONE { (lo, hi) } else {
+                let mid = ((lo + hi) / 2.0).clamp(-1.0 + MIN_ZONE / 2.0, 1.0 - MIN_ZONE / 2.0);
+                (mid - MIN_ZONE / 2.0, mid + MIN_ZONE / 2.0)
+            }
+        };
+        (self.clip_left, self.clip_right) = span(edge(left, -1.0), edge(right, 1.0));
+        (self.clip_bottom, self.clip_top) = span(edge(bottom, -1.0), edge(top, 1.0));
     }
 
     /// Perspective: divides by w = 1 + kh·x + kv·y, then shrinks by the smallest corner w
@@ -164,6 +228,9 @@ impl Calibration {
         self.size = if self.size.is_finite() { self.size.clamp(*size.start(), *size.end()) } else { 1.0 };
         self.rest_percent = if self.rest_percent.is_finite() { self.rest_percent.clamp(0.0, crate::show::MAX_REST_PERCENT) } else { 0.0 };
         self.laser_shift_us = self.laser_shift_us.map(|us| us.clamp(-MAX_LASER_SHIFT_US, MAX_LASER_SHIFT_US));
+        self.set_rotation(self.rotate_deg);
+        let (l, r, b, t) = (self.clip_left, self.clip_right, self.clip_bottom, self.clip_top);
+        self.set_zone(l, r, b, t);
         self
     }
 
@@ -178,6 +245,7 @@ impl Calibration {
 impl fmt::Display for Calibration {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         writeln!(f, "[calibration]")?;
+        writeln!(f, "rotate_deg = {:.1}", self.rotate_deg)?;
         writeln!(f, "swap_xy = {}", self.swap_xy)?;
         writeln!(f, "flip_x = {}", self.flip_x)?;
         writeln!(f, "flip_y = {}", self.flip_y)?;
@@ -190,7 +258,11 @@ impl fmt::Display for Calibration {
         writeln!(f, "pincushion_x = {:.3}", self.pincushion_x)?;
         writeln!(f, "pincushion_y = {:.3}", self.pincushion_y)?;
         writeln!(f, "size = {:.2}", self.size)?;
-        write!(f, "rest_percent = {:.0}", self.rest_percent)?;
+        writeln!(f, "rest_percent = {:.0}", self.rest_percent)?;
+        writeln!(f, "clip_left = {:.3}", self.clip_left)?;
+        writeln!(f, "clip_right = {:.3}", self.clip_right)?;
+        writeln!(f, "clip_bottom = {:.3}", self.clip_bottom)?;
+        write!(f, "clip_top = {:.3}", self.clip_top)?;
         if let Some(us) = self.laser_shift_us {
             write!(f, "\nlaser_shift_us = {us}")?;
         }
@@ -211,6 +283,32 @@ mod tests {
         let set = Calibration { laser_shift_us: Some(-900_000), ..Default::default() }.sanitized();
         assert_eq!(set.laser_shift_us, Some(-MAX_LASER_SHIFT_US));
         assert!(set.to_string().ends_with(&format!("laser_shift_us = -{MAX_LASER_SHIFT_US}")));
+    }
+
+    #[test]
+    fn rotation_turns_the_content_first_whatever_the_scale() {
+        let mut c = Calibration { scale_x: 0.5, ..Default::default() };
+        c.set_rotation(90.0);
+        // (1, 0) turns to (0, 1), then the x scale has nothing to squash.
+        let q = c.apply(Vec2::new(1.0, 0.0));
+        assert!(q.x.abs() < 1e-6 && (q.y - 1.0).abs() < 1e-6, "{q:?}");
+        assert_eq!(c.set_rotation(270.0), -90.0, "wrapped into ±180");
+        assert_eq!(c.set_rotation(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn the_safety_zone_is_inside_the_field_and_never_empty() {
+        let c = Calibration::default();
+        assert!(!c.zoned() && c.in_zone(Vec2::new(1.0, -1.0)) && !c.in_zone(Vec2::new(1.2, 0.0)), "the field, and only the field");
+        let mut z = Calibration::default();
+        z.set_zone(-0.5, 0.5, -0.2, 2.0);
+        assert!(z.zoned() && z.in_zone(Vec2::new(0.4, 0.9)) && !z.in_zone(Vec2::new(0.6, 0.0)) && !z.in_zone(Vec2::new(0.0, -0.3)));
+        assert_eq!(z.clip_top, 1.0, "clamped to the field");
+        z.set_zone(0.3, -0.3, 0.5, 0.5);
+        assert_eq!((z.clip_left, z.clip_right), (-0.3, 0.3), "edges the wrong way round are swapped");
+        assert!((z.clip_top - z.clip_bottom - MIN_ZONE).abs() < 1e-6, "a zero-height zone opens to the minimum");
+        let wild = Calibration { clip_left: 4.0, clip_right: f32::NAN, rotate_deg: 540.0, ..Default::default() }.sanitized();
+        assert!(wild.clip_right > wild.clip_left && wild.clip_right <= 1.0 && wild.rotate_deg == -180.0, "{wild:?}");
     }
 
     #[test]
@@ -291,7 +389,7 @@ mod tests {
 
     #[test]
     fn display_round_trips_through_toml() {
-        let c = Calibration { flip_y: true, scale_x: 0.25, offset_y: -0.5, keystone_v: 0.125, pincushion_x: -0.05, ..Default::default() };
+        let c = Calibration { flip_y: true, scale_x: 0.25, offset_y: -0.5, keystone_v: 0.125, pincushion_x: -0.05, rotate_deg: 12.5, clip_bottom: -0.25, clip_right: 0.75, ..Default::default() };
         #[derive(Deserialize)]
         struct W {
             calibration: Calibration,

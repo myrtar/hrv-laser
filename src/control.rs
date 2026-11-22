@@ -59,6 +59,10 @@ pub enum Command {
     Swap,
     /// Keystone / pincushion correction, one value at a time.
     Distort(Distortion, f32),
+    /// Rotation, degrees counterclockwise.
+    Rotate(f32),
+    /// Safety zone edges: left, right, bottom, top (scan field, −1..1).
+    Zone(f32, f32, f32, f32),
     /// Laser pin timing relative to the mirrors, µs (+ = later).
     Shift(i64),
     Calibration(CalOp),
@@ -73,10 +77,10 @@ pub enum Command {
 }
 
 impl Command {
-    pub const HELP: &'static str = "commands: pattern <name> | anim <name> | svg <file> | trace <file> | text <words> | marquee <words> | cw <words> | pings <file> \
+    pub const HELP: &'static str = "commands: pattern <name> | anim <name> | svg <file> | trace <file> | text <words> | marquee <words> | cw <words> | pings <file> | ild <file> \
                                     | countdown <event> | board <id> | leaders <id> | release | next | prev | play <item> \
                                     | hold | auto | blank | unblank | rest <percent> | size <percent> | scale <s> [<sy>] | offset <x> <y> \
-                                    | flip x|y | swap | keystone v|h <k> | pincushion x|y <k> | shift <us> | cal [save|revert|forget] | status | quit";
+                                    | flip x|y | swap | rotate <deg> | zone <left> <right> <bottom> <top>|off | keystone v|h <k> | pincushion x|y <k> | shift <us> | cal [save|revert|forget] | status | quit";
 
     pub fn parse(line: &str) -> Result<Self> {
         // Commands whose argument is the rest of the line, spaces included.
@@ -90,7 +94,8 @@ impl Command {
                 "marquee" => Some(Content::marquee(rest)),
                 "trace" => Some(Content::Trace { file: rest, seconds: 8.0 }),
                 "cw" => Some(Content::Cw { text: rest, wpm: crate::source::cw::DEFAULT_WPM, font: None }),
-                "pings" => Some(Content::Pings { file: rest, booth: None }),
+                "pings" => Some(Content::Pings { file: rest, marks: None, booth: None }),
+                "ild" | "ilda" => Some(Content::Ilda { file: rest, fps: crate::source::ilda::DEFAULT_FPS }),
                 _ => None,
             };
             if let Some(c) = content {
@@ -124,6 +129,9 @@ impl Command {
             ["flip", "x"] => Self::Flip(Axis::X),
             ["flip", "y"] => Self::Flip(Axis::Y),
             ["swap"] => Self::Swap,
+            ["rotate", d] => Self::Rotate(num(d.trim_end_matches('°'))?),
+            ["zone", "off"] => Self::Zone(-1.0, 1.0, -1.0, 1.0),
+            ["zone", l, r, b, t] => Self::Zone(num(l)?, num(r)?, num(b)?, num(t)?),
             ["keystone", "v", k] => Self::Distort(Distortion::KeystoneV, num(k)?),
             ["keystone", "h", k] => Self::Distort(Distortion::KeystoneH, num(k)?),
             ["pincushion", "x", k] => Self::Distort(Distortion::PincushionX, num(k)?),
@@ -175,6 +183,9 @@ mod tests {
         assert_eq!(Command::parse("scale 0.5 0.25").unwrap(), Command::Scale(0.5, 0.25));
         assert_eq!(Command::parse(" offset -0.1  0.2 ").unwrap(), Command::Offset(-0.1, 0.2));
         assert_eq!(Command::parse("flip y").unwrap(), Command::Flip(Axis::Y));
+        assert_eq!(Command::parse("rotate -2.5").unwrap(), Command::Rotate(-2.5));
+        assert_eq!(Command::parse("zone -1 1 -0.2 1").unwrap(), Command::Zone(-1.0, 1.0, -0.2, 1.0));
+        assert_eq!(Command::parse("zone off").unwrap(), Command::Zone(-1.0, 1.0, -1.0, 1.0));
         assert_eq!(Command::parse("keystone v 0.1").unwrap(), Command::Distort(Distortion::KeystoneV, 0.1));
         assert_eq!(Command::parse("keystone h -0.05").unwrap(), Command::Distort(Distortion::KeystoneH, -0.05));
         assert_eq!(Command::parse("pincushion y 0.02").unwrap(), Command::Distort(Distortion::PincushionY, 0.02));

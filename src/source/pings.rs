@@ -1,6 +1,11 @@
-//! A map with "pings": an SVG outline (a venue floorplan) with ripples popping up at random
-//! places inside it, one every 1.5-2 s, like clues to where a fox just transmitted.
-//! Positions and timing come from the clock, so the preview, the scope and the laser agree.
+//! A map with "pings": an SVG outline (a venue floorplan) with ripples popping up on it, one
+//! every 1.5-2 s, like a fox that just transmitted. The map carries a list of marks: steady
+//! ones (the booth's shield, a dot) and the ones that ping, which take turns: a fox at its
+//! own spot, a decoy somewhere random inside the outline. Positions and timing come from the
+//! clock, so the preview, the scope and the laser agree.
+//!
+//! Marks can be named, so something outside (the DC Dash scorekeeping, later) can find a fox
+//! by name and move it or switch it off: `PUT /api/marks/{name}`.
 
 use std::f32::consts::TAU;
 use std::time::Duration;
@@ -23,18 +28,66 @@ const RING_SPEED: f32 = 0.12;
 const FLASH: f32 = 0.3;
 const MAP_SCALE: f32 = 0.85;
 
-/// What marks the contest booth on the map.
+/// What a mark on the map is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Marker {
-    /// The club shield, simplest outline: flat top, straight sides, pointed bottom.
+    /// The club shield, simplest outline: flat top, straight sides, pointed bottom. Steady.
     #[default]
     Shield,
+    /// A small circle. Steady.
     Dot,
+    /// Pings somewhere random inside the outline each time; its position isn't used.
+    Decoy,
+    /// Pings at its own spot.
+    Fox,
 }
 
-/// Where the contest booth is, as fractions of the map's width (from the left) and height
+/// The most marks one map takes.
+pub const MAX_MARKS: usize = 16;
+
+/// One mark on the map. `x`, `y`: fractions of the map's width (from the left) and height
 /// (from the bottom), so it stays put on the floorplan whatever size the map is drawn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    #[serde(default)]
+    pub marker: Marker,
+    #[serde(default = "half")]
+    pub x: f32,
+    #[serde(default = "half")]
+    pub y: f32,
+    /// A name to find it by ("Fox 3"), e.g. from the scorekeeping; optional, unique per map.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Off: not drawn and doesn't ping (a fox that's been found, or not on the air yet).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub on: bool,
+}
+
+fn half() -> f32 {
+    0.5
+}
+fn yes() -> bool {
+    true
+}
+fn is_yes(b: &bool) -> bool {
+    *b
+}
+
+impl Mark {
+    pub fn new(marker: Marker, x: f32, y: f32) -> Self {
+        Self { marker, x, y, name: String::new(), on: true }
+    }
+
+    /// Positions kept on the map (and a bad number put in the middle).
+    pub fn clamp(&mut self) {
+        let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
+        (self.x, self.y) = (unit(self.x), unit(self.y));
+    }
+}
+
+/// The booth mark items saved before the list (0.4.0 and older) had: with it, they also
+/// had random pings, which are now a decoy.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Booth {
     pub x: f32,
@@ -43,11 +96,21 @@ pub struct Booth {
     pub marker: Marker,
 }
 
+/// The marks an item saved the old way meant: its booth, if it had one, and random pings.
+pub fn legacy_marks(booth: Option<Booth>) -> Vec<Mark> {
+    let mut out: Vec<Mark> = booth.map(|b| Mark::new(b.marker, b.x, b.y)).into_iter().collect();
+    out.push(Mark::new(Marker::Decoy, 0.5, 0.5));
+    out
+}
+
 const SHIELD: f32 = 0.05;
 
 pub struct Pings {
     name: String,
-    booth: Option<Polyline>,
+    /// The steady marks, drawn every frame.
+    steady: Vec<Polyline>,
+    /// The marks that take turns pinging: `Some(spot)` for a fox, `None` for a decoy.
+    pingers: Vec<Option<Vec2>>,
     outline: Drawing,
     /// The closed shapes pings must land inside (even-odd, so holes stay empty).
     areas: Vec<Vec<Vec2>>,
@@ -57,8 +120,8 @@ pub struct Pings {
 
 impl Pings {
     /// `outline`: the map, already fitted to the field. It's drawn at MAP_SCALE so ripples
-    /// near its edge have room to spread. `booth`: an optional marker, steady on the map.
-    pub fn new(name: String, outline: Drawing, booth: Option<Booth>) -> Result<Self> {
+    /// near its edge have room to spread. `marks`: what's on it; those switched off are left out.
+    pub fn new(name: String, outline: Drawing, marks: &[Mark]) -> Result<Self> {
         let outline = outline.scaled(MAP_SCALE);
         let areas: Vec<Vec<Vec2>> = outline.paths.iter().filter(|p| p.closed && p.points.len() > 2).map(|p| p.points.clone()).collect();
         if areas.is_empty() {
@@ -67,11 +130,16 @@ impl Pings {
         let all = areas.iter().flatten();
         let lo = all.clone().fold(Vec2::new(f32::MAX, f32::MAX), |a, p| Vec2::new(a.x.min(p.x), a.y.min(p.y)));
         let hi = all.fold(Vec2::new(f32::MIN, f32::MIN), |a, p| Vec2::new(a.x.max(p.x), a.y.max(p.y)));
-        let booth = booth.map(|b| {
-            let at = Vec2::new(lo.x + b.x.clamp(0.0, 1.0) * (hi.x - lo.x), lo.y + b.y.clamp(0.0, 1.0) * (hi.y - lo.y));
-            marker(at, b.marker)
-        });
-        Ok(Self { name, booth, outline, areas, lo, hi })
+        let at = |m: &Mark| Vec2::new(lo.x + m.x.clamp(0.0, 1.0) * (hi.x - lo.x), lo.y + m.y.clamp(0.0, 1.0) * (hi.y - lo.y));
+        let (mut steady, mut pingers) = (Vec::new(), Vec::new());
+        for m in marks.iter().filter(|m| m.on) {
+            match m.marker {
+                Marker::Shield | Marker::Dot => steady.push(marker(at(m), m.marker)),
+                Marker::Fox => pingers.push(Some(at(m))),
+                Marker::Decoy => pingers.push(None),
+            }
+        }
+        Ok(Self { name, steady, pingers, outline, areas, lo, hi })
     }
 
     fn inside(&self, p: Vec2) -> bool {
@@ -88,7 +156,15 @@ impl Pings {
         inside
     }
 
-    /// Where ping `k` lands: a random point of the bounding box, tried until one is inside.
+    /// Where ping `k` lands, if anything pings: the marks that ping take turns, in order.
+    fn ping_at(&self, k: u64) -> Option<Vec2> {
+        if self.pingers.is_empty() {
+            return None;
+        }
+        Some(self.pingers[(k % self.pingers.len() as u64) as usize].unwrap_or_else(|| self.spot(k)))
+    }
+
+    /// A random spot for ping `k`: a point of the bounding box, tried until one is inside.
     pub fn spot(&self, k: u64) -> Vec2 {
         for attempt in 0..200 {
             let seed = k * 1000 + attempt;
@@ -115,13 +191,13 @@ impl Pings {
     }
 }
 
-/// The booth marker centred on `at`.
+/// A steady mark's outline, centred on `at`.
 fn marker(at: Vec2, kind: Marker) -> Polyline {
     let s = SHIELD;
     let pts = match kind {
         // Five sides: top, two straight sides, two edges meeting at the point.
         Marker::Shield => vec![Vec2::new(-s, s), Vec2::new(s, s), Vec2::new(s, -0.2 * s), Vec2::new(0.0, -1.2 * s), Vec2::new(-s, -0.2 * s)],
-        Marker::Dot => (0..8).map(|i| Vec2::new(0.012, 0.0).rotate(TAU * i as f32 / 8.0)).collect(),
+        Marker::Dot | Marker::Decoy | Marker::Fox => (0..8).map(|i| Vec2::new(0.012, 0.0).rotate(TAU * i as f32 / 8.0)).collect(),
     };
     Polyline::closed(pts.into_iter().map(|p| at + p).collect())
 }
@@ -161,9 +237,9 @@ impl Source for Pings {
     fn drawing(&mut self, t: Duration) -> Drawing {
         let t = t.as_secs_f32();
         let mut paths = self.outline.paths.clone();
-        paths.extend(self.booth.clone());
+        paths.extend(self.steady.iter().cloned());
         for (k, start) in Self::live(t) {
-            let at = self.spot(k);
+            let Some(at) = self.ping_at(k) else { break };
             let age = t - start;
             // A brief flash at the spot, then two rings spreading out.
             if age < FLASH {
@@ -195,7 +271,12 @@ mod tests {
 
     fn venue() -> Pings {
         let svg = SvgSource::from_data(include_bytes!("../../examples/lvcc.svg"), "lvcc.svg".into(), &SvgConfig::default()).unwrap();
-        Pings::new("lvcc.svg".into(), svg.into_drawing(), None).unwrap()
+        Pings::new("lvcc.svg".into(), svg.into_drawing(), &legacy_marks(None)).unwrap()
+    }
+
+    fn map(marks: &[Mark]) -> Pings {
+        let svg = SvgSource::from_data(include_bytes!("../../examples/lvcc.svg"), "lvcc.svg".into(), &SvgConfig::default()).unwrap();
+        Pings::new("lvcc.svg".into(), svg.into_drawing(), marks).unwrap()
     }
 
     #[test]
@@ -229,10 +310,8 @@ mod tests {
 
     #[test]
     fn booth_marker_sits_where_set_on_the_map() {
-        let svg = SvgSource::from_data(include_bytes!("../../examples/lvcc.svg"), "lvcc.svg".into(), &SvgConfig::default()).unwrap();
-        let booth = Booth { x: 0.25, y: 0.75, marker: Marker::Shield };
-        let mut p = Pings::new("lvcc.svg".into(), svg.into_drawing(), Some(booth)).unwrap();
-        let shield = p.booth.clone().unwrap();
+        let mut p = map(&legacy_marks(Some(Booth { x: 0.25, y: 0.75, marker: Marker::Shield })));
+        let shield = p.steady[0].clone();
         assert!(shield.closed && shield.points.len() == 5, "five-sided shield");
         let centre_x = shield.points.iter().map(|q| q.x).sum::<f32>() / 5.0;
         let expect = Vec2::new(p.lo.x + 0.25 * (p.hi.x - p.lo.x), p.lo.y + 0.75 * (p.hi.y - p.lo.y));
@@ -241,6 +320,29 @@ mod tests {
         for t in [0.5, 3.0, 9.0] {
             assert!(p.drawing(Duration::from_secs_f32(t)).paths.contains(&shield), "steady at {t} s");
         }
+    }
+
+    #[test]
+    fn foxes_ping_at_their_spots_and_decoys_anywhere_taking_turns() {
+        let fox = Mark::new(Marker::Fox, 0.3, 0.6);
+        let p = map(&[fox.clone(), Mark::new(Marker::Decoy, 0.0, 0.0)]);
+        let spot = Vec2::new(p.lo.x + 0.3 * (p.hi.x - p.lo.x), p.lo.y + 0.6 * (p.hi.y - p.lo.y));
+        for k in (0..40).step_by(2) {
+            assert_eq!(p.ping_at(k), Some(spot), "fox's turn {k}");
+            let d = p.ping_at(k + 1).unwrap();
+            assert!(p.inside(d) && d != spot, "decoy's turn {k}");
+        }
+        // Switched off (found, say): no pings from it, and none at all with nothing else.
+        let off = Mark { on: false, ..fox };
+        assert_eq!(map(&[off.clone()]).ping_at(0), None);
+        assert!(map(&[off]).drawing(Duration::from_secs(3)).paths.len() == venue().outline.paths.len());
+    }
+
+    #[test]
+    fn marks_saved_without_name_or_on_read_back_on() {
+        let m: Mark = serde_json::from_str(r#"{"marker":"fox","x":0.2,"y":0.4}"#).unwrap();
+        assert!(m.on && m.name.is_empty());
+        assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"marker":"fox","x":0.2,"y":0.4}"#);
     }
 
     #[test]

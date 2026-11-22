@@ -10,7 +10,7 @@ pps = 20000
 
 [helios]
 frame_points = 500                    # 25 ms frames at 20K pps
-channels = ["green"]                  # the green TTL laser on ILDA pin 6 (19 = its ground); the rest stay at 0 V
+channels = ["green"]                  # the green TTL laser on ILDA pin 6 (19 = its ground); the rest are free for signals (Setup tab)
 name = ""                             # a particular Helios by name; empty = the first found
 
 [laser]
