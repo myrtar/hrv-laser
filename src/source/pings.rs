@@ -105,6 +105,30 @@ pub fn legacy_marks(booth: Option<Booth>) -> Vec<Mark> {
 
 const SHIELD: f32 = 0.05;
 
+/// A map as its marks see it: the outline as drawn, its closed shapes, and the box a mark's
+/// `x` and `y` are fractions of (the closed shapes' bounds). The editor places marks on it.
+pub struct MapPlan {
+    pub outline: Drawing,
+    pub areas: Vec<Vec<Vec2>>,
+    pub lo: Vec2,
+    pub hi: Vec2,
+}
+
+impl MapPlan {
+    /// `outline`: the map, fitted to the field.
+    pub fn new(name: &str, outline: Drawing) -> Result<Self> {
+        let outline = outline.scaled(MAP_SCALE);
+        let areas: Vec<Vec<Vec2>> = outline.paths.iter().filter(|p| p.closed && p.points.len() > 2).map(|p| p.points.clone()).collect();
+        if areas.is_empty() {
+            bail!("{name} has no closed outline for the pings to land inside");
+        }
+        let all = areas.iter().flatten();
+        let lo = all.clone().fold(Vec2::new(f32::MAX, f32::MAX), |a, p| Vec2::new(a.x.min(p.x), a.y.min(p.y)));
+        let hi = all.fold(Vec2::new(f32::MIN, f32::MIN), |a, p| Vec2::new(a.x.max(p.x), a.y.max(p.y)));
+        Ok(Self { outline, areas, lo, hi })
+    }
+}
+
 pub struct Pings {
     name: String,
     /// The steady marks, drawn every frame.
@@ -122,14 +146,7 @@ impl Pings {
     /// `outline`: the map, already fitted to the field. It's drawn at MAP_SCALE so ripples
     /// near its edge have room to spread. `marks`: what's on it; those switched off are left out.
     pub fn new(name: String, outline: Drawing, marks: &[Mark]) -> Result<Self> {
-        let outline = outline.scaled(MAP_SCALE);
-        let areas: Vec<Vec<Vec2>> = outline.paths.iter().filter(|p| p.closed && p.points.len() > 2).map(|p| p.points.clone()).collect();
-        if areas.is_empty() {
-            bail!("{name} has no closed outline for the pings to land inside");
-        }
-        let all = areas.iter().flatten();
-        let lo = all.clone().fold(Vec2::new(f32::MAX, f32::MAX), |a, p| Vec2::new(a.x.min(p.x), a.y.min(p.y)));
-        let hi = all.fold(Vec2::new(f32::MIN, f32::MIN), |a, p| Vec2::new(a.x.max(p.x), a.y.max(p.y)));
+        let MapPlan { outline, areas, lo, hi } = MapPlan::new(&name, outline)?;
         let at = |m: &Mark| Vec2::new(lo.x + m.x.clamp(0.0, 1.0) * (hi.x - lo.x), lo.y + m.y.clamp(0.0, 1.0) * (hi.y - lo.y));
         let (mut steady, mut pingers) = (Vec::new(), Vec::new());
         for m in marks.iter().filter(|m| m.on) {

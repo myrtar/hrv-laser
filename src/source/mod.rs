@@ -7,6 +7,9 @@ pub mod fx;
 pub mod ilda;
 mod live;
 pub mod pings;
+pub mod api;
+pub mod proprio;
+pub mod radio;
 mod svg;
 mod test_pattern;
 mod text;
@@ -180,6 +183,13 @@ pub enum Content {
         #[serde(default = "default_trace_seconds")]
         seconds: f32,
     },
+    /// The self-check slide: the show's own health (`crate::health`). In the cycle for a
+    /// while after startup, then it cuts in only when a check fires (`program`).
+    Proprioception(crate::health::Checks),
+    /// A channel the radio receiver watches (`crate::sdr`), drawn live.
+    Radio(radio::RadioItem),
+    /// One value from a web API's answer (`crate::fetch`), in a line of text.
+    Api(api::ApiItem),
     /// In the main cycle: plays `count` items from a group, then the cycle carries on.
     /// The playlist resolves it; it's never drawn directly.
     Group {
@@ -270,6 +280,7 @@ impl Content {
             | Self::Leaderboard { font, .. }
             | Self::Leaders { font, .. }
             | Self::Cw { font, .. } => *font,
+            Self::Api(a) => a.font,
             _ => None,
         }
     }
@@ -339,6 +350,11 @@ impl Content {
                 let view = BoardView { per_page: 1, page_seconds: *page_seconds, per_visit: 0, style: *style, order: Order::Rank, top: (*top).max(1) };
                 Box::new(Leaderboard::new(store.clone(), board, view, &self.text_config(&cfg.text)))
             }
+            Self::Proprioception(checks) => {
+                Box::new(proprio::SelfCheck::new(checks, proprio::Mode::Baseline, crate::health::get(), &cfg.text))
+            }
+            Self::Radio(r) => Box::new(radio::Radio::new(r, crate::sdr::get())),
+            Self::Api(a) => Box::new(api::Api::new(a, crate::fetch::get(), &self.text_config(&cfg.text))),
             Self::Group { group, .. } => bail!("group {group:?} plays from the playlist; take one of its items instead"),
         })
     }
@@ -379,6 +395,9 @@ impl Content {
             Self::Leaders { board, top, .. } => {
                 format!("top {top}: {}", show.board(board).map_or(board.as_str(), |b| b.title.as_str()))
             }
+            Self::Proprioception(_) => "self-check".into(),
+            Self::Radio(r) => format!("radio {}", r.title()),
+            Self::Api(a) => a.title(),
             Self::Group { group, count } => {
                 let name = show.group(group).map_or(group.as_str(), |g| g.name.as_str());
                 if *count > 1 { format!("group: {name} ×{count}") } else { format!("group: {name}") }
@@ -442,6 +461,16 @@ mod tests {
         ] {
             assert_eq!(serde_json::from_str::<Content>(kind).unwrap().font(), Some(FontName::Laser), "{kind}");
         }
+    }
+
+    #[test]
+    fn a_self_check_reads_with_defaults_and_keeps_its_settings() {
+        let c: Content = serde_json::from_str(r#"{"kind":"proprioception"}"#).unwrap();
+        assert_eq!(c, Content::Proprioception(Default::default()));
+        let c: Content = serde_json::from_str(r#"{"kind":"proprioception","feed_minutes":15,"network":"wifi"}"#).unwrap();
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(json.starts_with(r#"{"kind":"proprioception","#) && json.contains(r#""feed_minutes":15"#), "{json}");
+        assert_eq!(serde_json::from_str::<Content>(&json).unwrap(), c);
     }
 
     #[test]

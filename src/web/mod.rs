@@ -61,6 +61,12 @@ fn status(app: &App) -> serde_json::Value {
     if let Some(m) = v.as_object_mut() {
         let power = app.power.lock().unwrap_or_else(|e| e.into_inner()).clone();
         m.insert("power".into(), serde_json::to_value(power).unwrap_or_default());
+        if let Some(radio) = crate::sdr::get() {
+            m.insert("radio".into(), serde_json::to_value(radio.snapshot()).unwrap_or_default());
+        }
+        if let Some(f) = crate::fetch::get() {
+            m.insert("fetch".into(), serde_json::to_value(f.rows()).unwrap_or_default());
+        }
     }
     v
 }
@@ -155,6 +161,7 @@ fn router(app: App, password: Arc<Password>) -> Router {
         .route("/api/control", post(control))
         .route("/api/take", post(take))
         .route("/api/preview", post(preview_content))
+        .route("/api/fetch", post(test_fetch))
         .route("/api/items", post(create_item))
         .route("/api/items/{id}", put(update_item).delete(delete_item))
         .route("/api/items/{id}/preview", get(preview_item))
@@ -173,6 +180,7 @@ fn router(app: App, password: Arc<Password>) -> Router {
         .route("/api/boards/{id}/entries/{name}", delete(delete_entry))
         .route("/api/media", get(list_media).post(upload_media))
         .route("/api/media/{name}", delete(delete_media))
+        .route("/api/maps/{name}", get(map_plan))
         .route("/api/backup", get(backup::download))
         .route("/api/restore", post(backup::restore_upload))
         .route("/api/snapshots", get(backup::list).post(backup::save))
@@ -214,11 +222,30 @@ async fn guard(State(password): State<Arc<Password>>, headers: HeaderMap, req: R
         .and_then(|v| v.strip_prefix("Basic "))
         .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
         .and_then(|d| String::from_utf8(d).ok());
-    if password.accepts(given.as_deref().and_then(|c| c.split_once(':')).map(|(_, p)| p)) {
-        next.run(req).await
+    let ok = password.accepts(given.as_deref().and_then(|c| c.split_once(':')).map(|(_, p)| p));
+    // Only a password actually tried counts for the self-check: a browser's first request
+    // comes without one, and with none set there's nothing to get wrong.
+    if given.is_some() && password.is_set() {
+        crate::health::password(ok);
+    }
+    if ok {
+        let feed = is_feed(&req, &headers);
+        let response = next.run(req).await;
+        if feed && response.status().is_success() {
+            crate::health::fed();
+        }
+        response
     } else {
         (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Basic realm=\"HRV Laser\"")], "password required").into_response()
     }
+}
+
+/// A score-feed post: a board or mark update from a script, not the panel. Browsers send
+/// `Origin` with every POST and PUT; scripts and scorekeeping systems don't.
+fn is_feed(req: &Request, headers: &HeaderMap) -> bool {
+    let path = req.uri().path();
+    let write = matches!(*req.method(), axum::http::Method::POST | axum::http::Method::PUT);
+    write && !headers.contains_key(header::ORIGIN) && (path.starts_with("/api/boards/") || path.starts_with("/api/marks/"))
 }
 
 /// Errors go back to the UI as 400 with a readable message.
@@ -484,6 +511,57 @@ async fn preview_content(State(app): State<App>, Query(q): Query<PreviewQuery>, 
     svg_response(&app, &b.content, item_scale(q.scale.unwrap_or(1.0)), &b.effects)
 }
 
+/// A map's outline and the box its marks are placed in, for the editor to place marks on
+/// by tapping. Field coordinates (-1 to 1, y up), rounded.
+async fn map_plan(State(app): State<App>, Path(name): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+    let path = app.store.media_path(&name)?;
+    if !path.exists() {
+        return Err(anyhow!("no media {name:?}").into());
+    }
+    let svg = app.cfg.svg.clone();
+    let plan = tokio::task::spawn_blocking(move || -> anyhow::Result<pings::MapPlan> {
+        pings::MapPlan::new(&name, SvgSource::load(&path, &svg)?.into_drawing())
+    })
+    .await
+    .map_err(|e| anyhow!("map: {e}"))??;
+    let r = |v: f32| (f64::from(v) * 1e4).round() / 1e4;
+    let paths: Vec<serde_json::Value> = plan
+        .outline
+        .paths
+        .iter()
+        .map(|p| serde_json::json!({ "closed": p.closed, "points": p.points.iter().map(|q| [r(q.x), r(q.y)]).collect::<Vec<_>>() }))
+        .collect();
+    Ok(Json(serde_json::json!({ "lo": [r(plan.lo.x), r(plan.lo.y)], "hi": [r(plan.hi.x), r(plan.hi.y)], "paths": paths })))
+}
+
+#[derive(Deserialize)]
+struct FetchBody {
+    url: String,
+    #[serde(default)]
+    headers: Vec<String>,
+}
+
+/// The editor's Fetch button: the answer now, to pick a value from. It's kept, so the
+/// item's preview shows the value before the item is saved.
+async fn test_fetch(Json(b): Json<FetchBody>) -> ApiResult<Json<serde_json::Value>> {
+    let (url, headers) = crate::source::api::clean_request(&b.url, &b.headers)?;
+    let req = crate::fetch::Request { url, headers };
+    let (req, got) = tokio::task::spawn_blocking(move || {
+        let got = crate::fetch::fetch(&req);
+        (req, got)
+    })
+    .await
+    .map_err(|e| anyhow!("fetch: {e}"))?;
+    if let Some(f) = crate::fetch::get() {
+        f.record(&req, &got);
+    }
+    Ok(Json(match got {
+        Ok(crate::fetch::Body::Json(v)) => serde_json::json!({ "ok": true, "json": v }),
+        Ok(crate::fetch::Body::Text(t)) => serde_json::json!({ "ok": true, "text": t.chars().take(4000).collect::<String>() }),
+        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+    }))
+}
+
 #[derive(Deserialize)]
 struct NewItem {
     #[serde(default = "yes")]
@@ -595,6 +673,9 @@ fn clean_content(content: &mut Content) -> anyhow::Result<()> {
             *wpm = if wpm.is_finite() { wpm.clamp(*crate::source::cw::WPM_RANGE.start(), *crate::source::cw::WPM_RANGE.end()) } else { crate::source::cw::DEFAULT_WPM };
         }
         Content::Countdown { after_text, .. } => *after_text = clean_text(after_text, NAME_MAX, false, "after-text")?,
+        Content::Proprioception(c) => *c = c.clone().sanitized(),
+        Content::Radio(r) => *r = r.clone().sanitized(),
+        Content::Api(a) => *a = a.clone().cleaned()?,
         _ => {}
     }
     Ok(())

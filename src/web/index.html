@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>HRV Laser</title>
+<title>HRV LASER</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body data-build="{{BUILD}}">
 <header class="bar">
   <div class="brand">
     <span class="dot" id="conn" role="img" aria-label="Status"></span>
-    HRV&nbsp;Laser
+    HRV&nbsp;LASER
   </div>
   <div class="onair">
     <span class="mode" id="mode">…</span>
@@ -82,6 +82,9 @@
                 <option value="animation">Animation</option>
                 <option value="pattern">Test pattern</option>
                 <option value="group">Group (sub-playlist)</option>
+                <option value="proprioception">Self-check (the show's own health)</option>
+                <option value="radio">Radio channel (RTL-SDR)</option>
+                <option value="api">Web API value</option>
               </select>
             </label>
             <div id="kind-fields"></div>
@@ -250,7 +253,7 @@
       <div class="card rest">
         <h3>Show size &amp; rest</h3>
         <label for="size">Show size <b id="size-val">100%</b></label>
-        <input type="range" id="size" min="10" max="100" step="5" value="100">
+        <div class="ends"><span class="diag" data-diag="size" data-end="-1"></span><input type="range" id="size" min="10" max="100" step="5" value="100"><span class="diag" data-diag="size" data-end="1"></span></div>
         <small>Everything, about the center. Smaller also redraws a little faster.</small>
         <label for="rest">Rest between slides <b id="rest-val">0%</b></label>
         <input type="range" id="rest" min="0" max="75" step="5" value="0">
@@ -286,23 +289,23 @@
         <div class="row"><button type="button" id="take-grid" class="accent">Show grid</button></div>
         <div class="slider" data-which="keystone_v">
           <label>Vertical keystone <b></b></label>
-          <input type="range" min="-0.4" max="0.4" step="0.005" value="0">
+          <div class="ends"><span class="diag" data-diag="keystone_v" data-end="-1"></span><input type="range" min="-0.4" max="0.4" step="0.005" value="0"><span class="diag" data-diag="keystone_v" data-end="1"></span></div>
           <small>Projecting up or down: + narrows the top, − the bottom</small>
         </div>
         <div class="slider" data-which="keystone_h">
           <label>Horizontal keystone <b></b></label>
-          <input type="range" min="-0.4" max="0.4" step="0.005" value="0">
+          <div class="ends"><span class="diag" data-diag="keystone_h" data-end="-1"></span><input type="range" min="-0.4" max="0.4" step="0.005" value="0"><span class="diag" data-diag="keystone_h" data-end="1"></span></div>
           <small>Projecting from one side: + narrows the right, − the left</small>
         </div>
         <div class="slider" data-which="pincushion_x">
           <label>Side edges bow <b></b></label>
-          <input type="range" min="-0.3" max="0.3" step="0.005" value="0">
-          <small>+ straightens left/right edges that bow in, − ones that bow out</small>
+          <div class="ends"><span class="diag" data-diag="pincushion_x" data-end="-1"></span><input type="range" min="-0.3" max="0.3" step="0.005" value="0"><span class="diag" data-diag="pincushion_x" data-end="1"></span></div>
+          <small>+ pulls the middle of the sides in, for sides that bow out on the wall; − pushes it out, for sides that bow in</small>
         </div>
         <div class="slider" data-which="pincushion_y">
           <label>Top/bottom edges bow <b></b></label>
-          <input type="range" min="-0.3" max="0.3" step="0.005" value="0">
-          <small>+ straightens top/bottom edges that bow in, − ones that bow out</small>
+          <div class="ends"><span class="diag" data-diag="pincushion_y" data-end="-1"></span><input type="range" min="-0.3" max="0.3" step="0.005" value="0"><span class="diag" data-diag="pincushion_y" data-end="1"></span></div>
+          <small>+ pulls the middle of the top and bottom in, for edges that bow out on the wall; − pushes it out, for edges that bow in</small>
         </div>
         <button type="button" id="geometry-reset">Reset geometry</button>
       </div>
@@ -310,7 +313,7 @@
         <h3>Scale, offset &amp; orientation</h3>
         <div class="slider" id="rotate">
           <label>Rotation <b></b></label>
-          <input type="range" min="-180" max="180" step="0.5" value="0">
+          <div class="ends"><span class="diag" data-diag="rotate" data-end="-1"></span><input type="range" min="-180" max="180" step="0.5" value="0"><span class="diag" data-diag="rotate" data-end="1"></span></div>
           <small>Turns the picture about its centre, for a head mounted at a tilt: + counterclockwise</small>
         </div>
         <div class="row">
@@ -331,22 +334,22 @@
       </form>
       <div class="card" id="zone">
         <h3>Safety zone</h3>
-        <p class="hint">The laser is off outside this box, whatever is playing: keep the beam out of the audience or off a doorway. The mirrors still move there, dark. Its edges are in the scan field, after all the calibration above; the scope shows it as a red box while you're on this tab.</p>
+        <p class="hint">The laser is off outside this box (the shaded part of each picture), whatever is playing: keep the beam out of the audience or off a doorway. The mirrors still move there, dark. Its edges are in the scan field, after all the calibration above; the scope shows it as a red box while you're on this tab.</p>
         <div class="slider" data-edge="clip_left">
           <label>Left edge <b></b></label>
-          <input type="range" min="-100" max="100" step="1" value="-100">
+          <div class="ends"><span class="diag" data-zone="left"></span><input type="range" min="-100" max="100" step="1" value="-100"></div>
         </div>
         <div class="slider" data-edge="clip_right">
           <label>Right edge <b></b></label>
-          <input type="range" min="-100" max="100" step="1" value="100">
+          <div class="ends"><span class="diag" data-zone="right"></span><input type="range" min="-100" max="100" step="1" value="100"></div>
         </div>
         <div class="slider" data-edge="clip_bottom">
           <label>Bottom edge <b></b></label>
-          <input type="range" min="-100" max="100" step="1" value="-100">
+          <div class="ends"><span class="diag" data-zone="bottom"></span><input type="range" min="-100" max="100" step="1" value="-100"></div>
         </div>
         <div class="slider" data-edge="clip_top">
           <label>Top edge <b></b></label>
-          <input type="range" min="-100" max="100" step="1" value="100">
+          <div class="ends"><span class="diag" data-zone="top"></span><input type="range" min="-100" max="100" step="1" value="100"></div>
         </div>
         <button type="button" id="zone-clear">Whole field</button>
       </div>

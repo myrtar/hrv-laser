@@ -13,6 +13,8 @@ use serde::Serialize;
 use crate::calibration::Calibration;
 use crate::config::Config;
 use crate::show::{Item, ShowStore};
+use crate::health::{assess, Health};
+use crate::source::proprio::{alert_label, Mode, SelfCheck};
 use crate::source::{Content, FxSource, Source};
 
 /// For items with `seconds = 0` whose content never finishes on its own.
@@ -21,6 +23,8 @@ pub const DEFAULT_SECONDS: f32 = 5.0;
 const MAX_AUTO_SECONDS: f32 = 180.0;
 /// After finding nothing playable, wait this long before scanning the playlist again.
 const IDLE_RETRY: Duration = Duration::from_secs(2);
+/// How often the self-check's thresholds are looked at.
+const ALERT_CHECK: Duration = Duration::from_secs(1);
 
 /// What's playing, for the web UI and `status`.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -151,6 +155,16 @@ pub struct Program {
     /// Show size and rest, from the live calibration (the engine keeps them in step).
     size: f32,
     rest_percent: f32,
+    /// When the program started: the self-check slide is in the cycle for a while after.
+    started: Instant,
+    /// A self-check alert cutting in over the playlist; the item under it waits, its clock
+    /// held, and carries on when the alert has had its pass.
+    alert: Option<Playing>,
+    /// Checks already alerted on, and when: they cut in again only after the renotify time,
+    /// or once they've cleared and fire anew.
+    alerted: HashMap<&'static str, Instant>,
+    last_check: Option<Instant>,
+    health: Option<Arc<Health>>,
 }
 
 fn xorshift(state: &mut u64) -> u64 {
@@ -178,6 +192,11 @@ impl Program {
             frozen_at: None,
             size: 1.0,
             rest_percent: 0.0,
+            started: Instant::now(),
+            alert: None,
+            alerted: HashMap::new(),
+            last_check: None,
+            health: crate::health::get(),
         }
     }
 
@@ -193,6 +212,19 @@ impl Program {
             return changed;
         }
         let now = self.now();
+        if let Some(a) = &self.alert {
+            if a.done(now) {
+                self.end_alert();
+                return true;
+            }
+            return changed;
+        }
+        if !self.blackout && self.take.is_none() && self.last_check.is_none_or(|t| now.saturating_duration_since(t) >= ALERT_CHECK) {
+            self.last_check = Some(now);
+            if self.check_alerts() {
+                return true;
+            }
+        }
         let playlist_on_air = !self.blackout && self.take.is_none();
         if let Some(rest) = &self.rest {
             if now < rest.until {
@@ -233,11 +265,19 @@ impl Program {
     /// The source to draw and how long it has been on, or None for blackout/nothing.
     /// Also the size to draw it at: show size × item size (× group slot size).
     pub fn active(&mut self) -> Option<(&mut dyn Source, Duration, f32)> {
-        if self.blackout || (self.rest.is_some() && self.take.is_none()) {
+        if self.blackout {
             return None;
         }
         let (show_scale, now) = (self.size, self.now());
-        let p = self.take.as_mut().or(self.current.as_mut())?;
+        let p = if self.take.is_some() {
+            self.take.as_mut()
+        } else if self.alert.is_some() {
+            self.alert.as_mut()
+        } else if self.rest.is_some() {
+            None
+        } else {
+            self.current.as_mut()
+        }?;
         let item_scale = p.item.as_ref().map_or(p.take_scale, |i| i.scale) * p.visit.as_ref().map_or(1.0, |v| v.scale);
         let t = p.elapsed(now);
         Some((p.source.as_mut(), t, show_scale * item_scale))
@@ -263,7 +303,7 @@ impl Program {
             (false, Some(at)) => {
                 self.frozen_at = None;
                 let gap = at.elapsed();
-                for p in [self.current.as_mut(), self.take.as_mut()].into_iter().flatten() {
+                for p in [self.current.as_mut(), self.take.as_mut(), self.alert.as_mut()].into_iter().flatten() {
                     p.started += gap;
                 }
                 if let Some(r) = &mut self.rest {
@@ -295,12 +335,14 @@ impl Program {
     // DJ actions put something on now, cutting any rest short.
 
     pub fn next(&mut self) -> bool {
+        self.alert = None;
         self.take = None;
         self.rest = None;
         self.advance()
     }
 
     pub fn prev(&mut self) -> bool {
+        self.alert = None;
         self.take = None;
         self.rest = None;
         self.step(-1)
@@ -314,6 +356,7 @@ impl Program {
             (pos, show.items[pos].clone())
         };
         let playing = self.start_slot(item).map_err(|e| format!("{e:#}"))?;
+        self.alert = None;
         self.take = None;
         self.rest = None;
         self.current = Some(playing);
@@ -334,6 +377,7 @@ impl Program {
             source = Box::new(FxSource::open_ended(source, effects));
         }
         source.on_air();
+        self.end_alert();
         self.take = Some(Playing { slot: None, item: None, visit: None, label, source, started: self.now(), take_scale: scale });
         self.rest = None;
         Ok(())
@@ -365,6 +409,9 @@ impl Program {
     }
 
     pub fn set_blackout(&mut self, blackout: bool) {
+        if blackout {
+            self.end_alert();
+        }
         if self.blackout && !blackout {
             self.restart_current();
         }
@@ -373,8 +420,13 @@ impl Program {
 
     pub fn now_playing(&self) -> NowPlaying {
         let now = self.now();
-        let resting = self.rest.as_ref().filter(|_| self.take.is_none() && !self.blackout);
-        let on = if self.blackout || resting.is_some() { None } else { self.take.as_ref().or(self.current.as_ref()) };
+        let resting = self.rest.as_ref().filter(|_| self.take.is_none() && self.alert.is_none() && !self.blackout);
+        let on = match self.take.as_ref().or(self.alert.as_ref()) {
+            _ if self.blackout => None,
+            Some(p) => Some(p),
+            None if resting.is_some() => None,
+            None => self.current.as_ref(),
+        };
         let more_from = self.current.as_ref().and_then(|p| p.visit.as_ref()).filter(|v| v.left > 0);
         let next = match (resting, more_from) {
             (Some(r), _) if r.repeat => self.current.as_ref().map(|p| p.label.clone()),
@@ -398,12 +450,74 @@ impl Program {
             remaining: match resting {
                 Some(r) => Some(r.until.saturating_duration_since(now).as_secs_f32()),
                 None if self.take.is_some() || self.blackout => None,
+                None if self.alert.is_some() => self.alert.as_ref().and_then(|a| a.remaining(now)),
                 None => self.current.as_ref().and_then(|p| p.remaining(now)),
             },
             resting: resting.map(|r| r.until.saturating_duration_since(now).as_secs_f32()),
             rest_percent: self.rest_percent,
             next,
             ..Default::default()
+        }
+    }
+
+    /// The self-check slide plays in the cycle only for its first `intro_minutes`; after
+    /// that it comes on when a check fires.
+    fn in_cycle(&self, item: &Item) -> bool {
+        match &item.content {
+            Content::Proprioception(c) => self.started.elapsed().as_secs_f32() < c.intro_minutes * 60.0,
+            _ => true,
+        }
+    }
+
+    /// Holds the first enabled self-check item's thresholds against the readings and cuts
+    /// in with an alert when a check fires that hasn't been alerted on (or is due again).
+    fn check_alerts(&mut self) -> bool {
+        let Some(health) = self.health.clone() else { return false };
+        let item = self.store.read().items.iter().find(|i| i.enabled && matches!(i.content, Content::Proprioception(_))).cloned();
+        let Some(item) = item else {
+            self.alerted.clear();
+            return false;
+        };
+        let Content::Proprioception(checks) = &item.content else { return false };
+        let checks = checks.clone().sanitized();
+        let readings = health.readings();
+        let firing: Vec<&'static str> = assess(&checks, &readings).into_iter().filter(|f| f.firing).map(|f| f.key).collect();
+        let now = Instant::now();
+        self.alerted.retain(|k, _| firing.contains(k));
+        let again = Duration::from_secs_f32(checks.renotify_minutes * 60.0);
+        let due = firing.iter().any(|k| match self.alerted.get(k) {
+            None => true,
+            Some(at) => checks.renotify_minutes > 0.0 && now.duration_since(*at) >= again,
+        });
+        if !due {
+            return false;
+        }
+        for k in &firing {
+            self.alerted.insert(k, now);
+        }
+        let mut source: Box<dyn Source> = Box::new(SelfCheck::new(&checks, Mode::Alert, Some(health), &self.cfg.text));
+        if !item.effects.is_none() {
+            source = Box::new(FxSource::new(source, item.effects.clone(), item.seconds, DEFAULT_SECONDS));
+        }
+        source.on_air();
+        let label = alert_label(&checks, &readings);
+        eprintln!("self-check: {label}");
+        self.alert = Some(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: self.now(), take_scale: 1.0 });
+        true
+    }
+
+    /// Takes the alert off; what it covered carries on from where it was.
+    fn end_alert(&mut self) {
+        let Some(a) = self.alert.take() else { return };
+        let gap = a.elapsed(self.now());
+        if let Some(p) = &mut self.current {
+            p.started += gap;
+        }
+        if let Some(r) = &mut self.rest {
+            r.until += gap;
+        }
+        if let Some(t) = &mut self.idle_until {
+            *t += gap;
         }
     }
 
@@ -487,7 +601,7 @@ impl Program {
         let from = self.index.map_or(if dir > 0 { -1 } else { 0 }, |i| i as isize);
         (1..=n).map(|k| (from + dir * k).rem_euclid(n) as usize).find_map(|i| {
             let item = &show.items[i];
-            (item.enabled && item.content.playable(&show)).then(|| (i, item.clone()))
+            (item.enabled && item.content.playable(&show) && self.in_cycle(item)).then(|| (i, item.clone()))
         })
     }
 
@@ -855,6 +969,109 @@ mod tests {
         store.update(|s| { s.items.clear(); Ok(()) }).unwrap();
         p.update();
         assert!(p.active().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn self_check(id: &str, seconds: f32, intro_minutes: f32) -> Item {
+        let checks = crate::health::Checks { intro_minutes, disk_percent: 0.0, memory_percent: 0.0, ..Default::default() };
+        Item { id: id.into(), enabled: true, seconds, scale: 1.0, effects: Default::default(), content: Content::Proprioception(checks) }
+    }
+
+    /// A monitor whose CPU reads `temp` °C (the default threshold is 75).
+    fn with_health(p: &mut Program, temp: f32) -> Arc<Mutex<crate::power::Report>> {
+        let power = Arc::new(Mutex::new(crate::power::Report { available: true, temp_c: Some(temp), ..Default::default() }));
+        p.health = Some(Arc::new(Health::new(power.clone())));
+        power
+    }
+
+    fn set_temp(power: &Arc<Mutex<crate::power::Report>>, temp: f32) {
+        power.lock().unwrap().temp_c = Some(temp);
+    }
+
+    use std::sync::Mutex;
+
+    #[test]
+    fn the_self_check_is_in_the_cycle_only_for_its_intro() {
+        let (mut p, store, dir) = program(vec![self_check("s", 1.0, 30.0), text("a", 1.0)]);
+        with_health(&mut p, 50.0);
+        p.update();
+        assert_eq!(on(&p).as_deref(), Some("s"), "in the cycle at startup");
+        assert_eq!(p.active().unwrap().0.name(), "self-check");
+        store.update(|s| { s.items[0] = self_check("s", 1.0, 0.0); Ok(()) }).unwrap();
+        p.update();
+        p.next();
+        assert_eq!(on(&p).as_deref(), Some("a"));
+        p.next();
+        assert_eq!(on(&p).as_deref(), Some("a"), "intro over: out of the cycle");
+        p.play("s").unwrap();
+        assert_eq!(on(&p).as_deref(), Some("s"), "the DJ can still play it");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_firing_check_cuts_in_then_the_item_resumes_where_it_was() {
+        let (mut p, _store, dir) = program(vec![text("a", 5.0), self_check("s", 0.2, 0.0)]);
+        let power = with_health(&mut p, 50.0);
+        p.update();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(label(&p), "A");
+        set_temp(&power, 80.0);
+        p.last_check = None;
+        assert!(p.update(), "the check fires: the alert cuts in");
+        assert_eq!(label(&p), "ALERT: CPU HOT 80C");
+        assert_eq!(p.active().unwrap().0.name(), "self-check:alert");
+        assert_eq!(on(&p).as_deref(), Some("a"), "the playlist position is kept");
+        let held = p.current.as_ref().unwrap().elapsed(p.now());
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(p.update(), "the alert has had its time");
+        assert_eq!(label(&p), "A");
+        let resumed = p.now_playing().elapsed;
+        assert!((resumed - held.as_secs_f32()).abs() < 0.05, "a's clock was held: {resumed} vs {:?}", held);
+        p.last_check = None;
+        p.update();
+        assert_eq!(label(&p), "A", "still firing, but already alerted on");
+        // It clears, then fires again: a fresh alert.
+        set_temp(&power, 60.0);
+        p.last_check = None;
+        p.update();
+        set_temp(&power, 81.0);
+        p.last_check = None;
+        p.update();
+        assert_eq!(label(&p), "ALERT: CPU HOT 81C");
+        p.next();
+        assert_eq!(label(&p), "A", "a DJ action dismisses it");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn no_alert_over_a_blackout_or_a_take_but_it_comes_after() {
+        let (mut p, _store, dir) = program(vec![text("a", 5.0), self_check("s", 0.2, 0.0)]);
+        with_health(&mut p, 80.0);
+        p.set_blackout(true);
+        p.update();
+        assert_eq!(label(&p), "BLACKOUT");
+        p.take(Content::text("T")).unwrap();
+        p.set_blackout(false);
+        p.last_check = None;
+        p.update();
+        assert_eq!(label(&p), "T", "a take isn't interrupted");
+        p.release();
+        p.last_check = None;
+        p.update();
+        assert_eq!(label(&p), "ALERT: CPU HOT 80C", "then the alert, which hadn't been shown yet");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn without_a_self_check_item_or_with_it_disabled_nothing_cuts_in() {
+        let mut off = self_check("s", 0.2, 0.0);
+        off.enabled = false;
+        let (mut p, _store, dir) = program(vec![text("a", 5.0), off]);
+        with_health(&mut p, 90.0);
+        p.update();
+        p.last_check = None;
+        p.update();
+        assert_eq!(label(&p), "A");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -33,10 +33,12 @@ pub struct Calibration {
     /// Horizontal keystone, for projecting at a surface from one side: positive narrows the
     /// right edge, negative the left.
     pub keystone_h: f32,
-    /// Positive widens the image towards its top and bottom (straightens left/right edges
-    /// that bow in: pincushion); negative narrows it there (edges that bow out: barrel).
+    /// Positive widens the image towards its top and bottom against its middle, pulling the
+    /// middle of the side edges in: that straightens side edges that bow out on the wall
+    /// (barrel). Negative pushes them out, for side edges that bow in (pincushion).
     pub pincushion_x: f32,
-    /// Positive makes the image taller towards its left and right sides; negative, shorter.
+    /// The same for the top and bottom edges: positive makes the image taller towards its
+    /// left and right sides, pulling the middle of the top and bottom in; negative, shorter.
     pub pincushion_y: f32,
     /// Show size: everything, about the centre (1.0 = full), times each item's own size.
     /// Not part of the mapping above: it's applied before the path is planned.

@@ -27,6 +27,8 @@ pub struct Config {
     pub text: TextConfig,
     pub web: WebConfig,
     pub setup: SetupConfig,
+    /// The RTL-SDR radio receiver for Radio items. Absent = off.
+    pub sdr: crate::sdr::SdrConfig,
 }
 
 /// Setup mode: the laser used as a screen to join a Wi-Fi network, for a host with no

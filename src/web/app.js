@@ -189,6 +189,8 @@ async function refresh(fromTimer) {
 function renderNow(np) {
   if (!np) return;
   state.now = np;
+  radioLive(np.radio);
+  apiLive(np.fetch);
   const resting = np.resting !== null && np.resting !== undefined && !np.take && !np.blackout;
   const mode = np.setup ? 'setup' : np.blackout ? 'blackout' : np.take ? 'take' : resting ? 'rest' : np.hold ? 'hold' : 'auto';
   const badge = $('#mode');
@@ -411,7 +413,7 @@ function showRest(pct) {
 
 // ---------- playlist ----------
 
-const KIND_NAMES = { text: 'Text', marquee: 'Marquee', cw: 'CW', pings: 'Pings', countdown: 'Countdown', leaders: 'Leaders', leaderboard: 'Participants rank', svg: 'SVG', ilda: 'ILDA', trace: 'Trace', animation: 'Animation', pattern: 'Pattern', group: 'Group' };
+const KIND_NAMES = { text: 'Text', marquee: 'Marquee', cw: 'CW', pings: 'Pings', countdown: 'Countdown', leaders: 'Leaders', leaderboard: 'Participants rank', svg: 'SVG', ilda: 'ILDA', trace: 'Trace', animation: 'Animation', pattern: 'Pattern', group: 'Group', proprioception: 'Self-check', radio: 'Radio', api: 'API' };
 
 /** API base for the main playlist (group null) or a group's members. */
 const listPath = (group) => (group ? `/api/groups/${encodeURIComponent(group)}` : '/api');
@@ -602,7 +604,7 @@ function renderGroups() {
 }
 
 // New items show for 5 s; marquees, boards, traces and groups run until they're done.
-const DEFAULT_SECONDS = { text: 5, marquee: 0, cw: 0, pings: 20, countdown: 5, leaders: 0, leaderboard: 0, svg: 5, ilda: 0, trace: 0, animation: 5, pattern: 5, group: 0 };
+const DEFAULT_SECONDS = { text: 5, marquee: 0, cw: 0, pings: 20, countdown: 5, leaders: 0, leaderboard: 0, svg: 5, ilda: 0, trace: 0, animation: 5, pattern: 5, group: 0, proprioception: 0, radio: 15, api: 8 };
 
 /** What each animation is, for the editor and Take tab. */
 const ANIMATION_NOTES = {
@@ -691,7 +693,7 @@ function lookValue(name, base) {
 }
 
 /** Kinds that draw text, which can each pick the font they're drawn in. */
-const FONT_KINDS = new Set(['text', 'marquee', 'cw', 'countdown', 'leaders', 'leaderboard']);
+const FONT_KINDS = new Set(['text', 'marquee', 'cw', 'countdown', 'leaders', 'leaderboard', 'api']);
 
 /** The font switch for a text-drawing kind: the item's own choice, or for a new item the
  *  config's default. */
@@ -720,13 +722,16 @@ function kindFields(kind, c) {
       const list = h('div', { class: 'marks' });
       const add = h('button', { type: 'button' }, '+ Add a mark');
       const grow = () => { add.disabled = list.children.length >= MAX_MARKS; };
-      add.onclick = () => { list.append(markRow({ marker: 'fox', x: 0.5, y: 0.5 }, grow)); grow(); updatePreview(); };
+      add.onclick = () => { list.append(markRow({ marker: 'fox', x: 0.5, y: 0.5 }, grow)); grow(); updatePreview(); drawMarkMaps(); };
       list.append(...pingsMarks(c).map((m) => markRow(m, grow)));
       grow();
-      return [h('label', {}, 'Map (a closed outline, e.g. the venue floorplan)', h('select', { name: 'file' }, options(svgs(), c.file))),
+      const mapSel = h('select', { name: 'file', onchange: loadMarkMap }, options(svgs(), c.file));
+      mapPlans.clear();
+      setTimeout(loadMarkMap);
+      return [h('label', {}, 'Map (a closed outline, e.g. the venue floorplan)', mapSel),
         h('small', {}, 'A ping pops up every 1.5–2 s, the foxes and decoys taking turns: a fox at its spot, a decoy anywhere inside the outline. The shield and dot stay drawn.'),
         h('fieldset', { class: 'fx' }, h('legend', {}, 'Marks on the map'), list, h('div', { class: 'row' }, add),
-          h('small', {}, 'A name lets the scorekeeping find a mark later (PUT /api/marks/{name}): move a fox, or switch it off once found.'))];
+          h('small', {}, 'Tap or drag on a mark\'s map to place it; the sliders fine-tune. It only shows here until you save. A name lets the scorekeeping find a mark later (PUT /api/marks/{name}): move a fox, or switch it off once found.'))];
     }
     case 'cw':
       return [h('label', {}, 'Text to send', h('input', { name: 'text', required: true, value: c.text || '', placeholder: 'CQ CQ DE K0HRV' })),
@@ -792,9 +797,163 @@ function kindFields(kind, c) {
           h('label', {}, 'Items to play each time round', h('input', { name: 'count', type: 'number', min: 1, max: 10, value: c.count || 1 }))]
         : [h('p', { class: 'hint' }, 'No groups yet: add one on the Groups tab.')];
     }
+    case 'proprioception': {
+      const d = (k, v) => (c[k] ?? v);
+      const num = (name, label, value, hint, attrs = {}) => h('label', {}, label,
+        h('input', { name, type: 'number', min: 0, step: 'any', value, ...attrs }), hint ? h('small', {}, hint) : '');
+      return [
+        h('p', { class: 'hint' }, 'The show\'s own health on the wall. In the cycle for a while after startup, then only when a check below '
+          + 'crosses its line: it cuts in for one pass, and the item it interrupted carries on. 0 turns a check off.'),
+        h('div', { class: 'row' },
+          num('intro_minutes', 'In the cycle for (minutes)', d('intro_minutes', 30), 'after startup; 0 = alerts only'),
+          num('renotify_minutes', 'Remind every (minutes)', d('renotify_minutes', 10), 'while a check stays failing; 0 = once')),
+        h('div', { class: 'row' },
+          num('temp_c', 'CPU hot at (°C)', d('temp_c', 75), 'a Pi slows itself down at 80'),
+          h('label', { class: 'chk' }, h('input', { name: 'power', type: 'checkbox', checked: d('power', true) }), 'Under-voltage (a dip in the last 10 min)')),
+        h('div', { class: 'row' },
+          h('label', {}, 'Network', h('select', { name: 'network' },
+            options(['any', 'wired', 'wifi', 'off'], d('network', 'any'), ['Any connection', 'Wired', 'Wi-Fi', 'Not watched'])),
+          h('small', {}, 'no address for 30 s or more')),
+          num('feed_minutes', 'Score feed quiet after (minutes)', d('feed_minutes', 0), 'board or mark posts from a script; 0 = no feed expected')),
+        h('div', { class: 'row' },
+          num('password_failures', 'Bad passwords in a row', d('password_failures', 5), '', { step: 1 }),
+          num('disk_percent', 'Disk full at (%)', d('disk_percent', 90), '', { max: 100 }),
+          num('memory_percent', 'Memory used at (%)', d('memory_percent', 90), '', { max: 100 })),
+        h('div', { class: 'row' },
+          num('page_seconds', 'Seconds per page', d('page_seconds', 3), 'two lines a page', { min: 1 }),
+          h('label', { class: 'chk' }, h('input', { name: 'radio', type: 'checkbox', checked: d('radio', true) }), 'Radio receiver down (when Radio items need it)')),
+      ];
+    }
+    case 'radio': {
+      const d = (k, v) => (c[k] ?? v);
+      return [
+        h('p', { class: 'hint' }, 'A channel the RTL-SDR watches, drawn live. Needs [sdr] enabled in the config; every Radio item\'s '
+          + 'channel has to fit in one tuning of the dongle (about 160 kHz apart at the lowest USB load, up to [sdr] max_rate).'),
+        h('div', { class: 'row' },
+          h('label', {}, 'Name on the wall', h('input', { name: 'radio_name', value: d('name', 'SIMPLEX'), maxlength: 16 })),
+          h('label', {}, 'Frequency (MHz)', h('input', { name: 'freq_mhz', type: 'number', min: 24, max: 1766, step: 0.001, value: d('freq_mhz', 146.52), required: true }))),
+        h('div', { class: 'row' },
+          h('label', {}, 'Style', h('select', { name: 'radio_style' },
+            options(['meter', 'spectrum'], d('style', 'meter'), ['S-meter', 'Spectrum trace']))),
+          h('label', {}, 'Squelch (dB over the noise)', h('input', { name: 'open_db', type: 'number', min: 3, max: 40, step: 1, value: d('open_db', 10) }),
+            h('small', { id: 'radio-live' }, 'no receiver reading'))),
+      ];
+    }
+    case 'api': {
+      const d = (k, v) => (c[k] ?? v);
+      const pick = h('div', { id: 'api-pick', class: 'api-pick' });
+      const go = h('button', { type: 'button' }, 'Fetch');
+      go.onclick = () => apiFetch(go, pick);
+      return [
+        h('p', { class: 'hint' }, 'One value from a web API, fetched in the background every so often. Fetch shows the answer: '
+          + 'click the value to put on the wall.'),
+        h('label', {}, 'URL (http or https, answering JSON or plain text)',
+          h('input', { name: 'api_url', type: 'url', value: d('url', ''), required: true, placeholder: 'https://api.open-meteo.com/v1/forecast?latitude=42.89&longitude=-78.88&current=temperature_2m' }),
+          h('small', { id: 'api-live' }, '')),
+        h('label', {}, 'Headers, one a line (an API key, say)',
+          h('textarea', { name: 'api_headers', rows: 2, placeholder: 'X-Api-Key: …' }, (c.headers || []).join('\n'))),
+        h('div', { class: 'row' }, go),
+        pick,
+        h('div', { class: 'row' },
+          h('label', {}, 'Value (its path in the answer)', h('input', { name: 'api_path', value: d('path', ''), placeholder: 'current.temperature_2m' }),
+            h('small', {}, 'empty = the whole answer; [0] the first in a list, [-1] the last; a list on its own reads as how many')),
+          h('label', {}, 'Decimals', h('input', { name: 'api_decimals', type: 'number', min: 0, max: 6, step: 1, value: d('decimals', '') }),
+            h('small', {}, 'rounds a number; empty = as it comes'))),
+        h('label', {}, 'Text ({} is the value; | or a new line starts a new line)',
+          h('textarea', { name: 'api_text', rows: 2 }, d('text', '{}')),
+          h('small', {}, 'with no {}, the value gets its own line under the text')),
+        h('label', {}, 'Fetch every (seconds)', h('input', { name: 'api_every', type: 'number', min: 15, max: 86400, step: 1, value: d('every_seconds', 300) }),
+          h('small', {}, 'free APIs limit how often; 300 = every 5 minutes')),
+      ];
+    }
     default:
       return [];
   }
+}
+
+/** The editor's headers, one per non-empty line. */
+function apiHeaders() {
+  const el = $('#editor').elements.api_headers;
+  return el ? el.value.split('\n').map((x) => x.trim()).filter(Boolean) : [];
+}
+
+/** A path step for a key: `.key`, or `["key"]` when it isn't a plain name. */
+function pathKey(base, key) {
+  if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(key)) return base ? `${base}.${key}` : key;
+  return `${base}["${key}"]`;
+}
+
+/** Every value in an answer, as [path, shown, isList]; a list also as how many it holds. */
+function apiLeaves(v, path, out) {
+  if (out.length >= 400) return out;
+  if (Array.isArray(v)) {
+    out.push([path, `${v.length} in the list`, true]);
+    v.slice(0, 50).forEach((x, i) => apiLeaves(x, `${path}[${i}]`, out));
+  } else if (v && typeof v === 'object') {
+    for (const [k, x] of Object.entries(v)) if (!k.includes('"')) apiLeaves(x, pathKey(path, k), out);
+  } else {
+    out.push([path, v === null ? 'null' : String(v), false]);
+  }
+  return out;
+}
+
+async function apiFetch(btn, pick) {
+  const f = $('#editor');
+  btn.disabled = true;
+  pick.replaceChildren(h('small', {}, 'fetching…'));
+  try {
+    const r = await api('POST', '/api/fetch', { url: f.elements.api_url.value, headers: apiHeaders() });
+    if (!r.ok) { pick.replaceChildren(h('small', {}, `failed: ${r.error}`)); return; }
+    if (r.text !== undefined) {
+      pick.replaceChildren(h('small', {}, 'Plain text, not JSON: the slide shows its first line (leave the path empty).'), h('pre', {}, r.text.slice(0, 600)));
+      f.elements.api_path.value = '';
+      updatePreview();
+      return;
+    }
+    const leaves = apiLeaves(r.json, '', []);
+    const current = f.elements.api_path.value.trim();
+    const rows = leaves.map(([path, shown, list]) => {
+      const row = h('button', { type: 'button', class: 'api-leaf' + (path === current ? ' on' : ''), title: list ? 'shows how many' : null },
+        h('code', {}, path || '(whole answer)'), h('span', {}, shown.length > 60 ? shown.slice(0, 60) + '…' : shown));
+      row.onclick = () => {
+        f.elements.api_path.value = path;
+        $$('.api-leaf', pick).forEach((x) => x.classList.toggle('on', x === row));
+        updatePreview();
+      };
+      return row;
+    });
+    pick.replaceChildren(h('small', {}, `${leaves.length >= 400 ? 'The first 400 values' : 'Every value'} in the answer: click one.`), ...rows);
+    updatePreview();
+  } catch (e) {
+    pick.replaceChildren(h('small', {}, e.message));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/** How the background fetch of the editor's URL is going. */
+function apiLive(rows) {
+  const out = document.getElementById('api-live');
+  if (!out) return;
+  const url = $('#editor').elements.api_url.value.trim();
+  const r = (rows || []).find((x) => x.url === url);
+  if (!r) { out.textContent = url ? 'not fetched in the background yet (starts once the item is saved, enabled)' : ''; return; }
+  const ago = r.ok_secs === null || r.ok_secs === undefined ? null : r.ok_secs < 90 ? `${r.ok_secs} s ago` : `${Math.round(r.ok_secs / 60)} min ago`;
+  out.textContent = r.error ? `failing: ${r.error}${ago ? ` (last good ${ago})` : ''}` : ago ? `fetched ${ago}, every ${fmtSecs(r.every)}` : 'fetching…';
+}
+
+/** The receiver's reading for the channel open in the editor, to set its squelch by. */
+function radioLive(radio) {
+  const out = document.getElementById('radio-live');
+  if (!out) return;
+  const f = $('#editor');
+  const hz = Math.round(Number(f.elements.freq_mhz && f.elements.freq_mhz.value) * 1000) * 1000;
+  if (!radio) { out.textContent = 'receiver off ([sdr] enabled = false)'; return; }
+  const st = radio.status || {};
+  if (st.state !== 'running') { out.textContent = st.state === 'down' ? `receiver down: ${st.detail}` : `receiver ${st.state}`; return; }
+  const ch = (radio.channels || []).find((x) => x.hz === hz);
+  if (!ch) { out.textContent = 'not in the current tuning (save the item to retune)'; return; }
+  out.textContent = `now ${(ch.level - ch.floor).toFixed(0)} dB over the noise${ch.open ? ' · OPEN' : ''}`;
 }
 
 /** The editor's content, with the font chosen for kinds that draw text. */
@@ -825,6 +984,9 @@ function markRow(m, changed) {
     lookSlider('', 'Up', pct(m.y), 0, 100, (v) => `${v}% from the bottom`, 1));
   const [x, y] = at.querySelectorAll('input');
   x.dataset.f = 'x'; y.dataset.f = 'y';
+  const pad = h('div', { class: 'mark-map' });
+  at.prepend(pad);
+  [x, y].forEach((el) => el.addEventListener('input', drawMarkMaps));
   const drop = h('button', { type: 'button', class: 'mark-drop', title: 'Remove this mark', 'aria-label': 'Remove this mark' }, '×');
   const row = h('div', { class: 'mark' },
     h('div', { class: 'row' },
@@ -834,11 +996,109 @@ function markRow(m, changed) {
         h('input', { type: 'checkbox', 'data-f': 'on', checked: m.on !== false }), 'On'),
       drop),
     at);
-  drop.onclick = () => { row.parentNode.removeChild(row); changed(); updatePreview(); };
-  const show = () => { at.hidden = kind.value === 'decoy'; };
+  drop.onclick = () => { row.parentNode.removeChild(row); changed(); updatePreview(); drawMarkMaps(); };
+  const show = () => { at.hidden = kind.value === 'decoy'; drawMarkMaps(); };
   kind.addEventListener('change', show);
-  show();
+  row.querySelector('[data-f=on]').addEventListener('change', drawMarkMaps);
+  at.hidden = kind.value === 'decoy';
   return row;
+}
+
+// ---- placing marks by tapping the map (in the panel only: nothing reaches the laser until Save) ----
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const svgEl = (tag, attrs) => {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  return el;
+};
+/** Map outlines by file, from the server: `{lo, hi, paths}` in field coordinates. */
+const mapPlans = new Map();
+
+/** The map file's plan, fetched once; then every mark row's map is drawn. */
+function loadMarkMap() {
+  const sel = $('#editor').elements.file;
+  const file = sel && sel.value;
+  if (!file) return;
+  if (!mapPlans.has(file)) {
+    mapPlans.set(file, null);
+    api('GET', `/api/maps/${encodeURIComponent(file)}`)
+      .then((plan) => { mapPlans.set(file, plan); drawMarkMaps(); })
+      .catch((e) => { mapPlans.set(file, { error: e.message }); drawMarkMaps(); });
+  }
+  drawMarkMaps();
+}
+
+/** Redraws the map in each (non-decoy) mark row: the outline, the other marks faint, this one
+ *  with a crosshair. Tapping or dragging on it moves this mark. */
+function drawMarkMaps() {
+  const f = $('#editor');
+  if (!f.elements.file || f.kind.value !== 'pings') return;
+  const plan = mapPlans.get(f.elements.file.value);
+  const rows = $$('.marks .mark', f);
+  const spot = (row) => {
+    const g = (n) => row.querySelector(`[data-f=${n}]`);
+    return { x: Number(g('x').value) / 100, y: Number(g('y').value) / 100, kind: g('marker').value, on: g('on').checked };
+  };
+  for (const row of rows) {
+    const pad = row.querySelector('.mark-map');
+    if (!pad || pad.parentNode.hidden) continue;
+    if (!plan || plan.error) {
+      pad.replaceChildren(h('small', {}, plan ? plan.error : 'loading the map…'));
+      pad.map = null;
+      continue;
+    }
+    // The outline is drawn once per map; only the marks move, so a drag keeps its element.
+    if (!pad.map || pad.map.plan !== plan) pad.map = buildMarkMap(pad, row, plan);
+    const { marks, lx, ly, w, ht, m, r } = pad.map;
+    const at = (s) => [lx + s.x * w, ly + s.y * ht];
+    marks.replaceChildren();
+    for (const other of rows) {
+      const s = spot(other);
+      if (other === row || s.kind === 'decoy') continue;
+      const [cx, cy] = at(s);
+      marks.append(svgEl('circle', { cx, cy, r: r * 0.6, class: 'mark-other' + (s.on ? '' : ' off') }));
+    }
+    const [cx, cy] = at(spot(row));
+    marks.append(svgEl('line', { x1: lx - m, y1: cy, x2: lx + w + m, y2: cy, class: 'mark-cross' }));
+    marks.append(svgEl('line', { x1: cx, y1: ly - m, x2: cx, y2: ly + ht + m, class: 'mark-cross' }));
+    marks.append(svgEl('circle', { cx, cy, r, class: 'mark-me' }));
+  }
+}
+
+/** A row's map: the outline and the placing box, with tap and drag to move the row's mark. */
+function buildMarkMap(pad, row, plan) {
+  const [lx, ly] = plan.lo, [hx, hy] = plan.hi;
+  const w = hx - lx, ht = hy - ly;
+  const m = 0.06 * Math.max(w, ht), r = 0.025 * Math.max(w, ht);
+  const svg = svgEl('svg', { viewBox: `${lx - m} ${-hy - m} ${w + 2 * m} ${ht + 2 * m}`, class: 'mark-pad' });
+  const g = svgEl('g', { transform: 'scale(1,-1)' });
+  svg.append(g);
+  g.append(svgEl('rect', { x: lx, y: ly, width: w, height: ht, class: 'mark-box' }));
+  for (const p of plan.paths) {
+    const pts = p.points.map(([a, b]) => `${a},${b}`).join(' ');
+    g.append(svgEl(p.closed ? 'polygon' : 'polyline', { points: pts, class: 'mark-outline' }));
+  }
+  const marks = svgEl('g', {});
+  g.append(marks);
+  const place = (e) => {
+    const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(g.getScreenCTM().inverse());
+    const pct = (v) => Math.round(Math.min(1, Math.max(0, v)) * 100);
+    const [xs, ys] = [row.querySelector('[data-f=x]'), row.querySelector('[data-f=y]')];
+    xs.value = pct((pt.x - lx) / w);
+    ys.value = pct((pt.y - ly) / ht);
+    // Updates the slider labels, the maps and the preview.
+    xs.dispatchEvent(new Event('input', { bubbles: true }));
+    ys.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  svg.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    svg.setPointerCapture(e.pointerId);
+    place(e);
+  });
+  svg.addEventListener('pointermove', (e) => { if (svg.hasPointerCapture(e.pointerId)) place(e); });
+  pad.replaceChildren(svg);
+  return { plan, marks, lx, ly, w, ht, m, r };
 }
 
 function collectMarks() {
@@ -885,6 +1145,28 @@ function collectKindContent() {
         style: val('style') || 'auto', speed: lookValue('look_speed', state.text.ticker_speed),
       };
     case 'group': return { kind, group: val('group'), count: Number(val('count')) || 1 };
+    case 'proprioception': {
+      const n = (k, d) => { const v = Number(val(k)); return val(k) !== '' && Number.isFinite(v) ? Math.max(0, v) : d; };
+      return {
+        kind, intro_minutes: n('intro_minutes', 30), renotify_minutes: n('renotify_minutes', 10), temp_c: n('temp_c', 75),
+        power: !!(f.elements.power && f.elements.power.checked), network: val('network') || 'any', feed_minutes: n('feed_minutes', 0),
+        password_failures: Math.round(n('password_failures', 5)), disk_percent: n('disk_percent', 90),
+        memory_percent: n('memory_percent', 90), page_seconds: n('page_seconds', 3),
+        radio: !!(f.elements.radio && f.elements.radio.checked),
+      };
+    }
+    case 'radio':
+      return {
+        kind, name: val('radio_name'), freq_mhz: Number(val('freq_mhz')) || 146.52,
+        style: val('radio_style') || 'meter', open_db: Number(val('open_db')) || 10,
+      };
+    case 'api': {
+      const dec = val('api_decimals');
+      return {
+        kind, url: val('api_url').trim(), headers: apiHeaders(), path: val('api_path').trim(), text: val('api_text') || '{}',
+        decimals: dec === '' ? null : Math.max(0, Math.min(6, Math.round(Number(dec)))), every_seconds: Number(val('api_every')) || 300,
+      };
+    }
     default: return { kind };
   }
 }
@@ -1580,6 +1862,77 @@ function wireGeometry() {
   }, 'Geometry reset');
 }
 
+// ---------- calibration diagrams ----------
+
+/** The calibration's own geometry, as `calibration.rs` has it, so the pictures beside the
+ *  sliders show exactly what the laser will do. Points are [x, y] in the field, +y up. */
+const CAL_MATH = {
+  keystone: ([x, y], kh, kv) => {
+    const w = 1 + kh * x + kv * y, m = 1 - Math.abs(kh) - Math.abs(kv);
+    return [x * m / w, y * m / w];
+  },
+  pincushion: ([x, y], px, py) => [x * (1 + px * y * y) / (1 + Math.max(px, 0)), y * (1 + py * x * x) / (1 + Math.max(py, 0))],
+  rotate: ([x, y], deg) => {
+    const a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    return [x * c - y * s, x * s + y * c];
+  },
+};
+
+/** Lines from a to b in short steps, so bends show once they're mapped. */
+function calLine(a, b) {
+  return Array.from({ length: 17 }, (_, i) => [a[0] + (b[0] - a[0]) * i / 16, a[1] + (b[1] - a[1]) * i / 16]);
+}
+
+/** The test pictures: a square with a cross (the grid pattern, in small), and an F, which
+ *  shows which way round it is. */
+const CAL_FIGURES = {
+  grid: [[-0.8, -0.8], [0.8, -0.8], [0.8, 0.8], [-0.8, 0.8]].flatMap((p, i, a) => [calLine(p, a[(i + 1) % 4])])
+    .concat([calLine([-0.8, 0], [0.8, 0]), calLine([0, -0.8], [0, 0.8])]),
+  f: [calLine([-0.3, -0.7], [-0.3, 0.7]), calLine([-0.3, 0.7], [0.4, 0.7]), calLine([-0.3, 0.05], [0.25, 0.05])],
+};
+
+/** What each picture shows: the figure, how the slider's end changes it, and in words. */
+const CAL_DIAGRAMS = {
+  keystone_v: { fig: 'grid', map: (p, v) => CAL_MATH.keystone(p, 0, v), say: ['bottom edge narrower', 'top edge narrower'] },
+  keystone_h: { fig: 'grid', map: (p, v) => CAL_MATH.keystone(p, v, 0), say: ['left edge shorter', 'right edge shorter'] },
+  pincushion_x: { fig: 'grid', map: (p, v) => CAL_MATH.pincushion(p, v, 0), say: ['middle of the sides pushed out', 'middle of the sides pulled in'] },
+  pincushion_y: { fig: 'grid', map: (p, v) => CAL_MATH.pincushion(p, 0, v), say: ['middle of the top and bottom pushed out', 'middle of the top and bottom pulled in'] },
+  rotate: { fig: 'f', map: (p, v) => CAL_MATH.rotate(p, v), at: [-25, 25], say: ['turned clockwise', 'turned counterclockwise'] },
+  size: { fig: 'grid', map: ([x, y], v) => [x * v, y * v], at: [0.3, 1], say: ['smaller, about the centre', 'full size'] },
+};
+
+const svgPath = (lines) => lines.map((l) => 'M' + l.map(([x, y]) => `${x.toFixed(3)} ${(-y).toFixed(3)}`).join('L')).join('');
+
+/** Fills in the pictures beside the calibration sliders. Each slider end shows the test
+ *  figure as the laser sends it at that end (the plain figure dashed behind it); each
+ *  safety zone edge shows the edge it moves and the part kept dark. */
+function drawCalDiagrams() {
+  $$('.diag[data-diag]').forEach((el) => {
+    const d = CAL_DIAGRAMS[el.dataset.diag];
+    const input = $('input', el.parentNode);
+    const end = Number(el.dataset.end) > 0 ? 1 : 0;
+    const v = d.at ? d.at[end] : Number(end ? input.max : input.min);
+    const fig = CAL_FIGURES[d.fig];
+    const ref = d.fig === 'grid' ? `<path class="ref" d="${svgPath(fig.slice(0, 4))}"/>` : '';
+    el.innerHTML = `<svg viewBox="-1 -1 2 2" aria-hidden="true">${ref}<path d="${svgPath(fig.map((l) => l.map((p) => d.map(p, v))))}"/></svg>`;
+    el.title = `${end ? '+' : '−'}: ${d.say[end]}`;
+  });
+  $$('.diag[data-zone]').forEach((el) => {
+    const edge = el.dataset.zone;
+    // The zone with this one edge pulled in; outside it, shaded.
+    const z = { left: -0.9, right: 0.9, bottom: -0.9, top: 0.9 };
+    z[edge] = { left: -0.3, right: 0.3, bottom: -0.3, top: 0.3 }[edge];
+    const [x0, x1, y0, y1] = [z.left, z.right, -z.top, -z.bottom];
+    const dark = { left: [-0.9, -0.9, 0.6, 1.8], right: [0.3, -0.9, 0.6, 1.8], bottom: [-0.9, 0.3, 1.8, 0.6], top: [-0.9, -0.9, 1.8, 0.6] }[edge];
+    const line = { left: [x0, y0, x0, y1], right: [x1, y0, x1, y1], bottom: [x0, y1, x1, y1], top: [x0, y0, x1, y0] }[edge];
+    el.innerHTML = `<svg viewBox="-1 -1 2 2" aria-hidden="true"><rect class="ref" x="-0.9" y="-0.9" width="1.8" height="1.8"/>`
+      + `<rect class="dark" x="${dark[0]}" y="${dark[1]}" width="${dark[2]}" height="${dark[3]}"/>`
+      + `<rect class="zone" x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}"/>`
+      + `<line class="edge" x1="${line[0]}" y1="${line[1]}" x2="${line[2]}" y2="${line[3]}"/></svg>`;
+    el.title = `The ${edge} edge: the laser is off beyond it`;
+  });
+}
+
 // ---------- scope ----------
 
 const scope = { canvas: null, ctx: null, queue: [], last: null, showBlank: false, view: 'floor', socket: null };
@@ -1901,6 +2254,7 @@ function wire() {
 
 wire();
 wireGeometry();
+drawCalDiagrams();
 wireBackup();
 wireNetwork();
 wirePassword();

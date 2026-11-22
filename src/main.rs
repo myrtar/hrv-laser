@@ -8,10 +8,12 @@ mod config;
 mod control;
 mod dac;
 mod engine;
+mod fetch;
 mod font;
 mod frame;
 mod gate;
 mod geom;
+mod health;
 mod laser;
 mod net;
 mod optimizer;
@@ -20,6 +22,7 @@ mod power;
 mod preview;
 mod program;
 mod scope;
+mod sdr;
 mod setup;
 mod show;
 mod signals;
@@ -195,6 +198,13 @@ fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
     let streamer = Streamer::spawn(dac, gate, Some(scope.clone()), cfg.optimizer.clone(), cfg.laser.clone(), o.pps, o.chunk)?;
     let (tx, rx) = mpsc::channel();
     let now_playing = Arc::new(Mutex::new(program::NowPlaying::default()));
+    // The host's power and temperature, read by the panel and the self-check slide alike.
+    let power_report = power::spawn();
+    health::start(power_report.clone(), cfg.web.data_dir.clone());
+    fetch::start(store.clone());
+    if cfg.sdr.enabled {
+        sdr::start(cfg.sdr.clone(), store.clone());
+    }
     let web_on = cfg.web.enabled && !no_web;
     if web_on {
         let app = web::App {
@@ -204,7 +214,7 @@ fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
             scope,
             cfg: Arc::new(cfg.clone()),
             sessions: Default::default(),
-            power: power::spawn(),
+            power: power_report,
             password: Arc::new(web::Password::load(cfg.web.data_dir.clone(), &cfg.web.password)),
         };
         let open = !app.password.is_set();

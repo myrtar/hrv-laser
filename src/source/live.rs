@@ -14,13 +14,13 @@ use crate::show::{Phase, ShowStore};
 
 /// Re-lays-out text only when the lines change.
 #[derive(Default)]
-struct BlockCache {
+pub(super) struct BlockCache {
     lines: Vec<String>,
     drawing: Drawing,
 }
 
 impl BlockCache {
-    fn get(&mut self, lines: Vec<String>, cfg: &TextConfig) -> Drawing {
+    pub(super) fn get(&mut self, lines: Vec<String>, cfg: &TextConfig) -> Drawing {
         if lines != self.lines || self.drawing.paths.is_empty() {
             let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
             self.drawing = Drawing { paths: block(&refs, cfg) };

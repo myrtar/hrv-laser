@@ -42,3 +42,13 @@ data_dir = "show"       # the same show as pi.toml
 # `input` group (to read the keyboard) and `netdev` (to let nmcli join a network);
 # scripts/hrv-laser@.service asks for both.
 enabled = true
+
+[sdr]
+# An RTL-SDR dongle for Radio items (scripts/sdr-setup.sh installs rtl_sdr). It shares the
+# Pi's USB with the Helios: it tunes at the lowest sample rate that covers every Radio
+# item's channel, and never above max_rate.
+enabled = false
+# device = "0"          # index, or the dongle's serial number
+# gain = 30.0           # tuner gain, dB; leave out for automatic
+# ppm = 0               # frequency correction
+# max_rate = 1024000    # 250000 reaches channels ~160 kHz apart; 1400000 about 1.1 MHz
