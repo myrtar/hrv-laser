@@ -132,7 +132,6 @@ button.icon svg { width: 22px; height: 22px; fill: currentColor; display: block;
 fieldset.fx { border: 1px solid var(--line); border-radius: 8px; margin: 4px 0 10px; padding: 8px 12px; }
 .marks .mark { border-top: 1px solid var(--line); padding: 6px 0; }
 .marks .mark:first-child { border-top: 0; }
-.marks .mark input[data-f=name] { flex: 1; min-width: 120px; }
 .marks .mark-drop { min-width: 32px; padding: 0 8px; }
 fieldset.fx legend { color: var(--muted); font-size: 13px; padding: 0 4px; }
 /* Font: Hershey | Laser, side by side. */
@@ -265,3 +264,11 @@ pre { background: #0f1312; border: 1px solid var(--line); border-radius: 8px; pa
 .mark-other.off { stroke-dasharray: 2 2; opacity: 0.5; }
 .mark-cross { stroke: var(--accent); stroke-width: 0.8; opacity: 0.45; }
 .mark-me { fill: none; stroke: var(--accent); stroke-width: 2; }
+
+/* A mark's kind, name, on switch and remove button, on one line. */
+.mark-head { display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; }
+.mark-head select { width: auto; flex: none; }
+.mark-head input[data-f=name] { flex: 1; min-width: 0; width: auto; }
+.mark-head label.chk { flex: none; }
+.mark-head .mark-drop { flex: none; }
+.mark-at .mark-map { margin-top: 6px; }

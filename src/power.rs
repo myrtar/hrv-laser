@@ -119,6 +119,8 @@ pub struct Report {
 /// Keeps the history that turns one-second samples into "was, is".
 #[derive(Default)]
 pub struct Monitor {
+    /// The first sample: steady time is counted from here when no dip has been seen.
+    first: Option<Instant>,
     last_low: Option<Instant>,
     low_count: u64,
     /// (when, °C), the last few minutes of temperature.
@@ -139,12 +141,17 @@ impl Monitor {
             _ => None,
         };
         let f = flags.unwrap_or_default();
+        let first = *self.first.get_or_insert(now);
         if f.under_voltage_now() {
             self.last_low = Some(now);
             self.low_count += 1;
         }
         let ago = self.last_low.map(|t| now.duration_since(t));
         let recent = ago.is_some_and(|a| a <= RECENT);
+        // Ten minutes without a dip (since the last one seen, or since this program started
+        // when the firmware only says "since boot") and nothing slowed now: the supply is
+        // taken as fixed, and the light goes back to green with a note of what happened.
+        let steady = now.duration_since(self.last_low.unwrap_or(first)) >= RECENT;
 
         // The firmware slows the CPU for low voltage or for heat; with an under-voltage on
         // record it's put down to the supply, otherwise to the heat.
@@ -157,16 +164,20 @@ impl Monitor {
             _ => line,
         };
 
+        let settled = steady && !slowed_now && !f.under_voltage_now();
         let mut supply = if f.under_voltage_now() {
             Line::new(Level::Bad, "under-voltage now")
         } else if recent {
             Line::new(Level::Warn, format!("dipped {} ago ({}×)", pretty(ago.unwrap().as_secs()), self.low_count))
+        } else if settled && uv_ever {
+            let when = ago.map_or("since boot".to_string(), |a| format!("{} ago", pretty(a.as_secs())));
+            Line::new(Level::Ok, format!("OK, steady 10 min (dipped {when})"))
         } else if f.under_voltage_since_boot() {
             Line::new(Level::Warn, "dipped since boot")
         } else {
             Line::new(Level::Ok, "OK")
         };
-        if uv_ever {
+        if uv_ever && !settled {
             supply = slowed(supply);
         }
 
@@ -281,9 +292,24 @@ mod tests {
         // Was, recently.
         let r = m.sample(t0 + Duration::from_secs(120), Some(Throttled(0x50000)), Some(45.0));
         assert!(r.warn && r.supply.level == Level::Warn && r.supply.text.starts_with("dipped 2 min ago (1×)"), "{:?}", r.supply);
-        // Long ago: still amber (the firmware remembers until reboot), said so.
+        // Ten minutes steady: green again, though the firmware remembers until reboot.
         let r = m.sample(t0 + Duration::from_secs(1200), Some(Throttled(0x50000)), Some(45.0));
-        assert!(r.warn && r.supply.text.starts_with("dipped since boot"));
+        assert!(!r.warn && r.supply.level == Level::Ok && r.supply.text == "OK, steady 10 min (dipped 20 min ago)", "{:?}", r.supply);
+        // Unless the CPU is slowed right now.
+        let r = m.sample(t0 + Duration::from_secs(1201), Some(Throttled(0x50004)), Some(45.0));
+        assert!(r.warn && r.supply.level == Level::Bad, "{:?}", r.supply);
+    }
+
+    #[test]
+    fn a_dip_from_before_startup_clears_after_ten_steady_minutes() {
+        let t0 = Instant::now();
+        let mut m = Monitor::default();
+        let r = m.sample(t0, Some(Throttled(0x50000)), Some(45.0));
+        assert!(r.warn && r.supply.text.starts_with("dipped since boot"), "{:?}", r.supply);
+        let r = m.sample(t0 + Duration::from_secs(599), Some(Throttled(0x50000)), Some(45.0));
+        assert!(r.warn);
+        let r = m.sample(t0 + Duration::from_secs(600), Some(Throttled(0x50000)), Some(45.0));
+        assert!(!r.warn && r.supply.text == "OK, steady 10 min (dipped since boot)", "{:?}", r.supply);
     }
 
     #[test]

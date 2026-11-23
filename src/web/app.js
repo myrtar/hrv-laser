@@ -207,7 +207,6 @@ function renderNow(np) {
   renderOutputHealth(np);
   const hz = np.frame_points ? np.pps / np.frame_points : 0;
   stat('#st-points', np.frame_points ? `${np.frame_points} per frame` : '–');
-  stat('#st-rate', np.pps ? `${np.pps.toLocaleString()} pts/s` : '–');
   stat('#st-freq', hz ? `${hz.toFixed(0)} Hz${hz < 30 ? ', flickers' : ''}` : '–', hz && hz < 30 ? 'warn' : '');
   $('#st-freq').title = hz && hz < 30 ? 'Below ~30 Hz the image flickers: shorten the text or simplify the drawing' : '';
 
@@ -731,7 +730,7 @@ function kindFields(kind, c) {
       return [h('label', {}, 'Map (a closed outline, e.g. the venue floorplan)', mapSel),
         h('small', {}, 'A ping pops up every 1.5–2 s, the foxes and decoys taking turns: a fox at its spot, a decoy anywhere inside the outline. The shield and dot stay drawn.'),
         h('fieldset', { class: 'fx' }, h('legend', {}, 'Marks on the map'), list, h('div', { class: 'row' }, add),
-          h('small', {}, 'Tap or drag on a mark\'s map to place it; the sliders fine-tune. It only shows here until you save. A name lets the scorekeeping find a mark later (PUT /api/marks/{name}): move a fox, or switch it off once found.'))];
+          h('small', {}, 'Tap or drag on a mark\'s map to place it. It only shows here until you save. A name lets the scorekeeping find a mark later (PUT /api/marks/{name}): move a fox, or switch it off once found.'))];
     }
     case 'cw':
       return [h('label', {}, 'Text to send', h('input', { name: 'text', required: true, value: c.text || '', placeholder: 'CQ CQ DE K0HRV' })),
@@ -979,17 +978,15 @@ function pingsMarks(c) {
 function markRow(m, changed) {
   const pct = (v) => Math.round((v === undefined ? 0.5 : v) * 100);
   const kind = h('select', { 'data-f': 'marker' }, ...MARKERS.map(([v, l]) => h('option', { value: v, selected: v === m.marker }, l)));
-  const at = h('div', { class: 'mark-at' },
-    lookSlider('', 'Across', pct(m.x), 0, 100, (v) => `${v}% from the left`, 1),
-    lookSlider('', 'Up', pct(m.y), 0, 100, (v) => `${v}% from the bottom`, 1));
-  const [x, y] = at.querySelectorAll('input');
-  x.dataset.f = 'x'; y.dataset.f = 'y';
+  // Placed by tapping its map; the position rides in two hidden fields.
+  const x = h('input', { type: 'hidden', 'data-f': 'x', value: pct(m.x) });
+  const y = h('input', { type: 'hidden', 'data-f': 'y', value: pct(m.y) });
   const pad = h('div', { class: 'mark-map' });
-  at.prepend(pad);
+  const at = h('div', { class: 'mark-at' }, pad, x, y);
   [x, y].forEach((el) => el.addEventListener('input', drawMarkMaps));
   const drop = h('button', { type: 'button', class: 'mark-drop', title: 'Remove this mark', 'aria-label': 'Remove this mark' }, '×');
   const row = h('div', { class: 'mark' },
-    h('div', { class: 'row' },
+    h('div', { class: 'mark-head' },
       kind,
       h('input', { 'data-f': 'name', value: m.name || '', placeholder: 'Name (optional), e.g. Fox 1', maxlength: 40 }),
       h('label', { class: 'chk', title: 'Off: not drawn, no pings (a fox found, or not on the air yet)' },
