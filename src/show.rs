@@ -28,6 +28,10 @@ pub struct Item {
     /// (the per-stroke pauses and jumps don't shrink).
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub scale: f32,
+    /// How much the beam may round it off to draw it faster, 0 (slow, sharp) to 1 (smooth,
+    /// fast); see `optimizer::SMOOTHEST`. Unset = its kind's (`Content::default_smoothing`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smoothing: Option<f32>,
     pub content: Content,
     /// Glitch, tear, ripple, scanline, CRT on/off, trace or beam drawing.
     #[serde(default, skip_serializing_if = "Effects::is_none")]
@@ -48,6 +52,13 @@ fn is_one(v: &f32) -> bool {
 
 /// Per-item size range. Above 1.0 content can run off the field (it's cut off at the edge).
 pub const ITEM_SCALE: std::ops::RangeInclusive<f32> = 0.1..=2.0;
+impl Item {
+    /// Its smoothing, or its kind's when unset.
+    pub fn smoothing(&self) -> f32 {
+        self.smoothing.unwrap_or_else(|| self.content.default_smoothing())
+    }
+}
+
 /// Show-wide size range.
 pub const SHOW_SCALE: std::ops::RangeInclusive<f32> = 0.1..=1.0;
 
@@ -100,6 +111,9 @@ pub struct Board {
     pub unit: String,
     #[serde(default)]
     pub entries: Vec<Entry>,
+    /// Fills the entries from a web API, if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed: Option<crate::feed::Feed>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -323,7 +337,7 @@ impl Show {
     fn demo() -> Self {
         let now = Utc::now().naive_utc();
         let at = |hours: i64| (now + chrono::Duration::hours(hours)).with_nanosecond_zero();
-        let item = |id: &str, seconds: f32, content: Content| Item { id: id.into(), enabled: true, seconds, scale: 1.0, content, effects: Effects::default() };
+        let item = |id: &str, seconds: f32, content: Content| Item { id: id.into(), enabled: true, seconds, scale: 1.0, smoothing: None, content, effects: Effects::default() };
         let teams = |scores: [f64; 3]| -> Vec<Entry> {
             ["TEAM A", "TEAM B", "TEAM C"].iter().zip(scores).map(|(n, score)| Entry { name: (*n).into(), score }).collect()
         };
@@ -405,8 +419,9 @@ impl Show {
                     unit: String::new(),
                     // Last year's winner, and a name too long to show still: it scrolls.
                     entries: [teams([3.0, 5.0, 2.0]), vec![Entry { name: "TEAM TRASH(L)PANDA".into(), score: 6.0 }]].concat(),
+                    feed: None,
                 },
-                Board { id: "antenna".into(), title: "ANTENNA CONTEST".into(), ascending: false, unit: String::new(), entries: teams([12.0, 9.0, 15.0]) },
+                Board { id: "antenna".into(), title: "ANTENNA CONTEST".into(), ascending: false, unit: String::new(), entries: teams([12.0, 9.0, 15.0]), feed: None },
             ],
         }
     }
@@ -703,6 +718,8 @@ mod tests {
         let small = Item { scale: 0.5, ..item.clone() };
         assert!(!serde_json::to_string(&item).unwrap().contains("effects"), "no effects, no clutter");
         assert!(serde_json::to_string(&small).unwrap().contains(r#""scale":0.5"#));
+        assert!(!serde_json::to_string(&item).unwrap().contains("smoothing"), "unset: its kind's, and not written");
+        assert!(serde_json::to_string(&Item { smoothing: Some(0.0), ..item.clone() }).unwrap().contains(r#""smoothing":0.0"#));
         // A show.json with the rest kept outside the calibration.
         let show: Show = serde_json::from_str(r#"{"settings":{"rest_percent":10}}"#).unwrap();
         assert_eq!((show.settings.scale, show.settings.rest_percent), (None, Some(10.0)));
@@ -770,7 +787,7 @@ mod tests {
     /// The same names survive the trip through show.json and the leaderboard unchanged.
     #[test]
     fn hostile_names_round_trip_through_show_json() {
-        let mut b = Board { id: "b".into(), title: "B".into(), ascending: false, unit: String::new(), entries: vec![] };
+        let mut b = Board { id: "b".into(), title: "B".into(), ascending: false, unit: String::new(), entries: vec![], feed: None };
         let names = ["ROBERT'); DROP TABLE TEAMS;--", "<SCRIPT>ALERT(1)</SCRIPT>", r#""}],"ITEMS":[],"X":""#, "\\"];
         for n in names {
             b.upsert(Entry { name: n.into(), score: 0.0 });
@@ -827,7 +844,7 @@ mod tests {
 
     #[test]
     fn a_tie_for_first_ranks_everyone_first_in_sign_up_order() {
-        let mut b = Board { id: "b".into(), title: "B".into(), ascending: false, unit: String::new(), entries: vec![] };
+        let mut b = Board { id: "b".into(), title: "B".into(), ascending: false, unit: String::new(), entries: vec![], feed: None };
         for i in 0..40 {
             b.upsert(Entry { name: format!("TEAM {i:02}"), score: 0.0 });
         }
@@ -845,7 +862,7 @@ mod tests {
 
     #[test]
     fn ranking_handles_ties_and_direction() {
-        let mut b = Board { id: "b".into(), title: "B".into(), ascending: false, unit: String::new(), entries: vec![] };
+        let mut b = Board { id: "b".into(), title: "B".into(), ascending: false, unit: String::new(), entries: vec![], feed: None };
         for (n, s) in [("A", 3.0), ("B", 5.0), ("C", 3.0), ("D", 1.0)] {
             b.upsert(Entry { name: n.into(), score: s });
         }

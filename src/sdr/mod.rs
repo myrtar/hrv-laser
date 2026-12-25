@@ -8,6 +8,7 @@
 //! shared `RadioState` that the Radio slide draws from and the panel shows. The tool is
 //! restarted when it exits and when the channels change.
 
+pub mod audio;
 pub mod dsp;
 
 use std::collections::VecDeque;
@@ -56,6 +57,8 @@ const DC_GUARD_HZ: f64 = 20_000.0;
 pub struct Want {
     pub hz: u64,
     pub open_db: f32,
+    /// Demodulate its audio: a keying trace or SSTV watch wants it.
+    pub audio: bool,
 }
 
 /// Where the dongle is tuned and what it can hear there.
@@ -127,7 +130,31 @@ pub struct ChannelState {
     /// When it last went quiet (None while open, or never heard yet).
     #[serde(skip)]
     pub quiet_since: Option<Instant>,
+    /// How long it had been quiet when it last opened: blips under `BLIP` don't count as
+    /// being heard, so a kerchunk doesn't spoil the silence before a real transmission.
+    #[serde(skip)]
+    pub quiet_before: Option<Duration>,
+    /// When a real transmission (one over `BLIP`) last ended; the receiver's start at first.
+    #[serde(skip)]
+    pub heard_until: Option<Instant>,
+    /// What's being sent, last `KEYING_SECONDS`, `ENVELOPE_HZ` values a second: 0 when the
+    /// carrier's down, else the carrier's step plus the audio's level (0.15 + audio).
+    #[serde(skip)]
+    pub keying: VecDeque<f32>,
+    /// The last SSTV mode heard, and when.
+    pub sstv: Option<&'static str>,
+    #[serde(skip)]
+    pub sstv_at: Option<Instant>,
 }
+
+/// An opening shorter than this isn't a transmission (a kerchunk, a burst of noise).
+pub const BLIP: Duration = Duration::from_secs(1);
+/// The carrier's step in the keying trace, under the audio's level.
+const CARRIER_STEP: f32 = 0.15;
+/// The audio is left out of the keying trace this long after the squelch opens.
+const SETTLE: Duration = Duration::from_millis(60);
+/// The keying trace's length.
+pub const KEYING_SECONDS: f32 = 6.0;
 
 impl ChannelState {
     /// dB over the noise floor.
@@ -167,7 +194,13 @@ impl RadioState {
         self.snap.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    fn update(&self, f: impl FnOnce(&mut Snapshot)) {
+    /// A receiver state of its own, for tests that play the receiver's part.
+    #[cfg(test)]
+    pub fn standalone() -> Arc<Self> {
+        Arc::new(Self { snap: Mutex::default() })
+    }
+
+    pub(crate) fn update(&self, f: impl FnOnce(&mut Snapshot)) {
         f(&mut self.snap.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
@@ -202,8 +235,11 @@ pub fn wanted(store: &ShowStore) -> Vec<Want> {
     for item in items.filter(|i| i.enabled) {
         if let Content::Radio(r) = &item.content {
             let hz = r.hz();
-            if hz > 0 && !out.iter().any(|w| w.hz == hz) {
-                out.push(Want { hz, open_db: r.open_db });
+            let audio = r.wants_audio();
+            match out.iter_mut().find(|w| w.hz == hz) {
+                Some(w) => w.audio |= audio,
+                None if hz > 0 => out.push(Want { hz, open_db: r.open_db, audio }),
+                None => {}
             }
         }
     }
@@ -258,10 +294,13 @@ fn capture(cfg: &SdrConfig, store: &ShowStore, state: &RadioState, wants: &[Want
         Err(e) => return format!("can't run {}: {e}", cfg.program),
     };
     let errors = keep_stderr(&mut child);
-    let channels: Vec<(f32, f32)> = tuning
+    let channels: Vec<(f32, f32, bool)> = tuning
         .channels
         .iter()
-        .map(|&hz| (hz as f32 - tuning.centre_hz as f32, wants.iter().find(|w| w.hz == hz).map_or(10.0, |w| w.open_db)))
+        .map(|&hz| {
+            let w = wants.iter().find(|w| w.hz == hz);
+            (hz as f32 - tuning.centre_hz as f32, w.map_or(10.0, |w| w.open_db), w.is_some_and(|w| w.audio))
+        })
         .collect();
     let mut analyzer = Analyzer::new(tuning.rate, &channels);
     state.update(|s| {
@@ -291,7 +330,7 @@ fn capture(cfg: &SdrConfig, store: &ShowStore, state: &RadioState, wants: &[Want
             state.set_status(Status::Running);
         }
         if analyzer.feed(&buf[..n]) > 0 {
-            publish(state, &analyzer, tuning, &mut last_spectrum);
+            publish(state, &mut analyzer, tuning, &mut last_spectrum);
         }
         if store.revision() != revision && wanted(store) != wants {
             break RETUNE.into();
@@ -303,19 +342,28 @@ fn capture(cfg: &SdrConfig, store: &ShowStore, state: &RadioState, wants: &[Want
 }
 
 /// Copies the latest levels out; the spectrum ~15 times a second.
-fn publish(state: &RadioState, a: &Analyzer, tuning: &Tuning, last_spectrum: &mut Instant) {
+fn publish(state: &RadioState, a: &mut Analyzer, tuning: &Tuning, last_spectrum: &mut Instant) {
     let now = Instant::now();
     let spectrum = (now.duration_since(*last_spectrum) >= Duration::from_millis(66)).then(|| {
         *last_spectrum = now;
         a.spectrum()
     });
     state.update(|s| {
-        for (cs, c) in s.channels.iter_mut().zip(&a.channels) {
+        for (cs, c) in s.channels.iter_mut().zip(&mut a.channels) {
             cs.level = c.level;
             cs.floor = c.floor;
+            let heard_from = *cs.heard_until.get_or_insert(now);
             match (cs.open, c.open) {
-                (false, true) => (cs.open_since, cs.quiet_since) = (Some(now), None),
-                (true, false) => (cs.open_since, cs.quiet_since) = (None, Some(now)),
+                (false, true) => {
+                    (cs.open_since, cs.quiet_since) = (Some(now), None);
+                    cs.quiet_before = Some(now.duration_since(heard_from));
+                }
+                (true, false) => {
+                    if cs.open_since.is_some_and(|t| now.duration_since(t) >= BLIP) {
+                        cs.heard_until = Some(now);
+                    }
+                    (cs.open_since, cs.quiet_since) = (None, Some(now));
+                }
                 _ => {}
             }
             if cs.quiet_since.is_none() && !c.open && cs.open_since.is_none() {
@@ -323,6 +371,25 @@ fn publish(state: &RadioState, a: &Analyzer, tuning: &Tuning, last_spectrum: &mu
                 cs.quiet_since = Some(now);
             }
             cs.open = c.open;
+            if let Some(audio) = &mut c.audio {
+                // The noise burst as the squelch opens isn't what's sent: carrier only, at first.
+                let settled = cs.open_since.is_some_and(|t| now.duration_since(t) >= SETTLE);
+                for e in audio.envelope.drain(..) {
+                    cs.keying.push_back(match (c.open, settled) {
+                        (false, _) => 0.0,
+                        (true, false) => CARRIER_STEP,
+                        (true, true) => CARRIER_STEP + e,
+                    });
+                }
+                let keep = (KEYING_SECONDS * audio::ENVELOPE_HZ) as usize;
+                while cs.keying.len() > keep {
+                    cs.keying.pop_front();
+                }
+                if let Some(mode) = audio.sstv.take() {
+                    eprintln!("radio: SSTV {mode} on {:.4} MHz", cs.hz as f64 / 1e6);
+                    (cs.sstv, cs.sstv_at) = (Some(mode), Some(now));
+                }
+            }
         }
         if let Some((points, lo, hi)) = spectrum {
             s.spectrum = points;

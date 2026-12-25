@@ -191,6 +191,7 @@ function renderNow(np) {
   state.now = np;
   radioLive(np.radio);
   apiLive(np.fetch);
+  feedLive(np.feeds);
   const resting = np.resting !== null && np.resting !== undefined && !np.take && !np.blackout;
   const mode = np.setup ? 'setup' : np.blackout ? 'blackout' : np.take ? 'take' : resting ? 'rest' : np.hold ? 'hold' : 'auto';
   const badge = $('#mode');
@@ -472,7 +473,7 @@ function ppButton(item, group) {
     if (itemHeld(state.now, group, item.id)) return group ? control('release') : control('hold', { on: false });
     if (group) {
       takenFrom = `${group}/${item.id}`;
-      return takeContent(Object.assign({}, item.content, item.effects ? { effects: item.effects } : {}, { scale: item.scale === undefined ? 1 : item.scale }));
+      return takeContent(Object.assign({}, item.content, item.effects ? { effects: item.effects } : {}, { scale: item.scale === undefined ? 1 : item.scale }, item.smoothing !== undefined && item.smoothing !== null ? { smoothing: item.smoothing } : {}));
     }
     return act(() => api('POST', '/api/control', { action: 'play', id: item.id })
       .then(() => api('POST', '/api/control', { action: 'hold', on: true })));
@@ -507,12 +508,13 @@ function renderList(list, items, group) {
     }, '⠿');
     const secs = item.seconds > 0 ? `${item.seconds}s` : item.content.kind === 'group' ? 'per its items' : 'until done';
     const size = item.scale !== undefined && item.scale !== 1 ? ` · ${Math.round(item.scale * 100)}%` : '';
+    const smooth = item.smoothing !== undefined && item.smoothing !== null ? ` · smoothed ${Math.round(item.smoothing * 100)}%` : '';
     list.append(li);
     li.append(grip,
       h('img', { src: `${path}/preview?v=${thumbVersion}`, alt: '', loading: 'lazy' }),
       h('div', { class: 'what' },
         h('b', {}, contentLabel(item.content)),
-        h('small', {}, `${KIND_NAMES[item.content.kind] || item.content.kind}${item.content.font === 'laser' ? ' · laser font' : ''} · ${secs}${size}${fxSummary(item.effects)}${item.enabled ? '' : ' · skipped'}`)),
+        h('small', {}, `${KIND_NAMES[item.content.kind] || item.content.kind}${item.content.font === 'laser' ? ' · laser font' : ''} · ${secs}${size}${smooth}${fxSummary(item.effects)}${item.enabled ? '' : ' · skipped'}`)),
       h('div', { class: 'acts' },
         ppButton(item, group),
         h('button', {
@@ -600,6 +602,20 @@ function renderGroups() {
     if (card) card.append(ed);
     else closeEditor();
   }
+}
+
+/** "Smoothed %" when an item leaves it unset: as `Content::default_smoothing` (source/mod.rs). */
+function defaultSmoothing(kind) {
+  return { svg: 0, trace: 0, marquee: 50 }[kind] ?? 100;
+}
+
+/** The editor's smoothing (0 to 1), or undefined when it's the kind's own: the item then
+ *  follows its kind's. */
+function editorSmoothing() {
+  const f = $('#editor').elements;
+  const raw = f.smoothing.value.trim();
+  const pct = Math.min(100, Math.max(0, Math.round(Number(raw))));
+  return raw === '' || Number.isNaN(pct) || pct === defaultSmoothing(f.kind.value) ? undefined : pct / 100;
 }
 
 // New items show for 5 s; marquees, boards, traces and groups run until they're done.
@@ -703,7 +719,8 @@ function fontField(kind, c) {
     h('input', { type: 'radio', name: 'font', value, checked: chosen === value, onchange: updatePreview }), label);
   return [h('fieldset', { class: 'font-switch' }, h('legend', {}, 'Font'),
     option('hershey', 'Hershey', 'Classic Hershey Roman, with lowercase'),
-    option('laser', 'Laser', 'Capitals only, quicker to scan: higher refresh rate, less flicker'))];
+    option('laser', 'Laser', 'Capitals only, quicker to scan: higher refresh rate, less flicker'),
+    option('script', 'Script', 'Cursive: each word one smooth stroke, so the beam hardly blanks. Write it in lower case: capitals don\'t join on'))];
 }
 
 function kindFields(kind, c) {
@@ -833,19 +850,37 @@ function kindFields(kind, c) {
           h('label', {}, 'Frequency (MHz)', h('input', { name: 'freq_mhz', type: 'number', min: 24, max: 1766, step: 0.001, value: d('freq_mhz', 146.52), required: true }))),
         h('div', { class: 'row' },
           h('label', {}, 'Style', h('select', { name: 'radio_style' },
-            options(['meter', 'spectrum'], d('style', 'meter'), ['S-meter', 'Spectrum trace']))),
+            options(['meter', 'spectrum', 'keying'], d('style', 'meter'), ['S-meter (corners count S-units)', 'Spectrum trace', 'Keying trace (Morse, voice)']))),
           h('label', {}, 'Squelch (dB over the noise)', h('input', { name: 'open_db', type: 'number', min: 3, max: 40, step: 1, value: d('open_db', 10) }),
             h('small', { id: 'radio-live' }, 'no receiver reading'))),
+        h('label', { class: 'chk' }, h('input', { name: 'sstv', type: 'checkbox', checked: d('sstv', false) }),
+          'Watch for SSTV: a picture starting shows its mode (ROBOT 36, MARTIN M1…) on the slide'),
+        h('fieldset', { class: 'fx' }, h('legend', {}, 'Break in'),
+          h('label', { class: 'chk' }, h('input', { name: 'break_in', type: 'checkbox', checked: d('break_in', false) }),
+            'Cut in over the playlist when this channel comes alive (below self-check alerts; the item it covers carries on after)'),
+          h('div', { class: 'row' },
+            h('label', {}, 'After quiet (minutes)', h('input', { name: 'quiet_minutes', type: 'number', min: 0, max: 1440, step: 'any', value: d('quiet_minutes', 5) }),
+              h('small', {}, '0 = every transmission')),
+            h('label', {}, 'Once keyed for (s)', h('input', { name: 'min_seconds', type: 'number', min: 0, max: 30, step: 'any', value: d('min_seconds', 1) }),
+              h('small', {}, 'skips kerchunks'))),
+          h('div', { class: 'row' },
+            h('label', {}, 'Hang after (s)', h('input', { name: 'hang_seconds', type: 'number', min: 0, max: 60, step: 'any', value: d('hang_seconds', 3) })),
+            h('label', {}, 'At most (s)', h('input', { name: 'max_seconds', type: 'number', min: 5, max: 600, step: 'any', value: d('max_seconds', 60) })))),
       ];
     }
     case 'api': {
       const d = (k, v) => (c[k] ?? v);
       const pick = h('div', { id: 'api-pick', class: 'api-pick' });
+      const values = h('div', { id: 'api-values' }, apiValueRow(1, d('path', ''), c.decimals), (c.more || []).map((v, i) => apiValueRow(i + 2, v.path, v.decimals)));
+      values.firstChild.classList.add('on');
+      const start = h('select', {}, h('option', { value: '' }, 'My own API'), API_STARTS.map((s, i) => h('option', { value: i }, s.name)));
+      start.onchange = () => { if (start.value !== '') apiStart(API_STARTS[start.value], go); };
       const go = h('button', { type: 'button' }, 'Fetch');
       go.onclick = () => apiFetch(go, pick);
       return [
-        h('p', { class: 'hint' }, 'One value from a web API, fetched in the background every so often. Fetch shows the answer: '
-          + 'click the value to put on the wall.'),
+        h('p', { class: 'hint' }, 'Live values from any web API. Paste its address, press Fetch, and click the values to put on the wall. '
+          + 'For team scores, use Live scores on the Boards tab instead.'),
+        c.url ? null : h('label', {}, 'Start from', start),
         h('label', {}, 'URL (http or https, answering JSON or plain text)',
           h('input', { name: 'api_url', type: 'url', value: d('url', ''), required: true, placeholder: 'https://api.open-meteo.com/v1/forecast?latitude=42.89&longitude=-78.88&current=temperature_2m' }),
           h('small', { id: 'api-live' }, '')),
@@ -853,14 +888,13 @@ function kindFields(kind, c) {
           h('textarea', { name: 'api_headers', rows: 2, placeholder: 'X-Api-Key: …' }, (c.headers || []).join('\n'))),
         h('div', { class: 'row' }, go),
         pick,
-        h('div', { class: 'row' },
-          h('label', {}, 'Value (its path in the answer)', h('input', { name: 'api_path', value: d('path', ''), placeholder: 'current.temperature_2m' }),
-            h('small', {}, 'empty = the whole answer; [0] the first in a list, [-1] the last; a list on its own reads as how many')),
-          h('label', {}, 'Decimals', h('input', { name: 'api_decimals', type: 'number', min: 0, max: 6, step: 1, value: d('decimals', '') }),
-            h('small', {}, 'rounds a number; empty = as it comes'))),
-        h('label', {}, 'Text ({} is the value; | or a new line starts a new line)',
+        h('div', {}, 'Values (a click above fills in the marked one)', values,
+          h('button', { type: 'button', class: 'small', onclick: apiAddValue }, '+ Another value'),
+          h('small', {}, ' [0] is the first in a list, [-1] the last, [*] every one; a list on its own reads as how many. Decimals rounds a number.')),
+        h('label', {}, 'Text ({1} is the first value, {2} the second; | or a new line starts a new line)',
           h('textarea', { name: 'api_text', rows: 2 }, d('text', '{}')),
-          h('small', {}, 'with no {}, the value gets its own line under the text')),
+          h('small', {}, 'with no {1}, the values get a line each under the text')),
+        h('label', { class: 'chk' }, h('input', { name: 'api_scroll', type: 'checkbox', checked: !!c.scroll }), 'Scroll across once (for headlines and other long text; set seconds to 0)'),
         h('label', {}, 'Fetch every (seconds)', h('input', { name: 'api_every', type: 'number', min: 15, max: 86400, step: 1, value: d('every_seconds', 300) }),
           h('small', {}, 'free APIs limit how often; 300 = every 5 minutes')),
       ];
@@ -874,6 +908,82 @@ function kindFields(kind, c) {
 function apiHeaders() {
   const el = $('#editor').elements.api_headers;
   return el ? el.value.split('\n').map((x) => x.trim()).filter(Boolean) : [];
+}
+
+/** Ready-made public feeds that need no key: [path, decimals] for each value. */
+const API_STARTS = [
+  { name: 'Space weather: Kp index', url: 'https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json', values: [['[-1].Kp', 1]], text: 'KP INDEX|{1}', every: 900 },
+  { name: 'Space weather: solar flux', url: 'https://services.swpc.noaa.gov/products/summary/10cm-flux.json', values: [['[0].flux', 0]], text: 'SOLAR FLUX|{1}', every: 1800 },
+  { name: 'Space weather: NOAA storm scales', url: 'https://services.swpc.noaa.gov/products/noaa-scales.json', values: [['["0"].R.Scale', null], ['["0"].S.Scale', null], ['["0"].G.Scale', null]], text: 'SPACE WX|R{1} S{2} G{3}', every: 900 },
+  { name: 'Earth weather (set your latitude and longitude)', url: 'https://api.open-meteo.com/v1/forecast?latitude=36.17&longitude=-115.14&current=temperature_2m,wind_speed_10m&temperature_unit=fahrenheit&wind_speed_unit=mph', values: [['current.temperature_2m', 0], ['current.wind_speed_10m', 0]], text: '{1} F|WIND {2} MPH', every: 900 },
+  { name: 'Earthquakes: latest over 4.5', url: 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson', values: [['features[0].properties.mag', 1], ['features[0].properties.place', null]], text: 'M{1}|{2}', scroll: true, every: 600 },
+  { name: 'Security: internet threat level', url: 'https://isc.sans.edu/api/infocon?json', values: [['status', null]], text: 'INFOCON|{1}', every: 1800 },
+  { name: 'Security: critical advisories', url: 'https://api.github.com/advisories?per_page=2&severity=critical', values: [['[*].summary', null]], text: 'CRITICAL: {1}', scroll: true, every: 1800 },
+];
+
+/** Fills the editor from a ready-made feed and fetches it. */
+function apiStart(s, go) {
+  const f = $('#editor');
+  f.elements.api_url.value = s.url;
+  f.elements.api_text.value = s.text;
+  f.elements.api_every.value = s.every;
+  f.elements.api_scroll.checked = !!s.scroll;
+  if (s.scroll && f.elements.seconds) f.elements.seconds.value = 0;
+  $('#api-values').replaceChildren(...s.values.map(([path, dec], i) => apiValueRow(i + 1, path, dec)));
+  $('#api-values').firstChild.classList.add('on');
+  go.click();
+}
+
+/** One of a slide's values: its number in the text, path and decimals. */
+function apiValueRow(n, path, decimals) {
+  const row = h('div', { class: 'api-value' },
+    h('code', {}, `{${n}}`),
+    h('input', { 'data-f': 'path', value: path || '', placeholder: 'current.temperature_2m', 'aria-label': `Value ${n}: its path in the answer` }),
+    h('input', { 'data-f': 'dec', type: 'number', min: 0, max: 6, step: 1, value: String(decimals ?? ''), placeholder: 'decimals', 'aria-label': `Value ${n}: decimals` }),
+    n > 1 ? h('button', { type: 'button', class: 'small', title: 'Remove this value', onclick: () => apiDropValue(row) }, '✕') : null);
+  row.addEventListener('focusin', () => apiMark(row));
+  return row;
+}
+
+/** Makes a value the one a click in the answer fills in. */
+function apiMark(row) {
+  if (!row.isConnected) return;
+  $$('.api-value').forEach((x) => x.classList.toggle('on', x === row));
+  const path = $('[data-f=path]', row).value.trim();
+  $$('.api-leaf').forEach((x) => x.classList.toggle('on', x.dataset.path === path));
+}
+
+function apiAddValue() {
+  const rows = $$('.api-value');
+  if (rows.length >= 8) { toast('A slide takes 8 values at most'); return; }
+  const n = rows.length + 1;
+  const row = apiValueRow(n, '', null);
+  $('#api-values').append(row);
+  // Its place in the text, unless there's one already.
+  const text = $('#editor').elements.api_text;
+  if (/\{1?\}/.test(text.value) && !text.value.includes(`{${n}}`)) text.value += `|{${n}}`;
+  apiMark(row);
+  updatePreview();
+}
+
+/** Takes a value out; the ones after it move down a number, in the text too. */
+function apiDropValue(row) {
+  const gone = $$('.api-value').indexOf(row) + 1;
+  const left = apiValues().filter((_, i) => i !== gone - 1);
+  const text = $('#editor').elements.api_text;
+  text.value = text.value
+    .replace(new RegExp(`\\s*[|\\n]?[ \\t]*\\{${gone}\\}`, 'g'), '')
+    .replace(/\{(\d+)\}/g, (m, k) => (Number(k) > gone ? `{${k - 1}}` : m));
+  $('#api-values').replaceChildren(...left.map((v, i) => apiValueRow(i + 1, v.path, v.decimals)));
+  apiMark($('.api-value'));
+  updatePreview();
+}
+
+function apiValues() {
+  return $$('#api-values .api-value').map((row) => {
+    const dec = $('[data-f=dec]', row).value;
+    return { path: $('[data-f=path]', row).value.trim(), decimals: dec === '' ? null : Math.max(0, Math.min(6, Math.round(Number(dec)))) };
+  });
 }
 
 /** A path step for a key: `.key`, or `["key"]` when it isn't a plain name. */
@@ -905,23 +1015,24 @@ async function apiFetch(btn, pick) {
     if (!r.ok) { pick.replaceChildren(h('small', {}, `failed: ${r.error}`)); return; }
     if (r.text !== undefined) {
       pick.replaceChildren(h('small', {}, 'Plain text, not JSON: the slide shows its first line (leave the path empty).'), h('pre', {}, r.text.slice(0, 600)));
-      f.elements.api_path.value = '';
+      $('.api-value [data-f=path]').value = '';
       updatePreview();
       return;
     }
     const leaves = apiLeaves(r.json, '', []);
-    const current = f.elements.api_path.value.trim();
+    const current = $('.api-value.on [data-f=path]').value.trim();
     const rows = leaves.map(([path, shown, list]) => {
-      const row = h('button', { type: 'button', class: 'api-leaf' + (path === current ? ' on' : ''), title: list ? 'shows how many' : null },
+      const row = h('button', { type: 'button', class: 'api-leaf' + (path === current ? ' on' : ''), 'data-path': path, title: list ? 'shows how many' : null },
         h('code', {}, path || '(whole answer)'), h('span', {}, shown.length > 60 ? shown.slice(0, 60) + '…' : shown));
       row.onclick = () => {
-        f.elements.api_path.value = path;
-        $$('.api-leaf', pick).forEach((x) => x.classList.toggle('on', x === row));
+        const to = $('.api-value.on') || $('.api-value');
+        $('[data-f=path]', to).value = path;
+        apiMark(to);
         updatePreview();
       };
       return row;
     });
-    pick.replaceChildren(h('small', {}, `${leaves.length >= 400 ? 'The first 400 values' : 'Every value'} in the answer: click one.`), ...rows);
+    pick.replaceChildren(h('small', {}, `${leaves.length >= 400 ? 'The first 400 values' : 'Every value'} in the answer: click the one to show.`), ...rows);
     updatePreview();
   } catch (e) {
     pick.replaceChildren(h('small', {}, e.message));
@@ -952,7 +1063,7 @@ function radioLive(radio) {
   if (st.state !== 'running') { out.textContent = st.state === 'down' ? `receiver down: ${st.detail}` : `receiver ${st.state}`; return; }
   const ch = (radio.channels || []).find((x) => x.hz === hz);
   if (!ch) { out.textContent = 'not in the current tuning (save the item to retune)'; return; }
-  out.textContent = `now ${(ch.level - ch.floor).toFixed(0)} dB over the noise${ch.open ? ' · OPEN' : ''}`;
+  out.textContent = `now ${(ch.level - ch.floor).toFixed(0)} dB over the noise${ch.open ? ' · OPEN' : ''}${ch.sstv ? ` · last SSTV: ${ch.sstv}` : ''}`;
 }
 
 /** The editor's content, with the font chosen for kinds that draw text. */
@@ -976,6 +1087,20 @@ function pingsMarks(c) {
 
 /** One mark's controls: what it is, a name, on/off, and where (not for a decoy: it's random). */
 function markRow(m, changed) {
+  const onSwitch = h('button', {
+    type: 'button', class: 'switch', role: 'switch', 'data-f': 'on', 'aria-checked': String(m.on !== false), 'aria-label': 'On the map',
+  }, h('span', { class: 'knob' }));
+  const sayOn = () => {
+    onSwitch.title = onSwitch.getAttribute('aria-checked') === 'true'
+      ? 'On the map: tap to take it off (a fox found, or not on the air yet)' : 'Off the map: not drawn, no pings. Tap to put it back';
+  };
+  sayOn();
+  onSwitch.onclick = () => {
+    onSwitch.setAttribute('aria-checked', String(onSwitch.getAttribute('aria-checked') !== 'true'));
+    sayOn();
+    drawMarkMaps();
+    updatePreview();
+  };
   const pct = (v) => Math.round((v === undefined ? 0.5 : v) * 100);
   const kind = h('select', { 'data-f': 'marker' }, ...MARKERS.map(([v, l]) => h('option', { value: v, selected: v === m.marker }, l)));
   // Placed by tapping its map; the position rides in two hidden fields.
@@ -989,14 +1114,12 @@ function markRow(m, changed) {
     h('div', { class: 'mark-head' },
       kind,
       h('input', { 'data-f': 'name', value: m.name || '', placeholder: 'Name (optional), e.g. Fox 1', maxlength: 40 }),
-      h('label', { class: 'chk', title: 'Off: not drawn, no pings (a fox found, or not on the air yet)' },
-        h('input', { type: 'checkbox', 'data-f': 'on', checked: m.on !== false }), 'On'),
+      onSwitch,
       drop),
     at);
   drop.onclick = () => { row.parentNode.removeChild(row); changed(); updatePreview(); drawMarkMaps(); };
   const show = () => { at.hidden = kind.value === 'decoy'; drawMarkMaps(); };
   kind.addEventListener('change', show);
-  row.querySelector('[data-f=on]').addEventListener('change', drawMarkMaps);
   at.hidden = kind.value === 'decoy';
   return row;
 }
@@ -1035,7 +1158,7 @@ function drawMarkMaps() {
   const rows = $$('.marks .mark', f);
   const spot = (row) => {
     const g = (n) => row.querySelector(`[data-f=${n}]`);
-    return { x: Number(g('x').value) / 100, y: Number(g('y').value) / 100, kind: g('marker').value, on: g('on').checked };
+    return { x: Number(g('x').value) / 100, y: Number(g('y').value) / 100, kind: g('marker').value, on: g('on').getAttribute('aria-checked') === 'true' };
   };
   for (const row of rows) {
     const pad = row.querySelector('.mark-map');
@@ -1104,7 +1227,7 @@ function collectMarks() {
     const m = { marker: f('marker').value, x: Number(f('x').value) / 100, y: Number(f('y').value) / 100 };
     const name = f('name').value.trim();
     if (name) m.name = name;
-    if (!f('on').checked) m.on = false;
+    if (f('on').getAttribute('aria-checked') !== 'true') m.on = false;
     return m;
   });
 }
@@ -1113,6 +1236,8 @@ function collectKindContent() {
   const f = $('#editor');
   const kind = f.kind.value;
   const val = (n) => (f.elements[n] ? f.elements[n].value : '');
+  /** A number field; 0 is kept, empty or junk takes the default. */
+  const num0 = (n, d) => { const v = Number(val(n)); return val(n) !== '' && Number.isFinite(v) ? Math.max(0, v) : d; };
   switch (kind) {
     case 'text': return { kind, text: val('text'), height: lookValue('look_height', state.text.height), y: placeValue() };
     case 'marquee':
@@ -1156,12 +1281,15 @@ function collectKindContent() {
       return {
         kind, name: val('radio_name'), freq_mhz: Number(val('freq_mhz')) || 146.52,
         style: val('radio_style') || 'meter', open_db: Number(val('open_db')) || 10,
+        sstv: !!(f.elements.sstv && f.elements.sstv.checked), break_in: !!(f.elements.break_in && f.elements.break_in.checked),
+        quiet_minutes: num0('quiet_minutes', 5), min_seconds: num0('min_seconds', 1),
+        hang_seconds: num0('hang_seconds', 3), max_seconds: num0('max_seconds', 60),
       };
     case 'api': {
-      const dec = val('api_decimals');
+      const [first, ...more] = apiValues();
       return {
-        kind, url: val('api_url').trim(), headers: apiHeaders(), path: val('api_path').trim(), text: val('api_text') || '{}',
-        decimals: dec === '' ? null : Math.max(0, Math.min(6, Math.round(Number(dec)))), every_seconds: Number(val('api_every')) || 300,
+        kind, url: val('api_url').trim(), headers: apiHeaders(), path: first.path, decimals: first.decimals, more,
+        text: val('api_text') || '{}', scroll: f.elements.api_scroll.checked, every_seconds: Number(val('api_every')) || 300,
       };
     }
     default: return { kind };
@@ -1171,8 +1299,10 @@ function collectKindContent() {
 const updatePreview = debounce(async () => {
   const box = $('#editor-preview');
   const hz = $('#editor-hz');
+  refreshEnvelope();
   try {
-    const res = await api('POST', `/api/preview?scale=${editorScale()}`, contentWithEffects());
+    const smoothing = editorSmoothing();
+    const res = await api('POST', `/api/preview?scale=${editorScale()}${smoothing === undefined ? '' : `&smoothing=${smoothing}`}`, contentWithEffects());
     showSvg(box, await res.blob());
     const r = Number(res.headers.get('x-refresh-hz'));
     const clipped = res.headers.get('x-clipped') === 'true';
@@ -1181,6 +1311,7 @@ const updatePreview = debounce(async () => {
     if (r) notes.push(`≈ ${r} Hz refresh${r < 30 ? ' — will flicker' : ''}`);
     if (lasts) notes.push(`runs ≈ ${fmtSecs(lasts)}${lasts > 180 ? ' (cut at 3:00 in the cycle)' : ''}`);
     if (clipped) notes.push('runs off the edge at this size');
+    if ($('#editor').elements.fx_random.checked && !$('#fx').hidden) notes.push('plus a random effect each run');
     hz.textContent = notes.join('; ');
     hz.style.color = (r && r < 30) || clipped ? 'var(--warn)' : '';
   } catch (e) {
@@ -1195,9 +1326,9 @@ function collectEffects() {
   const f = $('#editor').elements;
   const fx = {
     glitch: f.fx_glitch.checked, tear: f.fx_tear.checked, ripple: f.fx_ripple.checked, scanline: f.fx_scanline.checked, crt: f.fx_crt.checked,
-    reveal: f.fx_reveal.value, reveal_seconds: Number(f.fx_seconds.value) || 0,
+    sparkle: f.fx_sparkle.checked, random: f.fx_random.checked, reveal: f.fx_reveal.value, reveal_seconds: Number(f.fx_seconds.value) || 0,
   };
-  const any = fx.glitch || fx.tear || fx.ripple || fx.scanline || fx.crt || fx.reveal !== 'none';
+  const any = fx.glitch || fx.tear || fx.ripple || fx.scanline || fx.crt || fx.sparkle || fx.random || fx.reveal !== 'none';
   return any ? fx : null;
 }
 
@@ -1209,6 +1340,8 @@ function setEffects(fx) {
   f.fx_ripple.checked = !!fx.ripple;
   f.fx_scanline.checked = !!fx.scanline;
   f.fx_crt.checked = !!fx.crt;
+  f.fx_sparkle.checked = !!fx.sparkle;
+  f.fx_random.checked = !!fx.random;
   f.fx_reveal.value = fx.reveal || 'none';
   f.fx_seconds.value = fx.reveal_seconds || 0;
 }
@@ -1219,7 +1352,7 @@ function contentWithEffects() {
   return fx ? Object.assign(collectContent(), { effects: fx }) : collectContent();
 }
 
-const FX_NAMES = { glitch: 'glitch', tear: 'tear', ripple: 'ripple', scanline: 'scanline', crt: 'CRT' };
+const FX_NAMES = { glitch: 'glitch', tear: 'tear', ripple: 'ripple', scanline: 'scanline', crt: 'CRT', sparkle: 'sparkle', random: 'random' };
 function fxSummary(fx) {
   if (!fx) return '';
   const on = Object.keys(FX_NAMES).filter((k) => fx[k]).map((k) => FX_NAMES[k]);
@@ -1231,6 +1364,220 @@ function fxSummary(fx) {
 function editorScale() {
   const pct = Number($('#editor').elements.size.value) || 100;
   return Math.min(200, Math.max(10, pct)) / 100;
+}
+
+// ---- the editor's Size × Smoothing pad ----
+// The refresh rate the content gets at each item size (x, 10–200 %) and smoothing (y,
+// 0–100 %), from /api/preview/envelope, colored by band. Its dot is linked both ways with
+// the Size % and Smoothed % boxes on its axes.
+
+const pad = { env: null, key: null, busy: false, again: false };
+const PAD_SIZES = [10, 200];
+const PAD_BANDS = [[30, '--band-green'], [25, '--band-blue'], [20, '--band-amber'], [-Infinity, '--band-red']];
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const snap5 = (v) => Math.round(v / 5) * 5;
+
+/** The editor's size and smoothing in %, as the pad shows them (an empty box: the default). */
+function padValues() {
+  const f = $('#editor').elements;
+  const size = clamp(Number(f.size.value) || 100, ...PAD_SIZES);
+  const raw = f.smoothing.value.trim();
+  const sm = raw === '' || Number.isNaN(Number(raw)) ? defaultSmoothing(f.kind.value) : clamp(Number(raw), 0, 100);
+  return { size, sm };
+}
+
+/** The charted refresh rate at a size and smoothing (%), between grid points by
+ *  interpolating the frame length (1/Hz), which grows about evenly with size. */
+function padHz(size, sm) {
+  const e = pad.env;
+  if (!e) return undefined;
+  const at = (axis, v) => {
+    const i = clamp((v - axis[0]) / (axis[axis.length - 1] - axis[0]) * (axis.length - 1), 0, axis.length - 1);
+    const lo = Math.min(Math.floor(i), axis.length - 2);
+    return [Math.max(lo, 0), i - Math.max(lo, 0)];
+  };
+  const [c, u] = at(e.sizes, size);
+  const [r, v] = at(e.smoothings, sm);
+  const len = (rr, cc) => 1 / Math.max(e.hz[Math.min(rr, e.hz.length - 1)][Math.min(cc, e.sizes.length - 1)], 1e-3);
+  const below = len(r, c) * (1 - u) + len(r, c + 1) * u;
+  const above = len(r + 1, c) * (1 - u) + len(r + 1, c + 1) * u;
+  return 1 / (below * (1 - v) + above * v);
+}
+
+function placeThumb() {
+  const { size, sm } = padValues();
+  const t = $('#pad-thumb');
+  t.style.left = `${(size - PAD_SIZES[0]) / (PAD_SIZES[1] - PAD_SIZES[0]) * 100}%`;
+  t.style.top = `${100 - sm}%`;
+  const sq = $('#pad-square');
+  sq.setAttribute('aria-valuenow', size);
+  sq.setAttribute('aria-valuetext', `size ${size}%, smoothed ${sm}%`);
+}
+
+function drawPad() {
+  const sq = $('#pad-square');
+  const c = $('#pad-canvas');
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(sq.clientWidth * dpr);
+  const h = Math.round(sq.clientHeight * dpr);
+  $('#pad-legend').hidden = !pad.env || $('#look-pad').classList.contains('bare');
+  if (!w || !h) return;
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  const e = pad.env;
+  if (!e) return;
+  const css = getComputedStyle(document.documentElement);
+  const rgb = (name) => {
+    const m = css.getPropertyValue(name).trim().match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
+    return m ? [1, 2, 3].map((k) => parseInt(m[k], 16)) : [60, 60, 60];
+  };
+  const bands = PAD_BANDS.map(([lo, name]) => [lo, rgb(name)]);
+  const img = ctx.createImageData(w, h);
+  const span = PAD_SIZES[1] - PAD_SIZES[0];
+  for (let y = 0; y < h; y++) {
+    const sm = 100 * (1 - (y + 0.5) / h);
+    for (let x = 0; x < w; x++) {
+      const hz = padHz(PAD_SIZES[0] + span * (x + 0.5) / w, sm);
+      const col = (bands.find(([lo]) => hz >= lo) || bands[bands.length - 1])[1];
+      const k = 4 * (y * w + x);
+      img.data[k] = col[0];
+      img.data[k + 1] = col[1];
+      img.data[k + 2] = col[2];
+      img.data[k + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const xAt = (size) => (size - PAD_SIZES[0]) / span * w;
+  // Past where it runs off the field, hatched.
+  if (e.clip_from !== null && e.clip_from < PAD_SIZES[1]) {
+    const x0 = xAt(Math.max(e.clip_from, PAD_SIZES[0]));
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x0, 0, w - x0, h);
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(2, 4, 3, 0.55)';
+    ctx.lineWidth = 2 * dpr;
+    for (let d = -h; d < w; d += 7 * dpr) {
+      ctx.beginPath();
+      ctx.moveTo(d, h);
+      ctx.lineTo(d + h, 0);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // Natural size, dashed.
+  ctx.strokeStyle = 'rgba(223, 232, 227, 0.5)';
+  ctx.lineWidth = dpr;
+  ctx.setLineDash([3 * dpr, 3 * dpr]);
+  ctx.beginPath();
+  ctx.moveTo(Math.round(xAt(100)) + 0.5, 0);
+  ctx.lineTo(Math.round(xAt(100)) + 0.5, h);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // The kind's own smoothing: a notch on the left edge.
+  const yd = h * (1 - e.default_smoothing / 100);
+  const n = 6 * dpr;
+  ctx.fillStyle = 'rgba(223, 232, 227, 0.8)';
+  ctx.beginPath();
+  ctx.moveTo(0, clamp(yd, n, h - n) - n);
+  ctx.lineTo(n * 1.2, clamp(yd, n, h - n));
+  ctx.lineTo(0, clamp(yd, n, h - n) + n);
+  ctx.fill();
+}
+
+/** Fetches the envelope when the content or its effects changed (not for size or
+ *  smoothing: the chart already covers those). One request at a time. */
+async function refreshEnvelope() {
+  if ($('#editor').hidden || $('#look-pad').classList.contains('bare')) return;
+  const body = contentWithEffects();
+  const key = JSON.stringify(body);
+  if (key === pad.key) return;
+  if (pad.busy) {
+    pad.again = true;
+    return;
+  }
+  pad.busy = true;
+  $('#pad-square').classList.add('busy');
+  try {
+    pad.env = await api('POST', '/api/preview/envelope', body);
+  } catch (e) {
+    pad.env = null; // the preview says what's wrong
+  }
+  pad.key = key;
+  pad.busy = false;
+  $('#pad-square').classList.remove('busy');
+  const moments = pad.env ? pad.env.moments : 1;
+  $('#pad-legend').title = moments > 1 ? `Moving: each spot shows the slowest of ${moments} moments` : '';
+  drawPad();
+  if (pad.again) {
+    pad.again = false;
+    refreshEnvelope();
+  }
+}
+
+/** Groups take a size but no smoothing or chart: the pad is just the Size % box. */
+function setPadKind(kind) {
+  const bare = kind === 'group';
+  $('#look-pad').classList.toggle('bare', bare);
+  $('#pad-y').hidden = $('#pad-square').hidden = bare;
+  // Fetched afresh for each item opened (its media may have been replaced since).
+  pad.env = null;
+  pad.key = null;
+  drawPad();
+  placeThumb();
+}
+
+/** Moves the dot (and the boxes) to a size and smoothing in %, snapped to 5 %. */
+function setPad(size, sm) {
+  const f = $('#editor').elements;
+  size = clamp(snap5(size), ...PAD_SIZES);
+  sm = clamp(snap5(sm), 0, 100);
+  const changed = String(size) !== f.size.value || String(sm) !== f.smoothing.value;
+  f.size.value = size;
+  f.smoothing.value = sm;
+  placeThumb();
+  if (!changed) return;
+  f.size.dispatchEvent(new Event('input', { bubbles: true })); // redraws the thumbnail
+  const hz = padHz(size, sm);
+  if (hz !== undefined) {
+    const out = $('#editor-hz');
+    out.textContent = `≈ ${Math.round(hz)} Hz at ${size}% · smoothed ${sm}%`;
+    out.style.color = hz < 30 ? 'var(--warn)' : '';
+  }
+}
+
+function wirePad() {
+  const sq = $('#pad-square');
+  const fromPointer = (ev) => {
+    const r = sq.getBoundingClientRect();
+    const fx = clamp((ev.clientX - r.left) / r.width, 0, 1);
+    const fy = clamp((ev.clientY - r.top) / r.height, 0, 1);
+    setPad(PAD_SIZES[0] + fx * (PAD_SIZES[1] - PAD_SIZES[0]), 100 * (1 - fy));
+  };
+  sq.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    sq.setPointerCapture(ev.pointerId);
+    sq.focus({ preventScroll: true });
+    fromPointer(ev);
+    ev.preventDefault();
+  });
+  sq.addEventListener('pointermove', (ev) => {
+    if (sq.hasPointerCapture(ev.pointerId)) fromPointer(ev);
+  });
+  sq.addEventListener('keydown', (ev) => {
+    const step = { ArrowLeft: [-5, 0], ArrowRight: [5, 0], ArrowUp: [0, 5], ArrowDown: [0, -5] }[ev.key];
+    if (!step) return;
+    ev.preventDefault();
+    const { size, sm } = padValues();
+    setPad(size + step[0], sm + step[1]);
+  });
+  // Typing in a box moves the dot.
+  const f = $('#editor').elements;
+  f.size.addEventListener('input', placeThumb);
+  f.smoothing.addEventListener('input', placeThumb);
+  // Drawn at the square's own resolution, whenever it appears or changes size.
+  new ResizeObserver(() => drawPad()).observe(sq);
 }
 
 function setKind(kind, content) {
@@ -1255,11 +1602,14 @@ function openEditor(item, group) {
   f.kind.value = c.kind;
   f.seconds.value = item ? item.seconds : DEFAULT_SECONDS[c.kind];
   f.elements.size.value = Math.round((item && item.scale !== undefined ? item.scale : 1) * 100);
+  const smoothing = item && item.smoothing !== undefined && item.smoothing !== null ? Math.round(item.smoothing * 100) : defaultSmoothing(c.kind);
+  f.elements.smoothing.value = smoothing;
   setEffects(item && item.effects);
   f.enabled.checked = item ? item.enabled : true;
-  setKind(c.kind, c);
   $('#fx').hidden = c.kind === 'group';
   f.hidden = false;
+  setPadKind(c.kind);
+  setKind(c.kind, c);
   $('#add-item').hidden = true;
   f.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -1386,13 +1736,146 @@ function renderBoards() {
         h('h3', { style: 'flex:1' }, b.title),
         h('button', { onclick: () => takeContent({ kind: 'leaders', board: b.id, top: 3 }) }, 'Take leaders'),
         h('button', { onclick: () => takeContent({ kind: 'leaderboard', board: b.id, per_page: 1, page_seconds: 3, per_visit: 5, style: 'auto' }) }, 'Take everyone'),
+        h('button', { onclick: () => openFeed(b) }, 'Live scores…'),
         h('button', { onclick: () => { if (confirm(`Delete board ${b.title}?`)) act(() => api('DELETE', path)); } }, 'Delete')),
       settings,
+      b.feed ? h('p', { class: 'feed-live', 'data-board': b.id }, b.feed.on ? 'Live scores: waiting…' : 'Live scores are paused.') : null,
       h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Name'), h('th', {}, 'Score'), h('th', {}))),
         h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 4, class: 'hint' }, 'No scores yet.')))),
       add,
       h('small', {}, `API: POST ${path}/entries {"name": "...", "score": 5} or {"name": "...", "add": 1}`)));
   });
+  feedLive(state.now && state.now.feeds);
+}
+
+// ---------- live boards ----------
+
+/** Each live board's state, under its title. */
+function feedLive(feeds) {
+  $$('.feed-live').forEach((el) => {
+    const s = (feeds || {})[el.dataset.board];
+    if (!s) return;
+    const ago = s.ok_secs === null ? '' : s.ok_secs < 90 ? `${s.ok_secs} s ago` : `${Math.round(s.ok_secs / 60)} min ago`;
+    el.classList.toggle('bad', !!s.error);
+    el.textContent = s.error ? `Live scores failing: ${s.error}. The board keeps its last scores${ago ? ` (last answer ${ago})` : ''}.`
+      : ago ? `Live scores: ${s.teams} teams, checked ${ago}. Scores changed here by hand are replaced at the next check.${s.notes.length ? ` Left out: ${s.notes.join('; ')}.` : ''}`
+        : 'Live scores: waiting for the first answer…';
+  });
+}
+
+/** Sets up a board's live scores: fetch, pick the list, the team and the points, see the result. */
+function openFeed(board) {
+  const form = $('#feed');
+  const was = board.feed || { on: true, url: '', headers: [], every_seconds: 60, divide: 1, sum: false };
+  // What's picked; null until an answer has been read.
+  let picked = board.feed ? { rows: was.rows, name: was.name, score: was.score } : null;
+  let tables = [];
+  let turn = 0;
+  const url = h('input', { name: 'url', type: 'url', required: true, value: was.url, placeholder: 'https://scores.example.org/api/scoreboard' });
+  const headers = h('textarea', { name: 'headers', rows: 2, placeholder: 'Authorization: Token …' }, was.headers.join('\n'));
+  const every = h('input', { type: 'number', min: 15, max: 86400, step: 1, value: was.every_seconds });
+  const divide = h('input', { type: 'number', min: 0.001, step: 'any', value: was.divide });
+  const sum = h('input', { type: 'checkbox', checked: was.sum });
+  const on = h('input', { type: 'checkbox', checked: was.on });
+  const fetchBtn = h('button', { type: 'button', class: 'accent' }, 'Fetch');
+  const mapping = h('div');
+  const result = h('div', { 'aria-live': 'polite' });
+  const save = h('button', { class: 'accent', disabled: true }, 'Use these scores');
+
+  const feed = () => Object.assign({
+    on: on.checked, url: url.value.trim(), headers: headers.value.split('\n').map((x) => x.trim()).filter(Boolean),
+    every_seconds: Number(every.value) || 60, divide: Number(divide.value), sum: sum.checked,
+  }, picked || { rows: '', name: '', score: '' });
+
+  /** Asks the show what this feed would put on the board. `again` asks the API again. */
+  async function preview(again) {
+    const mine = ++turn;
+    save.disabled = true;
+    fetchBtn.disabled = !!again;
+    if (again) result.replaceChildren(h('small', {}, 'fetching…'));
+    try {
+      const r = await api('POST', '/api/feed/preview', { feed: feed(), ascending: board.ascending, fetch: !!again, guess: !picked });
+      if (mine !== turn) return;
+      tables = r.tables;
+      if (!picked && tables.length) picked = { rows: r.feed.rows, name: r.feed.name, score: r.feed.score };
+      showMapping();
+      showResult(r);
+    } catch (e) {
+      if (mine === turn) result.replaceChildren(h('p', { class: 'feed-bad' }, e.message));
+    } finally {
+      if (mine === turn) fetchBtn.disabled = false;
+    }
+  }
+
+  function showMapping() {
+    if (!picked) { mapping.replaceChildren(); return; }
+    const t = tables.find((x) => x.path === picked.rows);
+    const columns = t ? t.columns : [];
+    const choose = (label, options, now, set) => {
+      const sel = h('select', {}, options.some(([v]) => v === now) ? null : h('option', { value: now }, `${now || '(choose)'} (not in this answer)`),
+        options.map(([v, text]) => h('option', { value: v }, text)));
+      sel.value = now;
+      sel.onchange = () => { set(sel.value); preview(); };
+      return h('label', {}, label, sel);
+    };
+    const column = (c) => {
+      const what = c.path === '@key' ? 'its label' : c.path || 'the value itself';
+      const eg = c.samples.join(', ');
+      return [c.path, `${what}: ${eg.length > 50 ? eg.slice(0, 50) + '…' : eg || 'empty'}`];
+    };
+    mapping.replaceChildren(
+      choose('The list of teams', tables.map((x) => [x.path, `${x.path || 'the whole answer'} (${x.count} rows)`]), picked.rows, (v) => {
+        const to = tables.find((x) => x.path === v);
+        picked = { rows: v, name: (to && to.name) || '', score: (to && to.score) || '' };
+      }),
+      h('div', { class: 'row' },
+        choose('Team name', columns.map(column), picked.name, (v) => { picked.name = v; }),
+        choose('Points', columns.filter((c) => c.numeric).map(column), picked.score, (v) => { picked.score = v; })));
+  }
+
+  function showResult(r) {
+    const entries = ranked({ entries: r.entries, ascending: board.ascending });
+    save.disabled = !entries.length;
+    result.replaceChildren(
+      r.error ? h('p', { class: 'feed-bad' }, r.error) : h('p', {}, `${board.title} would read (${entries.length} teams):`),
+      entries.length ? h('table', {}, h('tbody', {}, entries.slice(0, 10).map(([rank, e]) => h('tr', {},
+        h('td', { class: 'rank' }, rank + '.'), h('td', {}, e.name), h('td', { class: 'score' }, `${e.score}${board.unit}`))))) : '',
+      entries.length > 10 ? h('small', {}, `and ${entries.length - 10} more`) : '',
+      r.notes.length ? h('ul', {}, r.notes.map((n) => h('li', {}, n))) : '');
+  }
+
+  const close = () => { turn++; form.hidden = true; form.replaceChildren(); };
+  fetchBtn.onclick = () => { if (url.reportValidity()) preview(true); };
+  // A different API has different lists: guess afresh.
+  url.onchange = () => { picked = null; tables = []; save.disabled = true; mapping.replaceChildren(); result.replaceChildren(); };
+  divide.onchange = sum.onchange = () => { if (picked) preview(); };
+  // Enter in a field fetches until there's something to save.
+  form.onsubmit = (ev) => {
+    ev.preventDefault();
+    if (save.disabled) { fetchBtn.click(); return; }
+    act(async () => { await api('PUT', `/api/boards/${encodeURIComponent(board.id)}/feed`, feed()); close(); }, 'Live scores saved');
+  };
+  form.replaceChildren(
+    h('h3', {}, `Live scores for ${board.title}`),
+    h('p', { class: 'hint' }, 'Paste the address of any scoreboard API that answers JSON and press Fetch. The likeliest list, team and points are picked for you: check them against the board below.'),
+    h('label', {}, 'URL', url),
+    h('label', {}, 'Headers, one a line (an API key, say)', headers),
+    h('div', { class: 'row' }, fetchBtn),
+    mapping,
+    h('div', { class: 'row' },
+      h('label', {}, 'Check every (seconds)', every),
+      h('label', {}, 'Divide points by', divide, h('small', {}, 'boards go up to 9999, whole points'))),
+    h('label', { class: 'chk' }, sum, 'Add up rows with the same team (for a log of finds)'),
+    h('label', { class: 'chk' }, on, 'Keep the board up to date'),
+    result,
+    h('div', { class: 'row' }, save, h('button', { type: 'button', onclick: close }, 'Cancel'),
+      board.feed ? h('button', {
+        type: 'button',
+        onclick: () => { if (confirm(`Stop live scores for ${board.title}? Its scores stay as they are.`)) act(async () => { await api('PUT', `/api/boards/${encodeURIComponent(board.id)}/feed`, null); close(); }, 'Back to scores by hand'); },
+      }, 'Remove live scores') : null));
+  form.hidden = false;
+  form.scrollIntoView({ block: 'start' });
+  if (board.feed) preview(); else url.focus();
 }
 
 // ---------- media ----------
@@ -2158,12 +2641,15 @@ function wire() {
   });
 
   const ed = $('#editor');
+  wirePad();
   $('#add-item').onclick = () => openEditor(null);
   $('#editor-cancel').onclick = closeEditor;
-  $('#editor-take').onclick = () => takeContent(Object.assign(contentWithEffects(), { scale: editorScale() }));
+  $('#editor-take').onclick = () => takeContent(Object.assign(contentWithEffects(), { scale: editorScale() }, editorSmoothing() === undefined ? {} : { smoothing: editorSmoothing() }));
   ed.kind.addEventListener('change', () => {
     ed.seconds.value = DEFAULT_SECONDS[ed.kind.value];
+    ed.elements.smoothing.value = defaultSmoothing(ed.kind.value);
     $('#fx').hidden = ed.kind.value === 'group';
+    setPadKind(ed.kind.value);
     setKind(ed.kind.value);
   });
   ed.addEventListener('input', (e) => {
@@ -2175,6 +2661,8 @@ function wire() {
     const fx = ed.kind.value === 'group' ? null : collectEffects();
     const body = { enabled: ed.enabled.checked, seconds: Number(ed.seconds.value) || 0, scale: editorScale(), content: collectContent() };
     if (fx) body.effects = fx;
+    const smoothing = ed.kind.value === 'group' ? undefined : editorSmoothing();
+    if (smoothing !== undefined) body.smoothing = smoothing;
     const base = listPath(editingGroup);
     act(async () => {
       if (editing) await api('PUT', `${base}/items/${encodeURIComponent(editing.id)}`, Object.assign({ id: editing.id }, body));

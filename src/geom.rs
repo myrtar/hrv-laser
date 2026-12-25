@@ -64,15 +64,48 @@ pub struct Polyline {
     pub closed: bool,
     /// 0.0 = off, 1.0 = full power.
     pub intensity: f32,
+    /// Where the beam rests on its way round: (vertex index, extra points held there). The
+    /// optimizer hits these vertices exactly and dwells; the sparkle effect sets them.
+    pub holds: Vec<(usize, u16)>,
 }
 
 impl Polyline {
     pub fn open(points: Vec<Vec2>) -> Self {
-        Self { points, closed: false, intensity: 1.0 }
+        Self { points, closed: false, intensity: 1.0, holds: Vec::new() }
     }
 
     pub fn closed(points: Vec<Vec2>) -> Self {
-        Self { points, closed: true, intensity: 1.0 }
+        Self { points, closed: true, intensity: 1.0, holds: Vec::new() }
+    }
+
+    /// The same stroke traced the other way; holds stay on their vertices.
+    pub fn reverse(&mut self) {
+        let n = self.points.len();
+        self.points.reverse();
+        for h in &mut self.holds {
+            h.0 = n - 1 - h.0.min(n.saturating_sub(1));
+        }
+    }
+
+    /// Starts `k` vertices later (for a closed stroke); holds stay on their vertices.
+    pub fn rotate_left(&mut self, k: usize) {
+        let n = self.points.len();
+        if n == 0 {
+            return;
+        }
+        let k = k % n;
+        self.points.rotate_left(k);
+        for h in &mut self.holds {
+            h.0 = (h.0 + n - k) % n;
+        }
+    }
+
+    /// Starts `k` vertices earlier (for a closed stroke); holds stay on their vertices.
+    pub fn rotate_right(&mut self, k: usize) {
+        let n = self.points.len();
+        if n > 0 {
+            self.rotate_left(n - k % n);
+        }
     }
 
     /// Where the beam ends up after drawing this stroke.

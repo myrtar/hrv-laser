@@ -83,7 +83,7 @@ pub enum Content {
         /// Middle of the text, field units; unset = its top at the top of the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         y: Option<f32>,
-        /// "laser" or "hershey"; unset = `[text] font`.
+        /// "hershey", "laser" or "script"; unset = `[text] font`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         font: Option<FontName>,
     },
@@ -96,7 +96,7 @@ pub enum Content {
         speed: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         y: Option<f32>,
-        /// "laser" or "hershey"; unset = `[text] font`.
+        /// "hershey", "laser" or "script"; unset = `[text] font`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         font: Option<FontName>,
     },
@@ -105,7 +105,7 @@ pub enum Content {
         event: String,
         #[serde(default = "crate::show::default_after")]
         after_text: String,
-        /// "laser" or "hershey"; unset = `[text] font`.
+        /// "hershey", "laser" or "script"; unset = `[text] font`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         font: Option<FontName>,
     },
@@ -126,7 +126,7 @@ pub enum Content {
         /// Best first, or by team name (each with its place).
         #[serde(default)]
         order: Order,
-        /// "laser" or "hershey"; unset = `[text] font`.
+        /// "hershey", "laser" or "script"; unset = `[text] font`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         font: Option<FontName>,
     },
@@ -141,7 +141,7 @@ pub enum Content {
         style: BoardStyle,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed: Option<f32>,
-        /// "laser" or "hershey"; unset = `[text] font`.
+        /// "hershey", "laser" or "script"; unset = `[text] font`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         font: Option<FontName>,
     },
@@ -150,7 +150,7 @@ pub enum Content {
         text: String,
         #[serde(default = "default_wpm")]
         wpm: f32,
-        /// "laser" or "hershey"; unset = `[text] font`.
+        /// "hershey", "laser" or "script"; unset = `[text] font`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         font: Option<FontName>,
     },
@@ -188,7 +188,7 @@ pub enum Content {
     Proprioception(crate::health::Checks),
     /// A channel the radio receiver watches (`crate::sdr`), drawn live.
     Radio(radio::RadioItem),
-    /// One value from a web API's answer (`crate::fetch`), in a line of text.
+    /// Values from a web API's answer (`crate::fetch`), in lines of text.
     Api(api::ApiItem),
     /// In the main cycle: plays `count` items from a group, then the cycle carries on.
     /// The playlist resolves it; it's never drawn directly.
@@ -237,6 +237,19 @@ fn default_page_seconds() -> f32 {
 }
 
 impl Content {
+    /// How smoothed it's drawn unless its item says otherwise (see `optimizer::SMOOTHEST`).
+    /// Pictures are drawn sharp: their corners are the picture, and they're drawn once a
+    /// frame, not scrolled. A countdown's few digits draw fastest smoothed; a marquee, a lot
+    /// of lettering on the move, half way.
+    pub fn default_smoothing(&self) -> f32 {
+        match self {
+            Content::Svg { .. } | Content::Trace { .. } => 0.0,
+            Content::Marquee { .. } => 0.5,
+            Content::Api(a) if a.scroll => 0.5,
+            _ => crate::optimizer::SMOOTHEST,
+        }
+    }
+
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text { text: text.into(), height: None, y: None, font: None }
     }
@@ -419,6 +432,10 @@ impl Content {
     pub fn for_preview(&self, text: &TextConfig) -> (Content, Duration) {
         match self {
             Self::Marquee { .. } => {
+                let t = self.text_config(text);
+                (self.clone(), Duration::from_secs_f32(2.0 * t.window / t.speed.max(0.01)))
+            }
+            Self::Api(a) if a.scroll => {
                 let t = self.text_config(text);
                 (self.clone(), Duration::from_secs_f32(2.0 * t.window / t.speed.max(0.01)))
             }

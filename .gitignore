@@ -2,3 +2,37 @@
 /preview.svg
 /show
 *.code-workspace
+
+# Show data and backups: they hold API keys, the panel password and event details
+show.before-*/
+web-password
+hrv-show-*.json
+
+# Per-machine settings; put a real [web] password in a *.local.toml, never a tracked config
+*.local.toml
+output.env
+build.env
+.env
+.env.*
+!.env.example
+
+# Keys and saved network profiles
+*.pem
+*.key
+*.ppk
+*.p12
+*.pfx
+id_rsa*
+id_ecdsa*
+id_ed25519*
+*.nmconnection
+wpa_supplicant*.conf
+
+# Local tools and logs
+.claude/settings.local.json
+CLAUDE.local.md
+.vscode/
+.idea/
+*.log
+*.pcap
+*.pcapng

@@ -66,6 +66,8 @@ struct Entry {
 #[derive(Default)]
 pub struct Fetcher {
     entries: Mutex<HashMap<Request, Entry>>,
+    /// How each live board's last answer went, by board id (`crate::feed`).
+    boards: Mutex<HashMap<String, crate::feed::State>>,
 }
 
 /// One request's state, for the panel.
@@ -83,13 +85,32 @@ impl Fetcher {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// An item's value: `path` picked from the latest answer to `req`, formatted.
-    pub fn reading(&self, req: &Request, path: &str, decimals: Option<u8>) -> Reading {
+    /// The latest good answer to `req`.
+    pub fn body(&self, req: &Request) -> Option<Arc<Body>> {
+        self.lock().get(req).and_then(|e| e.body.clone())
+    }
+
+    /// Seconds since the last good answer to `req`, and the error since, if any.
+    pub fn health(&self, req: &Request) -> (Option<u64>, Option<String>) {
+        self.lock().get(req).map_or((None, None), |e| (e.ok_at.map(|t| t.elapsed().as_secs()), e.error.clone()))
+    }
+
+    pub fn set_board(&self, id: &str, state: crate::feed::State) {
+        self.boards.lock().unwrap_or_else(|e| e.into_inner()).insert(id.into(), state);
+    }
+
+    pub fn board(&self, id: &str) -> Option<crate::feed::State> {
+        self.boards.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+    }
+
+    /// An item's value: `path` picked from the latest answer to `req`, formatted, at most
+    /// `max` characters.
+    pub fn reading(&self, req: &Request, path: &str, decimals: Option<u8>, max: usize) -> Reading {
         let entries = self.lock();
         let Some(e) = entries.get(req) else { return Reading::Waiting };
         match (&e.body, &e.error) {
-            (Some(b), _) => match extract(b, path) {
-                Ok(v) => Reading::Value(format_value(&v, decimals)),
+            (Some(b), _) => match pick(b, path, decimals, max) {
+                Ok(v) => Reading::Value(v),
                 Err(why) => Reading::Failed(why),
             },
             (None, Some(err)) => Reading::Failed(err.clone()),
@@ -165,19 +186,20 @@ pub fn get() -> Option<Arc<Fetcher>> {
     FETCHER.get().cloned()
 }
 
-/// The requests the show's enabled API items (main playlist and groups) make, each with the
-/// shortest interval any of them asks for.
+/// The requests the show's enabled API items (main playlist and groups) and live boards make,
+/// each with the shortest interval any of them asks for.
 pub fn wanted(store: &ShowStore) -> Vec<(Request, Duration)> {
     let show = store.read();
     let items = show.items.iter().chain(show.groups.iter().flat_map(|g| g.items.iter()));
+    let slides = items.filter(|i| i.enabled).filter_map(|i| match &i.content {
+        Content::Api(a) => Some((a.request(), Duration::from_secs(a.every_seconds.into()))),
+        _ => None,
+    });
     let mut out: Vec<(Request, Duration)> = Vec::new();
-    for item in items.filter(|i| i.enabled) {
-        if let Content::Api(a) = &item.content {
-            let (req, every) = (a.request(), Duration::from_secs(a.every_seconds.into()));
-            match out.iter_mut().find(|(r, _)| *r == req) {
-                Some((_, e)) => *e = (*e).min(every),
-                None => out.push((req, every)),
-            }
+    for (req, every) in slides.chain(crate::feed::wanted(&show.boards)) {
+        match out.iter_mut().find(|(r, _)| *r == req) {
+            Some((_, e)) => *e = (*e).min(every),
+            None => out.push((req, every)),
         }
     }
     out
@@ -200,6 +222,9 @@ pub fn start(store: Arc<ShowStore>) -> Arc<Fetcher> {
                     eprintln!("fetch {}: {why}", redacted(&req.url));
                 }
                 f.record(&req, &got);
+                if got.is_ok() {
+                    crate::feed::apply(&store, &f, &req);
+                }
             }
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -285,10 +310,13 @@ pub fn parse(bytes: &[u8]) -> Body {
 enum Step {
     Key(String),
     Index(i64),
+    /// `[*]`: every entry of a list.
+    All,
 }
 
 /// `current.temperature_2m`, `data[0].name`, `list[-1].main.temp`, `["odd.key"]`.
-/// A leading `$` is allowed; an empty path is the whole answer.
+/// `[*]` is every entry, for a slide that lists them (`pick`). A leading `$` is allowed; an
+/// empty path is the whole answer.
 fn steps(path: &str) -> Result<Vec<Step>, String> {
     let bad = || format!("can't read the path {path:?}");
     let mut out = Vec::new();
@@ -306,7 +334,10 @@ fn steps(path: &str) -> Result<Vec<Step>, String> {
                 rest = q[end + 1..].trim_start().strip_prefix(']').ok_or_else(bad)?;
             } else {
                 let end = r.find(']').ok_or_else(bad)?;
-                out.push(Step::Index(r[..end].trim().parse().map_err(|_| bad())?));
+                out.push(match r[..end].trim() {
+                    "*" => Step::All,
+                    i => Step::Index(i.parse().map_err(|_| bad())?),
+                });
                 rest = &r[end + 1..];
             }
             continue;
@@ -323,6 +354,51 @@ pub fn check_path(path: &str) -> Result<(), String> {
     steps(path).map(|_| ())
 }
 
+/// Whether a path takes every entry of a list.
+pub fn has_all(path: &str) -> bool {
+    steps(path).is_ok_and(|s| s.contains(&Step::All))
+}
+
+/// `base` with a step to `key`: `.key`, or `["key"]` when it isn't a plain name. The panel's
+/// `pathKey` writes them the same way.
+pub fn join_key(base: &str, key: &str) -> String {
+    let plain = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    match (plain, base.is_empty()) {
+        (true, true) => key.into(),
+        (true, false) => format!("{base}.{key}"),
+        _ => format!("{base}[\"{key}\"]"),
+    }
+}
+
+/// Entries `[*]` takes at most.
+const ALL_MAX: usize = 20;
+/// What goes between them.
+const BETWEEN: &str = "  -  ";
+
+/// A path's value as it goes on the wall, at most `max` characters. With `[*]`, every
+/// entry's, one after another; entries without it are left out.
+pub fn pick(body: &Body, path: &str, decimals: Option<u8>, max: usize) -> Result<String, String> {
+    let cut = |s: String| s.chars().take(max).collect::<String>();
+    let steps = steps(path)?;
+    let (Some(at), Body::Json(json)) = (steps.iter().position(|s| *s == Step::All), body) else {
+        return Ok(cut(format_long(&extract(body, path)?, decimals)));
+    };
+    let rest = &steps[at + 1..];
+    if rest.contains(&Step::All) {
+        return Err("only one [*] in a path".into());
+    }
+    let entries: Vec<&Value> = match walk(json, &steps[..at])? {
+        Value::Array(a) => a.iter().collect(),
+        Value::Object(m) => m.values().collect(),
+        _ => return Err("no list there for [*]".into()),
+    };
+    let found: Vec<String> = entries.iter().filter_map(|v| walk(v, rest).ok()).take(ALL_MAX).map(|v| format_long(v, decimals)).filter(|s| !s.is_empty()).collect();
+    if found.is_empty() {
+        return Err("nothing in the list has that".into());
+    }
+    Ok(cut(found.join(BETWEEN)))
+}
+
 /// The part of an answer a path names.
 pub fn extract(body: &Body, path: &str) -> Result<Value, String> {
     let json = match body {
@@ -332,18 +408,28 @@ pub fn extract(body: &Body, path: &str) -> Result<Value, String> {
         }
         Body::Text(_) => return Err("the answer isn't JSON".into()),
     };
+    extract_value(json, path)
+}
+
+/// The part of a JSON value a path names.
+pub fn extract_value(json: &Value, path: &str) -> Result<Value, String> {
+    walk(json, &steps(path)?).cloned()
+}
+
+fn walk<'a>(json: &'a Value, steps: &[Step]) -> Result<&'a Value, String> {
     let mut at = json;
-    for step in steps(path)? {
-        at = match (&step, at) {
+    for step in steps {
+        at = match (step, at) {
             (Step::Key(k), Value::Object(m)) => m.get(k).ok_or_else(|| format!("no {k:?} there"))?,
             // A number in a dotted path (`data.0.name`) works as an index too.
             (Step::Key(k), Value::Array(a)) if k.parse::<i64>().is_ok() => index(a, k.parse().unwrap_or(0))?,
             (Step::Index(i), Value::Array(a)) => index(a, *i)?,
             (Step::Key(k), _) => return Err(format!("no {k:?} there")),
             (Step::Index(i), _) => return Err(format!("no list to take [{i}] from")),
+            (Step::All, _) => return Err("[*] doesn't work there".into()),
         };
     }
-    Ok(at.clone())
+    Ok(at)
 }
 
 fn index(a: &[Value], i: i64) -> Result<&Value, String> {
@@ -352,13 +438,21 @@ fn index(a: &[Value], i: i64) -> Result<&Value, String> {
     if (0..n).contains(&at) { Ok(&a[at as usize]) } else { Err(format!("the list has {n}, no [{i}]")) }
 }
 
-/// Longest value drawn: past this it wouldn't be readable anyway.
-const VALUE_MAX: usize = 40;
+/// Longest value drawn standing still: past this it wouldn't be readable anyway.
+pub const VALUE_MAX: usize = 40;
 
 /// A value as it goes on the wall: a list reads as how many it holds.
 pub fn format_value(v: &Value, decimals: Option<u8>) -> String {
-    let s = match v {
-        Value::String(s) => s.trim().to_string(),
+    format_long(v, decimals).chars().take(VALUE_MAX).collect()
+}
+
+fn format_long(v: &Value, decimals: Option<u8>) -> String {
+    match v {
+        Value::String(s) => match (decimals, s.trim().parse::<f64>()) {
+            // Plenty of APIs send numbers as text.
+            (Some(d), Ok(f)) if f.is_finite() => format!("{f:.*}", usize::from(d)),
+            _ => crate::show::strip_unsafe(&s.replace(['\n', '\t'], " "), false).trim().to_string(),
+        },
         Value::Number(n) => match (decimals, n.as_f64()) {
             (Some(d), Some(f)) => format!("{f:.*}", usize::from(d)),
             _ => n.to_string(),
@@ -367,8 +461,7 @@ pub fn format_value(v: &Value, decimals: Option<u8>) -> String {
         Value::Null => "-".into(),
         Value::Array(a) => a.len().to_string(),
         Value::Object(_) => "?".into(),
-    };
-    s.chars().take(VALUE_MAX).collect()
+    }
 }
 
 #[cfg(test)]
@@ -399,6 +492,20 @@ mod tests {
     }
 
     #[test]
+    fn a_star_takes_every_entry() {
+        let b = body();
+        assert_eq!(pick(&b, "data[*].name", None, 300).unwrap(), "W2FOX  -  K2XYZ");
+        assert_eq!(pick(&b, "data[*].name", None, 7).unwrap(), "W2FOX  ");
+        assert_eq!(pick(&b, "current[*]", Some(0), 300).unwrap(), "YES  -  21");
+        assert!(pick(&b, "data[*].wind", None, 300).is_err());
+        assert!(pick(&b, "none[*]", None, 300).is_err());
+        assert!(pick(&b, "a[*].b[*]", None, 300).is_err());
+        assert!(extract(&b, "data[*].name").is_err());
+        assert_eq!(join_key("a", "b"), "a.b");
+        assert_eq!(join_key("a", "b c"), "a[\"b c\"]");
+    }
+
+    #[test]
     fn values_format_for_the_wall() {
         let b = body();
         let f = |p: &str, d| format_value(&extract(&b, p).unwrap(), d);
@@ -422,12 +529,12 @@ mod tests {
     fn readings_keep_the_last_good_answer_through_a_failure() {
         let f = Fetcher::default();
         let req = Request { url: "https://example.org/x".into(), headers: vec![] };
-        assert_eq!(f.reading(&req, "a", None), Reading::Waiting);
+        assert_eq!(f.reading(&req, "a", None, VALUE_MAX), Reading::Waiting);
         f.record(&req, &Err("timed out".into()));
-        assert_eq!(f.reading(&req, "a", None), Reading::Failed("timed out".into()));
+        assert_eq!(f.reading(&req, "a", None, VALUE_MAX), Reading::Failed("timed out".into()));
         f.record(&req, &Ok(Body::Json(json!({"a": 5}))));
         f.record(&req, &Err("timed out".into()));
-        assert_eq!(f.reading(&req, "a", None), Reading::Value("5".into()));
+        assert_eq!(f.reading(&req, "a", None, VALUE_MAX), Reading::Value("5".into()));
     }
 
     #[test]
@@ -435,13 +542,13 @@ mod tests {
         let f = Fetcher::default();
         let req = Request { url: "https://example.org/x".into(), headers: vec![] };
         f.want(&[(req.clone(), Duration::from_secs(300))]);
-        assert_eq!(f.due(), [req.clone()]);
+        assert_eq!(f.due(), std::slice::from_ref(&req));
         f.record(&req, &Ok(Body::Text("1".into())));
         assert!(f.due().is_empty());
         // Unwanted: kept a while for the editor, but not fetched.
         f.want(&[]);
         assert!(f.due().is_empty());
-        assert_eq!(f.reading(&req, "", None), Reading::Value("1".into()));
+        assert_eq!(f.reading(&req, "", None, VALUE_MAX), Reading::Value("1".into()));
         assert!(f.rows().is_empty());
     }
 

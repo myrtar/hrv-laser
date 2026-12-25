@@ -32,10 +32,13 @@ max_blank_step = 0.08   # ... between blanked travel points
 blank_dwell = 3         # blanked points held at each end of a travel move
 start_dwell = 2         # lit points held at stroke start
 end_dwell = 2           # lit points held at stroke end
-corner_dwell = 3        # extra lit points at sharp corners
+corner_dwell = 3        # extra lit points at a hairpin corner
 corner_angle_deg = 35   # direction change that counts as a corner
+corner_by_angle = true  # gentler corners dwell less (by the sine of half the turn, rounded up)
 empty_frame_points = 64
 reorder = true          # reorder/reverse strokes to shorten travel
+min_refresh_hz = 30     # a frame that would refresh slower gets a faster (dimmer) beam ...
+max_speedup = 2.0       # ... up to this times max_lit_step; min_refresh_hz = 0 turns it off
 
 [svg]
 fill = 0.9              # larger dimension spans this fraction of the field

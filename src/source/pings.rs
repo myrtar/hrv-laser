@@ -140,6 +140,14 @@ pub struct Pings {
     areas: Vec<Vec<Vec2>>,
     lo: Vec2,
     hi: Vec2,
+    /// Mixed into each decoy's spot: new each time the map goes on air, so a visit doesn't
+    /// replay the last one's spots (the clock starts at 0 every visit).
+    visit: u64,
+}
+
+/// A fresh seed for a visit.
+fn visit_seed() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
 }
 
 impl Pings {
@@ -156,7 +164,7 @@ impl Pings {
                 Marker::Decoy => pingers.push(None),
             }
         }
-        Ok(Self { name, steady, pingers, outline, areas, lo, hi })
+        Ok(Self { name, steady, pingers, outline, areas, lo, hi, visit: visit_seed() })
     }
 
     fn inside(&self, p: Vec2) -> bool {
@@ -184,8 +192,8 @@ impl Pings {
     /// A random spot for ping `k`: a point of the bounding box, tried until one is inside.
     pub fn spot(&self, k: u64) -> Vec2 {
         for attempt in 0..200 {
-            let seed = k * 1000 + attempt;
-            let p = Vec2::new(self.lo.x + rand01(seed * 2) * (self.hi.x - self.lo.x), self.lo.y + rand01(seed * 2 + 1) * (self.hi.y - self.lo.y));
+            let seed = (self.visit ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(1000).wrapping_add(attempt);
+            let p = Vec2::new(self.lo.x + rand01(seed.wrapping_mul(2)) * (self.hi.x - self.lo.x), self.lo.y + rand01(seed.wrapping_mul(2).wrapping_add(1)) * (self.hi.y - self.lo.y));
             if self.inside(p) {
                 return p;
             }
@@ -251,6 +259,10 @@ impl Source for Pings {
         format!("pings:{}", self.name)
     }
 
+    fn on_air(&mut self) {
+        self.visit = visit_seed();
+    }
+
     fn drawing(&mut self, t: Duration) -> Drawing {
         let t = t.as_secs_f32();
         let mut paths = self.outline.paths.clone();
@@ -294,6 +306,19 @@ mod tests {
     fn map(marks: &[Mark]) -> Pings {
         let svg = SvgSource::from_data(include_bytes!("../../examples/lvcc.svg"), "lvcc.svg".into(), &SvgConfig::default()).unwrap();
         Pings::new("lvcc.svg".into(), svg.into_drawing(), marks).unwrap()
+    }
+
+    #[test]
+    fn decoys_land_somewhere_new_each_visit() {
+        let square = Drawing { paths: vec![Polyline::closed(vec![Vec2::new(-0.5, -0.5), Vec2::new(0.5, -0.5), Vec2::new(0.5, 0.5), Vec2::new(-0.5, 0.5)])] };
+        let mut p = Pings::new("sq".into(), square, &[Mark::new(Marker::Decoy, 0.5, 0.5)]).unwrap();
+        let first: Vec<Vec2> = (0..4).map(|k| p.spot(k)).collect();
+        p.on_air();
+        let second: Vec<Vec2> = (0..4).map(|k| p.spot(k)).collect();
+        assert!(first.iter().zip(&second).all(|(a, b)| a.dist(*b) > 1e-6), "{first:?} {second:?}");
+        // Within a visit, each ping has its own spot, all inside.
+        assert!(first.windows(2).all(|w| w[0].dist(w[1]) > 1e-6));
+        assert!(first.iter().chain(&second).all(|q| p.inside(*q)));
     }
 
     #[test]

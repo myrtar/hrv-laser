@@ -28,6 +28,16 @@ pub struct OptimizerConfig {
     pub empty_frame_points: usize,
     /// Reorder strokes (and reverse or rotate them) to shorten travel between them.
     pub reorder: bool,
+    /// Scale each corner's dwell with how sharply it turns: a hairpin gets `corner_dwell`,
+    /// a gentler corner fewer (the mirrors' change of speed grows with the sine of half the
+    /// turn). False: every corner gets `corner_dwell`.
+    pub corner_by_angle: bool,
+    /// A frame that would refresh slower than this (at the output's points a second) is
+    /// drawn with a faster beam, just enough to make it, up to `max_speedup` times the
+    /// usual lit step: a dimmer frame rather than a flickering one. 0 = off.
+    pub min_refresh_hz: f32,
+    /// The most a frame's lit step may be stretched to make `min_refresh_hz`.
+    pub max_speedup: f32,
 }
 
 impl Default for OptimizerConfig {
@@ -42,6 +52,9 @@ impl Default for OptimizerConfig {
             corner_angle_deg: 35.0,
             empty_frame_points: 64,
             reorder: true,
+            corner_by_angle: true,
+            min_refresh_hz: 30.0,
+            max_speedup: 2.0,
         }
     }
 }
@@ -50,11 +63,116 @@ pub fn blank_frame(cfg: &OptimizerConfig) -> Frame {
     vec![LaserPoint::blank(Vec2::ZERO); cfg.empty_frame_points.max(1)]
 }
 
+/// How much the beam may round a drawing off to draw it faster, 0 to 1 (an item's
+/// "Smoothed %"). 0 = slow and sharp, as the show drew before v0.5: every vertex hit
+/// exactly, the full `corner_dwell` at every corner, never sped up. 1 = smooth and fast: an
+/// exact point only every `MAX_TURN_DEG` of bend, gentle corners dwelling less (with
+/// `corner_by_angle`), and heavy frames sped up as far as `max_speedup`. Between, each of the
+/// three goes part way.
+pub const SMOOTHEST: f32 = 1.0;
+
+/// How a frame is drawn: its lit step, and how far `smoothing` lets it round things off.
+#[derive(Clone, Copy)]
+struct Style {
+    step: f32,
+    smoothing: f32,
+}
+
+/// The frame for a drawing, at the configured beam speed (no refresh floor), fully smoothed.
+/// The show uses `optimize_for`; tests and cost measurements use this.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn optimize(drawing: &Drawing, cfg: &OptimizerConfig) -> Frame {
-    let mut paths: Vec<Polyline> = drawing.paths.iter().filter(|p| !p.points.is_empty()).cloned().collect();
-    if cfg.reorder {
-        paths = reorder(paths);
+    render(&plan(drawing, cfg), cfg, Style { step: cfg.max_lit_step, smoothing: SMOOTHEST })
+}
+
+/// The frame for a drawing sent at `pps`, smoothed by `smoothing` (0 to 1, see `SMOOTHEST`).
+/// A frame that would refresh slower than `min_refresh_hz` gets a faster beam, up to
+/// `max_speedup` when fully smoothed (none at 0).
+pub fn optimize_for(drawing: &Drawing, cfg: &OptimizerConfig, pps: u32, smoothing: f32) -> Frame {
+    optimize_planned(&plan(drawing, cfg), cfg, pps, smoothing)
+}
+
+/// As `optimize_for`, for strokes already put in order by `plan`.
+fn optimize_planned(paths: &[Polyline], cfg: &OptimizerConfig, pps: u32, smoothing: f32) -> Frame {
+    let smoothing = if smoothing.is_finite() { smoothing.clamp(0.0, SMOOTHEST) } else { SMOOTHEST };
+    let style = |speedup: f32| Style { step: cfg.max_lit_step * speedup, smoothing };
+    let frame = render(paths, cfg, style(1.0));
+    let max_speedup = 1.0 + (cfg.max_speedup - 1.0) * smoothing;
+    if cfg.min_refresh_hz <= 0.0 || max_speedup <= 1.0 {
+        return frame;
     }
+    let budget = (pps as f32 / cfg.min_refresh_hz) as usize;
+    if frame.len() <= budget {
+        return frame;
+    }
+    // Only the lit movement scales with the step; dwell and travel stay as they are. Each
+    // run rounds its point count up, so it can take another pass or two to get under.
+    let mut speedup = 1.0f32;
+    let mut best = frame;
+    for _ in 0..6 {
+        let moving = best.windows(2).filter(|w| w[1].is_lit() && w[0].pos.dist(w[1].pos) >= 1e-6).count().max(1);
+        let fixed = best.len().saturating_sub(moving);
+        let need = if budget > fixed { moving as f32 / (budget - fixed) as f32 } else { f32::MAX };
+        speedup = (speedup * need.max(1.02)).min(max_speedup);
+        best = render(paths, cfg, style(speedup));
+        if best.len() <= budget || speedup >= max_speedup {
+            break;
+        }
+    }
+    best
+}
+
+/// The refresh rate (pps ÷ frame points) each drawing would get at every size in `sizes`
+/// (× its own size) and smoothing in `smoothings`: `[smoothing][size]`, the slowest of the
+/// drawings (moments of a moving slide) in each cell. Exact, not modelled: every cell is
+/// the frame the show would send. Scaling doesn't change the stroke order, so each drawing
+/// is planned once; rows are shared among the cores, leaving one for the show.
+pub fn refresh_grid(drawings: &[Drawing], cfg: &OptimizerConfig, pps: u32, sizes: &[f32], smoothings: &[f32]) -> Vec<Vec<f32>> {
+    let planned: Vec<Vec<Polyline>> = drawings.iter().map(|d| plan(d, cfg)).collect();
+    let row = |smoothing: f32| -> Vec<f32> {
+        sizes
+            .iter()
+            .map(|&k| {
+                planned
+                    .iter()
+                    .map(|paths| {
+                        let scaled: Vec<Polyline> = if k == 1.0 { paths.clone() } else { Drawing { paths: paths.clone() }.scaled(k).paths };
+                        pps as f32 / optimize_planned(&scaled, cfg, pps, smoothing).len().max(1) as f32
+                    })
+                    .fold(f32::INFINITY, f32::min)
+            })
+            .collect()
+    };
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1)).min(smoothings.len().max(1));
+    let mut rows: Vec<Vec<f32>> = vec![Vec::new(); smoothings.len()];
+    std::thread::scope(|scope| {
+        for (w, chunk) in rows.chunks_mut(smoothings.len().div_ceil(workers).max(1)).enumerate() {
+            let first = w * smoothings.len().div_ceil(workers).max(1);
+            let row = &row;
+            scope.spawn(move || {
+                for (i, out) in chunk.iter_mut().enumerate() {
+                    *out = row(smoothings[first + i]);
+                }
+            });
+        }
+    });
+    rows
+}
+
+/// Where a frame's drawing starts: its first lit point (0 if it has none). Before it is
+/// the travel from the frame's own end, for when it loops; a fresh frame can skip it.
+pub fn entry(frame: &Frame) -> usize {
+    frame.iter().position(LaserPoint::is_lit).unwrap_or(0)
+}
+
+/// The strokes in the order they'll be drawn.
+fn plan(drawing: &Drawing, cfg: &OptimizerConfig) -> Vec<Polyline> {
+    let paths: Vec<Polyline> = drawing.paths.iter().filter(|p| !p.points.is_empty()).cloned().collect();
+    if cfg.reorder { reorder(paths) } else { paths }
+}
+
+/// Draws the planned strokes with lit points at most `style.step` apart.
+fn render(paths: &[Polyline], cfg: &OptimizerConfig, style: Style) -> Frame {
     let Some(last) = paths.last() else {
         return blank_frame(cfg);
     };
@@ -62,12 +180,53 @@ pub fn optimize(drawing: &Drawing, cfg: &OptimizerConfig) -> Frame {
     // The frame loops, so it begins by travelling from where the previous cycle ended.
     let mut cursor = last.end().unwrap();
     let mut out = Frame::new();
-    for path in &paths {
-        out.extend(travel(cursor, path.points[0], cfg));
-        draw(&mut out, path, cfg);
+    // The direction the beam was last moving lit, while it hasn't blanked since. At the
+    // top of the frame that's the last stroke's, when the loop closes without a jump (a
+    // lone circle, the meter's polygon): its seam is then a corner like any other.
+    let mut heading: Option<Vec2> = if cursor.dist(paths[0].points[0]) < JOIN_EPS { exit_dir(last) } else { None };
+    let n = paths.len();
+    for (i, path) in paths.iter().enumerate() {
+        if cursor.dist(path.points[0]) >= JOIN_EPS {
+            out.extend(travel(cursor, path.points[0], cfg));
+            heading = None;
+        }
+        let next_start = paths[(i + 1) % n].points[0];
+        let ends = Ends {
+            blank_before: heading.is_none(),
+            blank_after: path.end().unwrap().dist(next_start) >= JOIN_EPS,
+            heading,
+        };
+        heading = draw(&mut out, path, cfg, style, ends);
         cursor = path.end().unwrap();
     }
     out
+}
+
+/// The direction a stroke leaves its end in (for a closed one, round into its start).
+fn exit_dir(p: &Polyline) -> Option<Vec2> {
+    let end = p.end()?;
+    let before = if p.closed { p.points.iter().rev().find(|q| q.dist(end) >= 1e-6) } else { p.points.iter().rev().skip(1).find(|q| q.dist(end) >= 1e-6) };
+    before.map(|&b| (end - b) * (1.0 / b.dist(end)))
+}
+
+/// Strokes meeting closer than this are drawn as one: no blanking, no dwell between.
+const JOIN_EPS: f32 = 1e-4;
+/// Gentle bends add up: past this much turning since the last exact point, the next
+/// vertex is drawn exactly (without a dwell), so a tight curve keeps its shape. Fully
+/// smoothed, that is; less smoothing scales it down, to every vertex at 0. (30°
+/// measurably rounded tight curves through a model galvo; 15° tracks like the old
+/// point-per-vertex drawing did.)
+const MAX_TURN_DEG: f32 = 15.0;
+
+/// How a stroke meets what's around it.
+#[derive(Clone, Copy)]
+struct Ends {
+    /// It starts after blanked travel (else it carries on from the last stroke's end).
+    blank_before: bool,
+    /// It's followed by blanked travel.
+    blank_after: bool,
+    /// The direction the beam arrives in, when it carries on from the last stroke.
+    heading: Option<Vec2>,
 }
 
 /// Shortens travel between strokes: greedy nearest-neighbour, then 2-opt.
@@ -110,8 +269,8 @@ fn nearest_neighbour(mut remaining: Vec<Polyline>) -> Vec<Polyline> {
         let mut path = remaining.swap_remove(best.0);
         match best.2 {
             Entry::Forward => {}
-            Entry::Reverse => path.points.reverse(),
-            Entry::Rotate(k) => path.points.rotate_left(k),
+            Entry::Reverse => path.reverse(),
+            Entry::Rotate(k) => path.rotate_left(k),
         }
         cursor = path.end().unwrap();
         out.push(path);
@@ -156,9 +315,9 @@ fn two_opt(paths: &mut [Polyline]) {
 
 /// Traces the same stroke backwards. A closed stroke keeps its starting vertex.
 fn reverse_direction(p: &mut Polyline) {
-    p.points.reverse();
+    p.reverse();
     if p.closed {
-        p.points.rotate_right(1);
+        p.rotate_right(1);
     }
 }
 
@@ -194,46 +353,149 @@ pub fn travel(from: Vec2, to: Vec2, cfg: &OptimizerConfig) -> Vec<LaserPoint> {
     out
 }
 
-fn draw(out: &mut Frame, path: &Polyline, cfg: &OptimizerConfig) {
-    let mut pts = path.points.clone();
+/// Draws one stroke lit. Points are spaced evenly along it, at most `style.step` apart,
+/// whatever its vertices: dense vertices (small text, flattened curves) cost no extra
+/// points. Corners (turns past `corner_angle_deg`) are hit exactly and dwelt on; gentle
+/// bends are hit exactly once they add up to `MAX_TURN_DEG` (scaled by the smoothing), so
+/// curves stay curves. Start
+/// and end dwell only where the beam blanks. Returns the direction it leaves in.
+fn draw(out: &mut Frame, path: &Polyline, cfg: &OptimizerConfig, style: Style, ends: Ends) -> Option<Vec2> {
+    // The vertices (repeats dropped), and the extra points to hold at each (`holds`).
+    let mut pts: Vec<Vec2> = Vec::with_capacity(path.points.len() + 1);
+    let mut held: Vec<usize> = Vec::with_capacity(path.points.len() + 1);
+    for (i, &p) in path.points.iter().enumerate() {
+        if pts.last().is_none_or(|q: &Vec2| q.dist(p) >= 1e-6) {
+            pts.push(p);
+            held.push(0);
+        }
+        let extra: usize = path.holds.iter().filter(|h| h.0 == i).map(|h| h.1 as usize).sum();
+        *held.last_mut().unwrap() += extra;
+    }
     if path.closed && pts.len() > 1 {
-        pts.push(pts[0]);
+        if pts[0].dist(*pts.last().unwrap()) < 1e-6 {
+            pts.pop();
+            let extra = held.pop().unwrap_or(0);
+            held[0] += extra;
+        }
+        if pts.len() > 1 {
+            // Round to the start again; its hold was had on the way out.
+            pts.push(pts[0]);
+            held.push(0);
+        }
     }
     let lit = |p: Vec2| LaserPoint::lit(p, path.intensity);
+    if pts.len() == 1 {
+        // A dot: held, so it shows.
+        out.extend(std::iter::repeat_n(lit(pts[0]), (cfg.start_dwell + cfg.end_dwell).max(1) + held[0]));
+        return None;
+    }
     let corner_cos = cfg.corner_angle_deg.to_radians().cos();
+    // Unsmoothed, any bend at all (beyond rounding error) makes the next vertex exact.
+    let soft_cos = if style.smoothing > 0.0 { (MAX_TURN_DEG * style.smoothing).to_radians().cos() } else { 1.0 - 1e-6 };
+    let dir = |a: Vec2, b: Vec2| (b - a) * (1.0 / a.dist(b));
 
-    out.extend(std::iter::repeat_n(lit(pts[0]), cfg.start_dwell));
+    if ends.blank_before {
+        out.extend(std::iter::repeat_n(lit(pts[0]), cfg.start_dwell));
+    } else if let Some(h) = ends.heading {
+        // Carrying on from the last stroke: its end is a corner like any other.
+        corner(out, h, dir(pts[0], pts[1]), corner_cos, cfg, style, lit(pts[0]));
+    }
+    out.extend(std::iter::repeat_n(lit(pts[0]), held[0]));
+
+    // Runs between exact points; each is spaced evenly. A run ends at a corner, or where
+    // the path has turned `MAX_TURN_DEG` from the direction the run set out in.
+    let mut run: Vec<Vec2> = vec![pts[0]];
+    let mut run_dir = dir(pts[0], pts[1]);
     for w in 1..pts.len() {
         let (a, b) = (pts[w - 1], pts[w]);
-        let n = (a.dist(b) / cfg.max_lit_step).ceil().max(1.0) as usize;
-        for k in 1..=n {
-            out.push(lit(a.lerp(b, k as f32 / n as f32)));
-        }
-
-        let next = if w + 1 < pts.len() {
-            Some(pts[w + 1])
-        } else if path.closed {
-            pts.get(1).copied()
-        } else {
-            None
+        run.push(b);
+        // A closed stroke's seam is the next stroke's business: a corner with whatever
+        // carries on from it, or the end dwell before blanking.
+        let next = pts.get(w + 1).copied();
+        let in_dir = dir(a, b);
+        let (hard, soft) = match next {
+            Some(c) => {
+                let out_dir = dir(b, c);
+                let cos = in_dir.x * out_dir.x + in_dir.y * out_dir.y;
+                (cos < corner_cos, run_dir.x * out_dir.x + run_dir.y * out_dir.y < soft_cos)
+            }
+            None => (false, false),
         };
-        if let Some(c) = next {
-            if is_corner(a, b, c, corner_cos) {
-                out.extend(std::iter::repeat_n(lit(b), cfg.corner_dwell));
+        let last = w + 1 == pts.len();
+        if hard || soft || last || held[w] > 0 {
+            spaced(out, &run, style.step, lit);
+            if hard {
+                corner(out, in_dir, dir(b, next.unwrap()), corner_cos, cfg, style, lit(b));
+            }
+            out.extend(std::iter::repeat_n(lit(b), held[w]));
+            run.clear();
+            run.push(b);
+            if let Some(c) = next {
+                run_dir = dir(b, c);
             }
         }
     }
-    out.extend(std::iter::repeat_n(lit(*pts.last().unwrap()), cfg.end_dwell));
+    let leave = dir(pts[pts.len() - 2], pts[pts.len() - 1]);
+    if ends.blank_after {
+        // A closed stroke's seam is a corner too, though the beam leaves it blanked: the
+        // mirrors need its dwell to get round it before the laser goes off.
+        if path.closed {
+            corner(out, leave, dir(pts[0], pts[1]), corner_cos, cfg, style, lit(pts[0]));
+        }
+        out.extend(std::iter::repeat_n(lit(*pts.last().unwrap()), cfg.end_dwell));
+    }
+    Some(leave)
 }
 
-fn is_corner(a: Vec2, b: Vec2, c: Vec2, corner_cos: f32) -> bool {
-    let (u, v) = (b - a, c - b);
-    let (lu, lv) = (u.len(), v.len());
-    if lu < 1e-6 || lv < 1e-6 {
-        return false;
+/// Points along `run` (its first point already drawn), evenly spaced at most `step` apart,
+/// the last exactly on its end.
+fn spaced(out: &mut Frame, run: &[Vec2], step: f32, lit: impl Fn(Vec2) -> LaserPoint) {
+    let length: f32 = run.windows(2).map(|w| w[0].dist(w[1])).sum();
+    let n = (length / step).ceil().max(1.0) as usize;
+    let gap = length / n as f32;
+    let (mut seg, mut at) = (0usize, 0.0f32); // segment, and distance along it
+    for _ in 1..n {
+        let mut want = gap;
+        // Walk `want` further along the run.
+        loop {
+            let len = run[seg].dist(run[seg + 1]);
+            if at + want <= len || seg + 2 == run.len() {
+                at = (at + want).min(len);
+                break;
+            }
+            want -= len - at;
+            at = 0.0;
+            seg += 1;
+        }
+        let len = run[seg].dist(run[seg + 1]).max(1e-9);
+        out.push(lit(run[seg].lerp(run[seg + 1], at / len)));
     }
-    (u.x * v.x + u.y * v.y) / (lu * lv) < corner_cos
+    out.push(lit(*run.last().unwrap()));
 }
+
+/// The dwell at a corner from direction `u` to `v` (unit vectors), if it is one.
+fn corner(out: &mut Frame, u: Vec2, v: Vec2, corner_cos: f32, cfg: &OptimizerConfig, style: Style, at: LaserPoint) {
+    let cos = (u.x * v.x + u.y * v.y).clamp(-1.0, 1.0);
+    if cos >= corner_cos {
+        return;
+    }
+    let n = if cfg.corner_by_angle {
+        // sin(θ/2) = √((1 − cos θ) / 2): 1 for a hairpin, 0.71 at 90°, 0.3 at 35°. Rounded
+        // up: measured through a model galvo, rounding to nearest cost too much accuracy.
+        // Less smoothing moves every corner towards the full dwell.
+        let half_sin = ((1.0 - cos) / 2.0).sqrt();
+        let share = half_sin + (1.0 - style.smoothing) * (1.0 - half_sin);
+        ((cfg.corner_dwell as f32 * share).ceil() as usize).max(1)
+    } else {
+        cfg.corner_dwell
+    };
+    out.extend(std::iter::repeat_n(at, n));
+}
+
+#[cfg(test)]
+mod legacy;
+#[cfg(test)]
+mod report;
 
 #[cfg(test)]
 mod tests {
@@ -319,6 +581,184 @@ mod tests {
         let sq = square();
         let out = reorder(vec![a, sq]);
         assert_eq!(out[1].points[0], Vec2::new(0.5, 0.5));
+    }
+
+    fn circle(r: f32, n: usize) -> Polyline {
+        Polyline::closed((0..n).map(|i| Vec2::new(r, 0.0).rotate(std::f32::consts::TAU * i as f32 / n as f32)).collect())
+    }
+
+    #[test]
+    fn dense_vertices_cost_no_extra_points() {
+        let cfg = OptimizerConfig::default();
+        // The same circle with 40 and 2000 vertices: points by length, not by vertex.
+        let coarse = optimize(&Drawing { paths: vec![circle(0.3, 40)] }, &cfg);
+        let fine = optimize(&Drawing { paths: vec![circle(0.3, 2000)] }, &cfg);
+        let around = (std::f32::consts::TAU * 0.3 / cfg.max_lit_step).ceil() as usize;
+        assert!(fine.len() <= around + 12, "{} points for a circle needing ~{around}", fine.len());
+        assert!(fine.len().abs_diff(coarse.len()) <= 12, "{} vs {}", fine.len(), coarse.len());
+        // Even spacing, never over the step.
+        for w in fine.windows(2) {
+            assert!(w[0].pos.dist(w[1].pos) <= cfg.max_lit_step + 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_tight_curve_keeps_its_shape() {
+        // A tiny circle shorter than a few steps still gets a point every 30 degrees.
+        let cfg = OptimizerConfig::default();
+        let f = optimize(&Drawing { paths: vec![circle(0.02, 64)] }, &cfg);
+        // Consecutive points never more than about MAX_TURN_DEG (and a vertex) apart round it.
+        for w in f.windows(2) {
+            let (a, b) = (w[0].pos, w[1].pos);
+            let turn = (a.x * b.x + a.y * b.y) / (a.len() * b.len());
+            assert!(turn.clamp(-1.0, 1.0).acos().to_degrees() <= MAX_TURN_DEG + 6.0, "{:?}", f);
+        }
+        assert!(f.len() >= 10, "{} points", f.len());
+    }
+
+    #[test]
+    fn strokes_that_meet_carry_on_without_stopping() {
+        let cfg = OptimizerConfig::default();
+        // Two halves of a straight line, and of a right angle.
+        let (a, m, b, c) = (Vec2::new(-0.5, 0.0), Vec2::new(0.0, 0.0), Vec2::new(0.5, 0.0), Vec2::new(0.0, 0.5));
+        let held_at = |f: &Frame, p: Vec2| f.iter().filter(|q| q.is_lit() && q.pos.dist(p) < 1e-6).count();
+        let straight = optimize(&Drawing { paths: vec![Polyline::open(vec![a, m]), Polyline::open(vec![m, b])] }, &cfg);
+        assert_eq!(held_at(&straight, m), 1, "no stop where a line continues");
+        let bent = optimize(&Drawing { paths: vec![Polyline::open(vec![a, m]), Polyline::open(vec![m, c])] }, &cfg);
+        assert_eq!(held_at(&bent, m), 1 + 3, "a right angle where they meet gets its corner dwell, no more");
+        // No blanking between them either: one lit run.
+        let lit_run = straight.iter().skip_while(|p| !p.is_lit()).take_while(|p| p.is_lit()).count();
+        assert_eq!(lit_run, straight.iter().filter(|p| p.is_lit()).count());
+    }
+
+    #[test]
+    fn corners_dwell_by_how_sharply_they_turn() {
+        let cfg = OptimizerConfig::default();
+        let held = |deg: f32, cfg: &OptimizerConfig| {
+            let turn = Vec2::new(0.5, 0.0).rotate(deg.to_radians()); // the beam turns by `deg`
+            let f = optimize(&Drawing { paths: vec![Polyline::open(vec![Vec2::new(-0.5, 0.0), Vec2::ZERO, turn])] }, cfg);
+            f.iter().filter(|q| q.is_lit() && q.pos.dist(Vec2::ZERO) < 1e-6).count() - 1
+        };
+        assert_eq!(held(20.0, &cfg), 0, "under the corner angle: none");
+        assert_eq!(held(38.0, &cfg), 1);
+        assert_eq!(held(60.0, &cfg), 2);
+        assert_eq!(held(90.0, &cfg), 3, "rounded up: a right angle keeps the full dwell");
+        assert_eq!(held(180.0, &cfg), 3, "a hairpin: the full corner_dwell");
+        let flat = OptimizerConfig { corner_by_angle: false, ..cfg.clone() };
+        assert_eq!(held(38.0, &flat), 3);
+    }
+
+    #[test]
+    fn a_heavy_frame_speeds_up_to_the_refresh_floor_and_no_further() {
+        let cfg = OptimizerConfig::default();
+        let pps = 20_000;
+        // Light: untouched.
+        let light = Drawing { paths: vec![circle(0.3, 64)] };
+        assert_eq!(optimize_for(&light, &cfg, pps, SMOOTHEST), optimize(&light, &cfg));
+        // Heavy (about 20 Hz as drawn): brought to the 30 Hz floor.
+        let heavy = Drawing { paths: (0..6).map(|i| circle(0.15 + 0.12 * i as f32, 64)).collect() };
+        let slow = optimize(&heavy, &cfg).len();
+        let budget = (pps as f32 / cfg.min_refresh_hz) as usize;
+        assert!(slow > budget, "{slow}");
+        let fast = optimize_for(&heavy, &cfg, pps, SMOOTHEST);
+        assert!(fast.len() <= budget, "{} > {budget}", fast.len());
+        for w in fast.windows(2) {
+            assert!(!w[1].is_lit() || w[0].pos.dist(w[1].pos) <= cfg.max_lit_step * cfg.max_speedup + 1e-5);
+        }
+        // Far too heavy: capped at max_speedup, however slow it stays.
+        let huge = Drawing { paths: (0..40).map(|i| circle(0.05 + 0.02 * i as f32, 64)).collect() };
+        let capped = optimize_for(&huge, &cfg, pps, SMOOTHEST);
+        let cap = optimize(&huge, &OptimizerConfig { max_lit_step: cfg.max_lit_step * cfg.max_speedup, ..cfg.clone() });
+        assert_eq!(capped.len(), cap.len());
+        // Off.
+        let off = OptimizerConfig { min_refresh_hz: 0.0, ..cfg.clone() };
+        assert_eq!(optimize_for(&heavy, &off, pps, SMOOTHEST).len(), slow);
+    }
+
+    #[test]
+    fn smoothing_trades_sharpness_for_points() {
+        let cfg = OptimizerConfig::default();
+        let pps = 20_000;
+        let lit_at = |f: &Frame, p: Vec2| f.iter().filter(|q| q.is_lit() && q.pos.dist(p) < 1e-6).count();
+        // A gentle zig-zag: each vertex bends 8°, under the corner angle and under 15°.
+        let zig: Vec<Vec2> = (0..=20).map(|i| Vec2::new(-0.8 + 0.08 * i as f32, if i % 2 == 0 { 0.0 } else { 0.0028 })).collect();
+        let line = Drawing { paths: vec![Polyline::open(zig.clone())] };
+        let sharp = optimize_for(&line, &cfg, pps, 0.0);
+        let smooth = optimize_for(&line, &cfg, pps, SMOOTHEST);
+        assert!(zig[1..20].iter().all(|&v| lit_at(&sharp, v) >= 1), "unsmoothed: every vertex hit exactly");
+        assert!(zig[1..20].iter().any(|&v| lit_at(&smooth, v) == 0), "smoothed: gentle vertices passed between points");
+        assert_eq!(smooth, optimize(&line, &cfg), "fully smoothed is the default drawing");
+
+        // Corners: unsmoothed, every one gets the full dwell; half way, half way there.
+        let held = |deg: f32, s: f32| {
+            let turn = Vec2::new(0.5, 0.0).rotate(deg.to_radians());
+            let f = optimize_for(&Drawing { paths: vec![Polyline::open(vec![Vec2::new(-0.5, 0.0), Vec2::ZERO, turn])] }, &cfg, pps, s);
+            lit_at(&f, Vec2::ZERO) - 1
+        };
+        assert_eq!((held(38.0, 0.0), held(38.0, 0.5), held(38.0, 1.0)), (3, 2, 1));
+        assert_eq!((held(180.0, 0.0), held(180.0, 1.0)), (3, 3));
+
+        // Heavy frames: sped up only as far as the smoothing allows.
+        let heavy = Drawing { paths: (0..40).map(|i| circle(0.05 + 0.02 * i as f32, 64)).collect() };
+        let max_step = |f: &Frame| f.windows(2).filter(|w| w[0].is_lit() && w[1].is_lit()).map(|w| w[0].pos.dist(w[1].pos)).fold(0.0, f32::max);
+        assert!(max_step(&optimize_for(&heavy, &cfg, pps, 0.0)) <= cfg.max_lit_step + 1e-5, "unsmoothed: never sped up");
+        let half = max_step(&optimize_for(&heavy, &cfg, pps, 0.5));
+        assert!(half > cfg.max_lit_step * 1.2 && half <= cfg.max_lit_step * 1.5 + 1e-5, "{half}");
+        let (s0, s5, s1) = (optimize_for(&heavy, &cfg, pps, 0.0).len(), optimize_for(&heavy, &cfg, pps, 0.5).len(), optimize_for(&heavy, &cfg, pps, 1.0).len());
+        assert!(s0 > s5 && s5 > s1, "{s0} {s5} {s1}");
+    }
+
+    #[test]
+    fn refresh_grid_cells_are_the_frames_the_show_would_send() {
+        let cfg = OptimizerConfig::default();
+        let pps = 20_000;
+        // Two moments of a slide: the grid keeps the slower one in each cell.
+        let light = Drawing { paths: vec![square(), circle(0.2, 48)] };
+        let heavy = Drawing { paths: (0..30).map(|i| circle(0.05 + 0.02 * i as f32, 64)).collect() };
+        let (sizes, smoothings) = ([0.5, 1.0, 1.5], [0.0, 0.5, 1.0]);
+        let grid = refresh_grid(&[light.clone(), heavy.clone()], &cfg, pps, &sizes, &smoothings);
+        assert_eq!((grid.len(), grid[0].len()), (3, 3));
+        for (r, &s) in smoothings.iter().enumerate() {
+            for (c, &k) in sizes.iter().enumerate() {
+                let hz = |d: &Drawing| pps as f32 / optimize_for(&d.clone().scaled(k), &cfg, pps, s).len() as f32;
+                assert_eq!(grid[r][c], hz(&light).min(hz(&heavy)), "size {k}, smoothing {s}");
+            }
+        }
+        // Bigger is slower; smoother is faster.
+        assert!(grid[1][0] > grid[1][2] && grid[2][1] > grid[0][1], "{grid:?}");
+    }
+
+    #[test]
+    fn holds_rest_the_beam_on_their_vertex_wherever_the_stroke_is_turned() {
+        let cfg = OptimizerConfig::default();
+        let mid = Vec2::new(0.013, 0.0); // not where even spacing would put a point
+        let mut line = Polyline::open(vec![Vec2::new(-0.5, 0.0), mid, Vec2::new(0.5, 0.0)]);
+        line.holds.push((1, 9));
+        let at_mid = |f: &Frame| f.iter().filter(|p| p.is_lit() && p.pos.dist(mid) < 1e-6).count();
+        let f = optimize(&Drawing { paths: vec![line.clone()] }, &cfg);
+        assert_eq!(at_mid(&f), 1 + 9, "hit exactly, then held");
+        // Reversed, or in a closed loop rotated to start elsewhere, the hold stays put.
+        line.reverse();
+        assert_eq!(line.holds, [(1, 9)]);
+        let mut sq = square();
+        sq.holds.push((2, 5));
+        let corner = sq.points[2];
+        sq.rotate_left(3);
+        assert_eq!(sq.points[sq.holds[0].0], corner);
+        let f = optimize(&Drawing { paths: vec![sq] }, &cfg);
+        let held = f.iter().filter(|p| p.pos.dist(corner) < 1e-6).count();
+        assert!(held > 5, "hit, then held 5 more: {held}");
+    }
+
+    #[test]
+    fn a_frame_enters_at_its_first_lit_point() {
+        let cfg = OptimizerConfig::default();
+        let a = Polyline::open(vec![Vec2::new(-0.9, 0.0), Vec2::new(-0.5, 0.0)]);
+        let b = Polyline::open(vec![Vec2::new(0.5, 0.0), Vec2::new(0.9, 0.0)]);
+        let f = optimize(&Drawing { paths: vec![a, b] }, &cfg);
+        let e = entry(&f);
+        assert!(e > 0 && f[e].is_lit() && f[..e].iter().all(|p| !p.is_lit()));
+        assert_eq!(entry(&blank_frame(&cfg)), 0);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The API slide: one value from a web API's answer, in a line of text. The fetching is
+//! The API slide: values from a web API's answer, in lines of text. The fetching is
 //! done in the background (`crate::fetch`); this picks the value and draws it, live.
 
 use std::sync::Arc;
@@ -8,18 +8,40 @@ use anyhow::bail;
 use serde::{Deserialize, Serialize};
 
 use super::live::BlockCache;
+use super::text::Text;
 use super::{Source, TextConfig};
-use crate::fetch::{redacted, Fetcher, Reading, Request};
+use crate::fetch::{redacted, Fetcher, Reading, Request, VALUE_MAX};
 use crate::font::FontName;
 use crate::geom::Drawing;
 use crate::show::{clean_text, TEXT_MAX};
 
-/// Where the value goes in the text.
+/// Where the first value goes in the text; `{1}` is the same, `{2}` the next.
 pub const PLACEHOLDER: &str = "{}";
+/// Values one slide takes besides the first.
+pub const MORE_MAX: usize = 7;
 pub const MAX_HEADERS: usize = 8;
 pub const URL_MAX: usize = 2000;
 pub const PATH_MAX: usize = 200;
 pub const EVERY_RANGE: std::ops::RangeInclusive<u32> = 15..=86_400;
+
+/// Another value from the same answer.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pick {
+    pub path: String,
+    pub decimals: Option<u8>,
+}
+
+impl Pick {
+    fn cleaned(&self) -> anyhow::Result<Self> {
+        let path = self.path.trim().to_string();
+        if path.chars().count() > PATH_MAX || path.chars().any(char::is_control) {
+            bail!("the path is too long, or has control characters");
+        }
+        crate::fetch::check_path(&path).map_err(anyhow::Error::msg)?;
+        Ok(Self { path, decimals: self.decimals.map(|d| d.min(6)) })
+    }
+}
 
 /// An API item's settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,13 +52,19 @@ pub struct ApiItem {
     /// `Name: value` lines sent with it, e.g. an API key.
     pub headers: Vec<String>,
     /// The value in the answer: `current.temperature_2m`, `data[0].name`, `list[-1].x`;
-    /// empty for the whole answer (a plain-text one's first line).
+    /// `list[*].x` for every entry's; empty for the whole answer (a plain-text one's first line).
     pub path: String,
+    /// More values, `{2}`, `{3}`, … in the text.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<Pick>,
     /// The words around it, `{}` standing for the value; | or a new line starts a line.
-    /// With no `{}`, the value gets a line of its own under the text.
+    /// With no `{}` or `{1}`, `{2}`, …, the values get a line each under the text.
     pub text: String,
     /// Rounds a number to this many decimals.
     pub decimals: Option<u8>,
+    /// Scrolls it across once instead, for text too long to stand still (a headline).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scroll: bool,
     /// How often to fetch it.
     pub every_seconds: u32,
     /// "laser" or "hershey"; unset = `[text] font`.
@@ -45,7 +73,7 @@ pub struct ApiItem {
 
 impl Default for ApiItem {
     fn default() -> Self {
-        Self { url: String::new(), headers: Vec::new(), path: String::new(), text: PLACEHOLDER.into(), decimals: None, every_seconds: 300, font: None }
+        Self { url: String::new(), headers: Vec::new(), path: String::new(), more: Vec::new(), text: PLACEHOLDER.into(), decimals: None, scroll: false, every_seconds: 300, font: None }
     }
 }
 
@@ -54,13 +82,13 @@ impl ApiItem {
     pub fn cleaned(mut self) -> anyhow::Result<Self> {
         let (url, headers) = clean_request(&self.url, &self.headers)?;
         (self.url, self.headers) = (url, headers);
-        self.path = self.path.trim().to_string();
-        if self.path.chars().count() > PATH_MAX || self.path.chars().any(char::is_control) {
-            bail!("the path is too long, or has control characters");
+        let first = Pick { path: self.path, decimals: self.decimals }.cleaned()?;
+        (self.path, self.decimals) = (first.path, first.decimals);
+        if self.more.len() > MORE_MAX {
+            bail!("a slide takes {} values at most", MORE_MAX + 1);
         }
-        crate::fetch::check_path(&self.path).map_err(anyhow::Error::msg)?;
+        self.more = self.more.iter().map(Pick::cleaned).collect::<anyhow::Result<_>>()?;
         self.text = if self.text.trim().is_empty() { PLACEHOLDER.into() } else { clean_text(&self.text, TEXT_MAX, true, "text")? };
-        self.decimals = self.decimals.map(|d| d.min(6));
         self.every_seconds = self.every_seconds.clamp(*EVERY_RANGE.start(), *EVERY_RANGE.end());
         Ok(self)
     }
@@ -72,23 +100,24 @@ impl ApiItem {
     /// For the playlist: the host and what's picked, no keys.
     pub fn title(&self) -> String {
         let host = redacted(&self.url).split("://").nth(1).unwrap_or(&self.url).split('/').next().unwrap_or("");
-        if self.path.is_empty() { format!("api {host}") } else { format!("api {host}: {}", self.path) }
+        let more = if self.more.is_empty() { String::new() } else { format!(" +{}", self.more.len()) };
+        if self.path.is_empty() { format!("api {host}{more}") } else { format!("api {host}: {}{more}", self.path) }
     }
 
-    /// The lines to draw for a reading.
-    pub fn lines(&self, reading: &Reading) -> Vec<String> {
-        let value = match reading {
-            Reading::Value(v) => v.clone(),
-            Reading::Waiting => return vec!["LOADING".into()],
-            Reading::Failed(_) => return vec!["NO DATA".into()],
-        };
-        let mut lines: Vec<String> = self.text.split(['\n', '|']).map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
-        if lines.iter().any(|l| l.contains(PLACEHOLDER)) {
-            for l in &mut lines {
-                *l = l.replace(PLACEHOLDER, &value);
-            }
-        } else {
-            lines.push(value);
+    /// The lines to draw for the values' readings, the first value's first.
+    pub fn lines(&self, readings: &[Reading]) -> Vec<String> {
+        if readings.iter().all(|r| *r == Reading::Waiting) {
+            return vec!["LOADING".into()];
+        }
+        if !readings.iter().any(|r| matches!(r, Reading::Value(_))) {
+            return vec!["NO DATA".into()];
+        }
+        // One value missing from a good answer doesn't take the others down.
+        let values: Vec<&str> = readings.iter().map(|r| if let Reading::Value(v) = r { v } else { "-" }).collect();
+        let mut used = false;
+        let mut lines: Vec<String> = self.text.split(['\n', '|']).map(|l| fill(l.trim(), &values, &mut used)).collect();
+        if !used {
+            lines.extend(values.iter().map(|v| v.to_string()));
         }
         lines.retain(|l| !l.trim().is_empty());
         if lines.is_empty() {
@@ -96,6 +125,33 @@ impl ApiItem {
         }
         lines
     }
+}
+
+/// `text` with `{}`, `{1}`, `{2}`, … replaced, in one pass: a value that itself has `{2}` in
+/// it stays as it came. A number past the last value is left as typed.
+fn fill(text: &str, values: &[&str], used: &mut bool) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let value = rest[open..].find('}').and_then(|n| {
+            let n_text = &rest[open + 1..open + n];
+            let i = if n_text.is_empty() { 1 } else { n_text.parse::<usize>().ok()? };
+            Some((values.get(i.checked_sub(1)?)?, open + n + 1))
+        });
+        match value {
+            Some((v, end)) => {
+                out.push_str(&rest[..open]);
+                out.push_str(v);
+                *used = true;
+                rest = &rest[end..];
+            }
+            None => {
+                out.push_str(&rest[..=open]);
+                rest = &rest[open + 1..];
+            }
+        }
+    }
+    out + rest
 }
 
 /// A request's URL and headers, checked: http or https only, `Name: value` headers.
@@ -127,18 +183,27 @@ pub struct Api {
     fetcher: Option<Arc<Fetcher>>,
     cfg: TextConfig,
     cache: BlockCache,
+    /// A scrolling slide's text, as it was when the slide came up: changing it mid-pass would
+    /// make it jump.
+    marquee: Option<Text>,
 }
 
 impl Api {
     pub fn new(item: &ApiItem, fetcher: Option<Arc<Fetcher>>, cfg: &TextConfig) -> Self {
-        Self { item: item.clone(), fetcher, cfg: cfg.clone(), cache: BlockCache::default() }
+        let mut api = Self { item: item.clone(), fetcher, cfg: cfg.clone(), cache: BlockCache::default(), marquee: None };
+        if item.scroll {
+            let text: String = api.item.lines(&api.readings()).join("   ").chars().take(TEXT_MAX).collect();
+            api.marquee = Some(Text::new(&text, true, cfg));
+        }
+        api
     }
 
-    fn reading(&self) -> Reading {
-        match &self.fetcher {
-            Some(f) => f.reading(&self.item.request(), &self.item.path, self.item.decimals),
-            None => Reading::Waiting,
-        }
+    fn readings(&self) -> Vec<Reading> {
+        let max = if self.item.scroll { TEXT_MAX } else { VALUE_MAX };
+        let first = (&self.item.path, self.item.decimals);
+        let picks = std::iter::once(first).chain(self.item.more.iter().map(|p| (&p.path, p.decimals)));
+        let req = self.item.request();
+        picks.map(|(path, decimals)| self.fetcher.as_ref().map_or(Reading::Waiting, |f| f.reading(&req, path, decimals, max))).collect()
     }
 }
 
@@ -147,9 +212,20 @@ impl Source for Api {
         self.item.title()
     }
 
-    fn drawing(&mut self, _t: Duration) -> Drawing {
-        let lines = self.item.lines(&self.reading());
+    fn drawing(&mut self, t: Duration) -> Drawing {
+        if let Some(m) = &mut self.marquee {
+            return m.drawing(t);
+        }
+        let lines = self.item.lines(&self.readings());
         self.cache.get(lines, &self.cfg)
+    }
+
+    fn finished(&self, t: Duration) -> bool {
+        self.marquee.as_ref().is_some_and(|m| m.finished(t))
+    }
+
+    fn duration(&self) -> Option<Duration> {
+        self.marquee.as_ref().and_then(|m| m.duration())
     }
 }
 
@@ -163,12 +239,35 @@ mod tests {
     fn text_wraps_the_value_or_puts_it_under() {
         let v = Reading::Value("21".into());
         let item = |text: &str| ApiItem { text: text.into(), ..Default::default() };
-        assert_eq!(item("{}").lines(&v), ["21"]);
-        assert_eq!(item("TEMP {}F").lines(&v), ["TEMP 21F"]);
-        assert_eq!(item("OUTSIDE|{} F").lines(&v), ["OUTSIDE", "21 F"]);
-        assert_eq!(item("FOXES FOUND").lines(&v), ["FOXES FOUND", "21"]);
-        assert_eq!(item("X").lines(&Reading::Waiting), ["LOADING"]);
-        assert_eq!(item("X").lines(&Reading::Failed("404".into())), ["NO DATA"]);
+        assert_eq!(item("{}").lines(std::slice::from_ref(&v)), ["21"]);
+        assert_eq!(item("TEMP {}F").lines(std::slice::from_ref(&v)), ["TEMP 21F"]);
+        assert_eq!(item("OUTSIDE|{} F").lines(std::slice::from_ref(&v)), ["OUTSIDE", "21 F"]);
+        assert_eq!(item("FOXES FOUND").lines(std::slice::from_ref(&v)), ["FOXES FOUND", "21"]);
+        assert_eq!(item("X").lines(&[Reading::Waiting]), ["LOADING"]);
+        assert_eq!(item("X").lines(&[Reading::Failed("404".into())]), ["NO DATA"]);
+    }
+
+    #[test]
+    fn several_values_go_where_the_text_says() {
+        let v = |s: &str| Reading::Value(s.into());
+        let item = |text: &str| ApiItem { text: text.into(), more: vec![Pick::default()], ..Default::default() };
+        assert_eq!(item("KP {1}|FLUX {2}").lines(&[v("3"), v("92")]), ["KP 3", "FLUX 92"]);
+        assert_eq!(item("{2} {}").lines(&[v("{2}"), v("b")]), ["b {2}"], "values aren't filled again");
+        assert_eq!(item("SUN").lines(&[v("3"), v("92")]), ["SUN", "3", "92"]);
+        assert_eq!(item("{} {2} {9} {x").lines(&[v("3"), Reading::Failed("gone".into())]), ["3 - {9} {x"]);
+    }
+
+    #[test]
+    fn a_scrolling_slide_runs_one_pass_of_long_text() {
+        let item = ApiItem { url: "https://a.example/".into(), path: "[*].t".into(), scroll: true, ..Default::default() };
+        let f = Arc::new(Fetcher::default());
+        f.record(&item.request(), &Ok(Body::Json(json!([{"t": "a headline much longer than forty characters is"}, {"t": "two"}]))));
+        let s = Api::new(&item, Some(f), &TextConfig::default());
+        let d = s.duration().unwrap();
+        assert!(d > Duration::from_secs(10) && s.finished(d) && !s.finished(d / 2), "{d:?}");
+        // Items saved before these fields existed still load.
+        let old: ApiItem = serde_json::from_str(r#"{"url": "https://a.example/", "path": "a", "text": "{}"}"#).unwrap();
+        assert!(!old.scroll && old.more.is_empty());
     }
 
     #[test]
@@ -190,7 +289,7 @@ mod tests {
         let f = Arc::new(Fetcher::default());
         f.record(&item.request(), &Ok(Body::Json(json!({"a": 7}))));
         let mut s = Api::new(&item, Some(f), &TextConfig::default());
-        assert_eq!(s.item.lines(&s.reading()), ["A 7"]);
+        assert_eq!(s.item.lines(&s.readings()), ["A 7"]);
         assert!(!s.drawing(Duration::ZERO).paths.is_empty());
     }
 }

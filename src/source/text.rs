@@ -24,7 +24,8 @@ pub struct TextConfig {
     /// Smallest capital height still readable on the wall. Leaderboard lines that would
     /// have to shrink below this to fit scroll instead.
     pub min_height: f32,
-    /// "hershey" (default) or "laser": capitals only, quicker to scan.
+    /// "hershey" (default), "laser" (capitals only, quicker to scan) or "script" (cursive:
+    /// a word to a stroke, so hardly any blanking).
     pub font: crate::font::FontName,
 }
 

@@ -474,7 +474,7 @@ mod tests {
         let entries = names.iter().map(|&(n, s)| Entry { name: n.into(), score: s }).collect();
         store
             .update(|s| {
-                s.boards = vec![Board { id: "b".into(), title: "SCORES".into(), ascending: false, unit: " PTS".into(), entries }];
+                s.boards = vec![Board { id: "b".into(), title: "SCORES".into(), ascending: false, unit: " PTS".into(), entries, feed: None }];
                 Ok(())
             })
             .unwrap();

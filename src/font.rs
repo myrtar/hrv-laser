@@ -1,9 +1,11 @@
-//! Single-stroke fonts: Hershey Roman Simplex, and our own laser font. Each glyph is a
-//! handful of open polylines, which is what a laser wants: outline fonts would trace every
-//! letter twice.
+//! Single-stroke fonts: Hershey Roman Simplex, our own laser font, and a cursive made from
+//! Hershey Script Simplex (`script`). Each glyph is a handful of open polylines, which is
+//! what a laser wants: outline fonts would trace every letter twice.
 //!
 //! Data: assets/hershey (see NOTICE there for the required acknowledgements), and our own
 //! laser font in assets/laser.
+
+mod script;
 
 use std::sync::OnceLock;
 
@@ -24,6 +26,23 @@ pub const CAP_HEIGHT: f32 = BASELINE - CAP_TOP;
 struct Glyph {
     advance: f32,
     strokes: Vec<Vec<Vec2>>,
+    /// Cursive: its first stroke joins on from the letter before ...
+    joins_in: bool,
+    /// ... and leads on into the next.
+    joins_out: bool,
+    /// Cursive: it starts on its bowl, so it's led into over the top of it.
+    lead_in: bool,
+}
+
+impl Glyph {
+    fn new(advance: f32, strokes: Vec<Vec<Vec2>>) -> Self {
+        Self { advance, strokes, joins_in: false, joins_out: false, lead_in: false }
+    }
+}
+
+/// This compilation of the Hershey data lacks the underscore glyph.
+fn underscore() -> Glyph {
+    Glyph::new(16.0, vec![vec![Vec2::new(0.0, -3.0), Vec2::new(16.0, -3.0)]])
 }
 
 pub struct StrokeFont {
@@ -31,6 +50,8 @@ pub struct StrokeFont {
     glyphs: Vec<Option<Glyph>>,
     /// Capitals only: lowercase is drawn as uppercase.
     caps_only: bool,
+    /// Cursive: letters join into one stroke a word (`script::layout`).
+    connect: bool,
 }
 
 impl StrokeFont {
@@ -38,8 +59,7 @@ impl StrokeFont {
         static FONT: OnceLock<StrokeFont> = OnceLock::new();
         FONT.get_or_init(|| {
             let mut font = Self::parse(JHF, ROMAN_SIMPLEX).expect("bundled Hershey font is valid");
-            // This compilation lacks the underscore glyph.
-            font.glyphs[('_' as usize) - 32].get_or_insert(Glyph { advance: 16.0, strokes: vec![vec![Vec2::new(0.0, -3.0), Vec2::new(16.0, -3.0)]] });
+            font.glyphs[('_' as usize) - 32].get_or_insert(underscore());
             font
         })
     }
@@ -73,7 +93,7 @@ impl StrokeFont {
                 glyphs.push(by_number.remove(&n));
             }
         }
-        Ok(Self { glyphs, caps_only: false })
+        Ok(Self { glyphs, caps_only: false, connect: false })
     }
 
     fn glyph(&self, c: char) -> &Glyph {
@@ -88,6 +108,10 @@ impl StrokeFont {
     /// Lays `text` out on one line. Font units, y up, baseline at y = 0, starting at x = 0.
     /// Returns the strokes and the total advance width.
     pub fn layout(&self, text: &str) -> (Vec<Polyline>, f32) {
+        let text = &plain(text);
+        if self.connect {
+            return script::layout(self, text);
+        }
         let mut strokes = Vec::new();
         let mut pen_x = 0.0;
         for c in text.chars() {
@@ -312,15 +336,18 @@ pub enum FontName {
     /// Hershey Roman Simplex: classic, with lowercase.
     #[default]
     Hershey,
-    /// The laser font: capitals only, about 10–25 % quicker to scan.
+    /// The laser font: capitals only, about 5–10 % quicker to scan.
     Laser,
+    /// Cursive (Hershey Script Simplex, rebuilt): each word one smooth stroke, so the beam
+    /// doesn't blank or stop inside a word. Write it in lower case: capitals don't join on.
+    Script,
 }
 
-static TEXT_FONT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TEXT_FONT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Chooses the font all text is drawn in, at startup.
 pub fn set_text_font(font: FontName) {
-    TEXT_FONT.store(font == FontName::Laser, std::sync::atomic::Ordering::Relaxed);
+    TEXT_FONT.store(font as u8, std::sync::atomic::Ordering::Relaxed);
 }
 
 impl StrokeFont {
@@ -328,16 +355,23 @@ impl StrokeFont {
         match name {
             FontName::Hershey => Self::roman_simplex(),
             FontName::Laser => Self::laser(),
+            FontName::Script => Self::script(),
         }
     }
 
     /// The font text is drawn in by default, as chosen at startup (`[text] font`).
     pub fn text() -> &'static StrokeFont {
-        if TEXT_FONT.load(std::sync::atomic::Ordering::Relaxed) {
-            Self::laser()
-        } else {
-            Self::roman_simplex()
+        match TEXT_FONT.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Self::laser(),
+            2 => Self::script(),
+            _ => Self::roman_simplex(),
         }
+    }
+
+    /// The cursive font (`script`).
+    pub fn script() -> &'static StrokeFont {
+        static FONT: OnceLock<StrokeFont> = OnceLock::new();
+        FONT.get_or_init(script::build)
     }
 
     /// The laser font (capitals, digits, ASCII symbols), built for scanning speed.
@@ -356,9 +390,9 @@ impl StrokeFont {
                     p.x = advance / 2.0 + (p.x - advance / 2.0) * condense;
                 }
             }
-            glyphs[c as usize - 32] = Some(Glyph { advance, strokes });
+            glyphs[c as usize - 32] = Some(Glyph::new(advance, strokes));
         }
-        Self { glyphs, caps_only: true }
+        Self { glyphs, caps_only: true, connect: false }
     }
 }
 
@@ -386,12 +420,64 @@ fn parse_glyph(body: &str) -> Result<Glyph> {
         }
     }
     strokes.retain(|s| !s.is_empty());
-    Ok(Glyph { advance: coord(b[1]) - left, strokes })
+    Ok(Glyph::new(coord(b[1]) - left, strokes))
+}
+
+/// Text in the letters the fonts have: accents come off (`Ë` is drawn `E`), and curly quotes,
+/// long dashes and the like become their plain forms. Anything else is left, and draws as `?`.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let upper = c.is_uppercase();
+        let s = match c.to_lowercase().next().unwrap_or(c) {
+            _ if c.is_ascii() => {
+                out.push(c);
+                continue;
+            }
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",
+            'ç' | 'ć' | 'č' => "c",
+            'ð' | 'ď' | 'đ' => "d",
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => "e",
+            'ğ' => "g",
+            'ì' | 'í' | 'î' | 'ï' | 'ī' | 'ı' => "i",
+            'ł' => "l",
+            'ñ' | 'ń' | 'ň' => "n",
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' => "o",
+            'ř' => "r",
+            'ś' | 'ş' | 'š' | 'ș' => "s",
+            'ß' => "ss",
+            'ť' | 'ţ' | 'ț' => "t",
+            'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' => "u",
+            'ý' | 'ÿ' => "y",
+            'ź' | 'ż' | 'ž' => "z",
+            'æ' => "ae",
+            'œ' => "oe",
+            '‘' | '’' | '′' => "'",
+            '“' | '”' | '″' => "\"",
+            '‐' | '‑' | '–' | '—' | '−' | '•' | '·' => "-",
+            '…' => "...",
+            '×' => "x",
+            '\u{A0}' | '\u{202F}' => " ",
+            '°' => "",
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        if upper { out.push_str(&s.to_uppercase()) } else { out.push_str(s) }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letters_the_fonts_lack_are_drawn_plain() {
+        assert_eq!(plain("ZOË’S “CAFÉ” – 42°F… straße"), "ZOE'S \"CAFE\" - 42F... strasse");
+        assert_eq!(plain("K0HRV {x} 漢"), "K0HRV {x} 漢");
+    }
 
     #[test]
     fn bundled_font_covers_printable_ascii() {
@@ -440,7 +526,7 @@ mod tests {
         assert_eq!((ys.iter().cloned().fold(f32::MAX, f32::min), ys.iter().cloned().fold(f32::MIN, f32::max)), (0.0, CAP_HEIGHT));
         let total = |f: &StrokeFont| -> usize { bench::STRINGS.iter().map(|s| bench::cost(&f.layout(s).0, CAP_HEIGHT).points).sum() };
         let (th, tl) = (total(h), total(l));
-        assert!(tl * 100 < th * 92, "laser font {tl} points vs Hershey {th}");
+        assert!(tl * 100 < th * 96, "laser font {tl} points vs Hershey {th}");
         // No accidental corners on curves: round letters scan without pauses.
         for c in ['O', 'S', '8', 'C', '6'] {
             assert_eq!(bench::cost(&l.layout(&c.to_string()).0, CAP_HEIGHT).corners, 0, "{c}");
@@ -468,7 +554,7 @@ mod tests {
     #[test]
     fn unknown_chars_fall_back_to_question_mark() {
         let f = StrokeFont::roman_simplex();
-        assert_eq!(f.layout("é").0.len(), f.layout("?").0.len());
+        assert_eq!(f.layout("漢").0.len(), f.layout("?").0.len());
     }
 }
 

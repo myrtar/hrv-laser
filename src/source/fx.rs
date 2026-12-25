@@ -1,6 +1,6 @@
 //! Effects any playlist item can carry: glitch, rolling tear rows, rolling ripples, a
-//! rolling blank-out stripe, CRT power on/off, and drawing the picture as a trace or as a
-//! slow beam. They work on the drawing (content space), so they combine with each other
+//! rolling blank-out stripe, CRT power on/off, sparkle, one of those picked at random each
+//! run, and drawing the picture as a trace or as a slow beam. They work on the drawing (content space), so they combine with each other
 //! and with any content.
 
 use std::time::Duration;
@@ -39,6 +39,13 @@ pub struct Effects {
     pub scanline: bool,
     /// Comes on like a CRT (dot, line, picture) and goes off the same way.
     pub crt: bool,
+    /// Random points twinkle: the beam rests a moment on a few vertices at a time, each
+    /// brightening and fading over a few tenths of a second.
+    pub sparkle: bool,
+    /// One more of the above, picked at random each time the item comes on (from those not
+    /// already set).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub random: bool,
     pub reveal: Reveal,
     /// Seconds per trace or beam pass; 0 = default (8 for a trace, 20 for a beam).
     pub reveal_seconds: f32,
@@ -47,6 +54,30 @@ pub struct Effects {
 impl Effects {
     pub fn is_none(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// As set, with `random` made into one more effect (from those not already set) by
+    /// `seed`. Trace and beam are never picked: they change how long the item runs.
+    pub fn resolved(&self, seed: u64) -> Effects {
+        let mut fx = self.clone();
+        if !fx.random {
+            return fx;
+        }
+        fx.random = false;
+        let mut pool: Vec<&mut bool> = [&mut fx.glitch, &mut fx.tear, &mut fx.ripple, &mut fx.scanline, &mut fx.crt, &mut fx.sparkle]
+            .into_iter()
+            .filter(|on| !**on)
+            .collect();
+        if !pool.is_empty() {
+            let k = (seed % pool.len() as u64) as usize;
+            *pool[k] = true;
+        }
+        fx
+    }
+
+    /// Without the random pick: how previews show it.
+    pub fn without_random(&self) -> Effects {
+        Effects { random: false, ..self.clone() }
     }
 
     fn pass_seconds(&self) -> f32 {
@@ -68,23 +99,45 @@ const BEAM_TAIL: f32 = 0.12;
 /// Wraps an item's source with its effects.
 pub struct FxSource {
     inner: Box<dyn Source>,
+    /// As the item has them (`random` included).
+    set: Effects,
+    /// As this run draws them: `set` with its random pick made.
     fx: Effects,
+    /// Advances for each random pick.
+    seed: u64,
+    /// The last time drawn: earlier again means the item has started over (a held item's
+    /// repeat), which gets a new random pick.
+    last: f32,
     /// How long the item stays up, if known, so the CRT can switch off at the end.
     ends: Option<f32>,
 }
 
 impl FxSource {
     /// `seconds`: the item's fixed time (0 = until its content is done); `fallback`: how
-    /// long items without a natural end stay up.
-    pub fn new(inner: Box<dyn Source>, fx: Effects, seconds: f32, fallback: f32) -> Self {
-        let mut s = Self { inner, fx, ends: None };
-        s.ends = Some(if seconds > 0.0 { seconds } else { s.duration().map_or(fallback, |d| d.as_secs_f32()) });
+    /// long items without a natural end stay up; `cap`: the longest an item that ends by
+    /// itself is left up (the CRT switches off by then).
+    pub fn new(inner: Box<dyn Source>, fx: Effects, seconds: f32, fallback: f32, cap: f32) -> Self {
+        let mut s = Self::open_ended(inner, fx);
+        s.ends = Some(if seconds > 0.0 { seconds } else { s.duration().map_or(fallback, |d| d.as_secs_f32().min(cap)) });
         s
     }
 
     /// For previews and takes: no end, so no switch-off.
     pub fn open_ended(inner: Box<dyn Source>, fx: Effects) -> Self {
-        Self { inner, fx, ends: None }
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+        let mut s = Self { inner, fx: fx.clone(), set: fx, seed, last: 0.0, ends: None };
+        s.pick();
+        s
+    }
+
+    /// Makes this run's random pick (if the item has Random).
+    fn pick(&mut self) {
+        // SplitMix64: consecutive seeds give unrelated picks.
+        self.seed = self.seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        self.fx = self.set.resolved(z ^ (z >> 31));
     }
 }
 
@@ -95,6 +148,10 @@ impl Source for FxSource {
 
     fn drawing(&mut self, t: Duration) -> Drawing {
         let secs = t.as_secs_f32();
+        if self.set.random && secs + 0.25 < self.last {
+            self.pick();
+        }
+        self.last = secs;
         let mut d = self.inner.drawing(t);
         match self.fx.reveal {
             Reveal::None => {}
@@ -124,11 +181,15 @@ impl Source for FxSource {
         if self.fx.crt {
             d = crt(d, secs, self.ends);
         }
+        // Last, so it twinkles on the picture as the other effects have left it.
+        if self.fx.sparkle {
+            d = sparkle(d, secs);
+        }
         d
     }
 
     fn is_static(&self) -> bool {
-        self.fx.is_none() && self.inner.is_static()
+        self.set.is_none() && self.inner.is_static()
     }
 
     fn finished(&self, t: Duration) -> bool {
@@ -204,7 +265,7 @@ pub fn slice(d: &Drawing, from: f32, to: f32) -> Drawing {
                 walked += seg;
             }
             if !piece.is_empty() {
-                out.push(Polyline { points: piece, closed: false, intensity: p.intensity });
+                out.push(Polyline { points: piece, closed: false, intensity: p.intensity, holds: Vec::new() });
             }
         }
         at += len;
@@ -257,7 +318,7 @@ fn band(d: Drawing, y0: f32, y1: f32, inside: impl Fn(Vec<Vec2>) -> Option<Vec<V
         for (flag, pts) in split_band(p, y0, y1) {
             let kept = if flag { inside(pts) } else { Some(pts) };
             if let Some(pts) = kept {
-                paths.push(Polyline { points: pts, closed: false, intensity: p.intensity });
+                paths.push(Polyline { points: pts, closed: false, intensity: p.intensity, holds: Vec::new() });
             }
         }
     }
@@ -378,6 +439,39 @@ fn scanline(d: Drawing, t: f32) -> Drawing {
 
 /// CRT power: on = dot, then a line widening out, then the line opening up into the
 /// picture; off = the reverse, ending on a dot that blinks out.
+/// New sparkles start this many times a second.
+const SPARKLE_HZ: f32 = 10.0;
+/// Points a sparkle holds the beam for, step by step through its life: brightening, then
+/// fading. At its peak it's the light of a line ~0.3 of the field long, in one spot.
+const SPARKLE_LIFE: [u16; 3] = [6, 14, 6];
+
+/// Twinkles: brief beam dwells at random vertices of the lit strokes, a few at a time (one
+/// per 40 vertices, 2 to 6), each brightening and fading over `SPARKLE_LIFE`.
+fn sparkle(mut d: Drawing, t: f32) -> Drawing {
+    let vertices: Vec<(usize, usize)> = d
+        .paths
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.intensity > 0.0)
+        .flat_map(|(i, p)| (0..p.points.len()).map(move |j| (i, j)))
+        .collect();
+    if vertices.is_empty() {
+        return d;
+    }
+    let alive = (vertices.len() / 40).clamp(2, 6);
+    let per_step = alive.div_ceil(SPARKLE_LIFE.len());
+    let now = (t.max(0.0) * SPARKLE_HZ) as u64;
+    for (age, &points) in SPARKLE_LIFE.iter().enumerate() {
+        let Some(born) = now.checked_sub(age as u64) else { continue };
+        for k in 0..per_step as u64 {
+            let pick = rand01(born.wrapping_mul(0x9E37_79B9).wrapping_add(k * 0x85EB_CA6B) ^ 0x5bd1_e995);
+            let (i, j) = vertices[((pick * vertices.len() as f32) as usize).min(vertices.len() - 1)];
+            d.paths[i].holds.push((j, points));
+        }
+    }
+    d
+}
+
 fn crt(d: Drawing, t: f32, ends: Option<f32>) -> Drawing {
     let ease = |x: f32| x * x * (3.0 - 2.0 * x);
     let (sx, sy, dot) = if t < CRT_ON {
@@ -423,7 +517,7 @@ mod tests {
     }
 
     fn wrap(fx: Effects) -> FxSource {
-        FxSource::new(Box::new(TestPattern::parse("square").unwrap()), fx, 10.0, 10.0)
+        FxSource::new(Box::new(TestPattern::parse("square").unwrap()), fx, 10.0, 10.0, 180.0)
     }
 
     #[test]
@@ -463,6 +557,61 @@ mod tests {
         assert!(hi.y - lo.y < 0.05 && hi.x - lo.x > 0.1, "a horizontal line");
         assert!(size(&c.drawing(Duration::from_secs(5))) > 1.5, "the picture");
         assert!(size(&c.drawing(Duration::from_secs_f32(9.95))) < 0.03, "back to a dot at the end");
+    }
+
+    #[test]
+    fn random_adds_one_unset_effect_each_run() {
+        let plain = Effects { tear: true, ..Default::default() };
+        assert_eq!(plain.resolved(7), plain, "no Random: as set");
+        let set = Effects { random: true, ..plain.clone() };
+        let on = |fx: &Effects| [fx.glitch, fx.tear, fx.ripple, fx.scanline, fx.crt, fx.sparkle].iter().filter(|b| **b).count();
+        let mut seen = std::collections::HashSet::new();
+        for seed in 0..50 {
+            let fx = set.resolved(seed);
+            assert!(!fx.random && fx.tear && on(&fx) == 2 && fx.reveal == Reveal::None, "{fx:?}");
+            seen.insert(format!("{fx:?}"));
+        }
+        assert_eq!(seen.len(), 5, "any of the five not already set");
+        let all = Effects { glitch: true, tear: true, ripple: true, scanline: true, crt: true, sparkle: true, random: true, ..Default::default() };
+        assert_eq!(on(&all.resolved(3)), 6, "nothing left to add");
+
+        // On air: picked when it starts, and again each time it starts over.
+        let mut src = wrap(set);
+        let mut picks = std::collections::HashSet::new();
+        for _ in 0..30 {
+            src.drawing(Duration::from_secs(4));
+            picks.insert(format!("{:?}", src.fx));
+            src.drawing(Duration::ZERO);
+            assert_eq!(on(&src.fx), 2);
+        }
+        assert!(picks.len() >= 3, "a fresh pick on each run: {picks:?}");
+        let before = format!("{:?}", src.fx);
+        for k in 0..40 {
+            src.drawing(Duration::from_secs_f32(k as f32 * 0.1));
+        }
+        assert_eq!(format!("{:?}", src.fx), before, "kept through the run");
+    }
+
+    /// Content that runs longer than the show leaves it up.
+    struct Long;
+    impl Source for Long {
+        fn name(&self) -> String {
+            "long".into()
+        }
+        fn drawing(&mut self, _t: Duration) -> Drawing {
+            square()
+        }
+        fn duration(&self) -> Option<Duration> {
+            Some(Duration::from_secs(400))
+        }
+    }
+
+    #[test]
+    fn crt_switches_off_by_the_cap_on_content_that_runs_longer() {
+        let mut c = FxSource::new(Box::new(Long), Effects { crt: true, ..Default::default() }, 0.0, 5.0, 180.0);
+        let size = |d: &Drawing| bounds(d).map_or(0.0, |(lo, hi)| (hi.x - lo.x).max(hi.y - lo.y));
+        assert!(size(&c.drawing(Duration::from_secs(100))) > 0.9, "the picture");
+        assert!(size(&c.drawing(Duration::from_secs_f32(179.95))) < 0.03, "a dot as it's cut at 3:00");
     }
 
     #[test]
@@ -540,6 +689,31 @@ mod tests {
         let ((r0, l0), (r1, l1)) = (ends(&now), ends(&later));
         assert!(r0.dist(r1) < 1e-3 && l0.dist(l1) < 1e-3, "one pass later, the same picture");
     }
+    #[test]
+    fn sparkles_hold_a_few_vertices_brightening_then_fading() {
+        let mut s = wrap(Effects { sparkle: true, ..Default::default() });
+        let holds = |d: &Drawing| -> Vec<(usize, usize, u16)> {
+            d.paths.iter().enumerate().flat_map(|(i, p)| p.holds.iter().map(move |h| (i, h.0, h.1))).collect()
+        };
+        let a = holds(&s.drawing(Duration::from_millis(1250)));
+        // The square: 2 alive, so one new each step, three ages: 6, 14 and 6 points.
+        assert_eq!(a.len(), 3, "{a:?}");
+        let mut pts: Vec<u16> = a.iter().map(|h| h.2).collect();
+        pts.sort();
+        assert_eq!(pts, [6, 6, 14]);
+        assert!(a.iter().all(|&(i, j, _)| i == 0 && j < 4));
+        // The same moment, the same sparkles; a moment later, they've moved on.
+        assert_eq!(holds(&s.drawing(Duration::from_millis(1250))), a);
+        let later: Vec<_> = (0..20).map(|k| holds(&s.drawing(Duration::from_millis(2000 + 100 * k)))).collect();
+        assert!(later.iter().any(|h| *h != a));
+        // Nothing else about the picture changes.
+        let plain = wrap(Effects::default()).drawing(Duration::ZERO);
+        let mut sparkled = s.drawing(Duration::from_millis(1250));
+        sparkled.paths.iter_mut().for_each(|p| p.holds.clear());
+        assert_eq!(sparkled, plain);
+        assert!(!s.is_static());
+    }
+
     #[test]
     fn effects_json_is_compact_and_defaults() {
         assert!(Effects::default().is_none());

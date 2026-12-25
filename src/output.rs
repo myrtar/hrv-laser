@@ -178,8 +178,12 @@ fn run(
                         idx = 0;
                         // Only the newest frame matters; skip any that queued up behind it.
                         if let Some(next) = rx.try_iter().last() {
-                            transition.extend(optimizer::travel(last_pos, next[0].pos, &opt));
+                            // Straight to its first stroke: its opening travel (from where
+                            // its own loop ends) is only for when it repeats.
+                            let entry = optimizer::entry(&next);
+                            transition.extend(optimizer::travel(last_pos, next[entry].pos, &opt));
                             current = next;
+                            idx = entry;
                             stats.frame_swaps.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }

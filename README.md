@@ -39,6 +39,22 @@ See: [Hardware Bill of Materials]
 Set a password on the Setup tab before the event: without one, anyone on the network can drive the LASER.
 (`[web] password` in the config applies until one is set there.)
 
+### Smoothed %
+
+Each item's **Smoothed %** trades sharpness for refresh. At 0 the beam hits every vertex and
+dwells fully at every corner, and a heavy frame is never sped up, so it's drawn slow but
+sharp. At 100 it gets an exact point only every 15° of bend, gentle corners dwell less,
+and heavy frames may run the beam up to `max_speedup`. That's fast, but corners round off.
+SVG pictures and traces default to 0 and marquees to 50; everything else defaults to 100.
+On the shield SVG, 0 % is 16 Hz and 100 % is 25 Hz.
+
+In the item editor, Size % and Smoothed % share one square under the preview: size along
+the bottom (10–200 %), smoothing up the side (0–100 %). Drag the dot (or use the arrow keys,
+or type in the boxes on the axes). The square is colored by the refresh rate the item would
+get at each spot: green 30 Hz and up, blue 25–30, amber 20–25, red under 20. A moving slide
+is charted at the slowest of three moments. A dashed line marks 100 %, hatching marks sizes
+that run off the field, and a notch on the left edge marks the kind's default smoothing.
+
 ### API
 
 JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
@@ -50,9 +66,9 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 | `POST /api/boards/{id}/entries` | `{"name": "K2ABC", "score": 5}` sets, `{"name": "K2ABC", "add": 1}` adds |
 | `PUT /api/boards/{id}` | replace a whole board `{"title", "unit", "ascending", "entries": [{"name", "score"}, ...]}` |
 | `PUT /api/marks/{name}` | a named mark on every map item: `{"on": false}` (a fox found), `{"x": 0.3, "y": 0.6}` (0–1 across, up); returns the items changed |
-| `POST /api/take` | content, e.g. `{"kind": "text", "text": "QRV"}` |
+| `POST /api/take` | content, e.g. `{"kind": "text", "text": "QRV"}`; optional `"scale"` and `"smoothing"` (0–1) as an item's |
 | `POST /api/control` | `{"action": "next"}`, `prev`, `release`, `{"action": "play", "id": ...}`, `{"action": "hold", "on": true}`, `{"action": "blackout", "on": true}`, `{"action": "rest", "percent": 25}`, `{"action": "size", "percent": 70}`, `{"action": "rotate", "degrees": -2.5}`, `{"action": "zone", "left": -1, "right": 1, "bottom": -0.2, "top": 1}` |
-| `POST /api/items`, `PUT`/`DELETE /api/items/{id}`, `PUT /api/order` | playlist |
+| `POST /api/items`, `PUT`/`DELETE /api/items/{id}`, `PUT /api/order` | playlist; an item's `smoothing` is 0–1, unset = its kind's |
 | `POST /api/groups`, `PUT`/`DELETE /api/groups/{id}`, `/api/groups/{id}/items…` | groups and their items |
 | `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` as `2026-10-17T09:00:00`) |
 | `PUT /api/password` | `{"password": "..."}`; `""` turns it off |
@@ -60,6 +76,7 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 | `GET`/`POST /api/network/wifi` | networks in range; `{"ssid", "password"}` joins one |
 | `PUT /api/signals` | spare color channels, e.g. `{"blue": {"mode": "morse", "text": "K0HRV", "wpm": 18}}`; modes `on`, `pwm` (`hz`, `duty`), `morse` (`text`, `wpm`), `data` (`text`, `baud`, `gap_ms`, `invert`), each with `level` 0–1 |
 | `POST /api/preview` | content → SVG of the optimized frame (`X-Refresh-Hz` header) |
+| `POST /api/preview/envelope` | content → refresh rates over item size × smoothing: `{"sizes", "smoothings", "hz": [smoothing][size], "clip_from", "default_smoothing", "moments"}` (sizes and smoothings in %) |
 | `GET /ws` | binary scope points (5 bytes: x, y as i16 LE, drive u8) + JSON status; send `dac` or `floor` to pick the view |
 
 ```
@@ -80,6 +97,7 @@ calibration (`scale <s> [<sy>]`, `offset <x> <y>`, `flip x|y`, `swap`, `rotate <
 | | |
 |---|---|
 | `laser.toml` | dev box: simulator output |
+| `sim.toml` | web-only: simulated LASER, reachable from this computer only |
 | `helios.toml` | Pi with the Helios DAC (the show setup) |
 | `pi.toml` | Pi driving the galvos from its headphone jack, LASER on GPIO 12 |
 | `soundcard-test.toml` | a PC sound card driving the galvos (wiring notes inside) |
@@ -89,6 +107,14 @@ calibration (`scale <s> [<sy>]`, `offset <x> <y>`, `flip x|y`, `swap`, `rotate <
 `hrv-laser helios` lists the Helioses plugged in. With more than one, they're numbered in
 USB port order, so each keeps its number while it stays in the same socket; pick one with
 `[helios] number = N` (or `name`, if they've been given different names).
+
+## Simulator to go
+
+`scripts/pack-sim.sh` packs the show with a simulated LASER into
+`target/hrv-laser-sim-<version>-<cpu>-linux.tar.gz`: no hardware, Rust or libraries needed.
+Unpack it, start `./run.sh` and open `http://localhost:8080/` (http, not https). It starts
+with a demo show, never yours. To let other computers in, set `bind = "0.0.0.0:8080"` in its
+`sim.toml`, and set a password.
 
 ## Raspberry Pi
 
@@ -201,10 +227,43 @@ i.e. from a script rather than the panel.
 ## Radio
 
 A **Radio** playlist item shows a channel an RTL-SDR dongle is listening to (simplex, the
-fox), live: an **S-meter** (needle, channel name and frequency, S-reading), or a
-**spectrum** trace of the band with each channel marked. S-units here are 6 dB steps over
-the measured noise floor, not calibrated dBm. Squelch opens at the item's **dB over the
-noise** (10 by default); the item editor shows the live reading to set it by.
+fox), live, in one of three styles:
+
+- **S-meter**, drawn the way galvos like: one closed shape with no blanked jumps. Its
+  corners count S-units: a dot below S1, a line at S2, a triangle at S3, up to nine
+  corners at S9. The next corner grows out smoothly as the level rises, and over S9 the
+  shape pinches into a star (deeper at +40). It grows with the level, from small at S1 to
+  most of the field at S9+40, and its corners jitter more the stronger the signal (up to
+  15% of its size). It turns while the channel is open. Under it
+  is one line: the channel and frequency while quiet, and `SIMPLEX S7` while someone's
+  on the air.
+- **Spectrum:** a live trace of the band.
+- **Keying:** the last 6 seconds of what's being sent, scrolling right to left. A fox's
+  Morse ID (tone or keyed carrier) shows as dots and dashes, and voice as its syllables.
+  It's drawn from the channel's FM audio, which is demodulated only for channels that
+  need it. On a Pi 3 that costs about 4% of a core per channel at the lowest sample rate.
+
+S-units here are 6 dB steps over the measured noise floor, not calibrated dBm. Squelch
+opens at the item's **dB over the noise** (10 by default); the item editor shows the live
+reading to set it by.
+
+**Watch for SSTV** reads a picture's VIS header as it starts and puts its mode (`SSTV
+ROBOT 36`, `MARTIN M1`, `SCOTTIE S1`, the PD modes and others) across the top of the slide
+for 40 s.
+
+**Break in** makes a Radio item cut in over the playlist when its channel comes alive:
+
+- **When:** once the transmission has lasted **min_seconds** (1, so a kerchunk doesn't
+  count), after at least **quiet_minutes** of quiet (5; 0 = every transmission).
+  Openings under a second don't count against the quiet.
+- **How long:** it stays up while the channel is open, ends **hang_seconds** (3) after the
+  carrier drops or at **max_seconds** (60), and the item it covered carries on from where
+  it was.
+- **Rank:** it's one break-in per transmission, below self-check alerts (an alert takes
+  over from a break-in, never the other way round). A take, a blackout or any DJ action
+  dismisses it. A channel that's already on the wall doesn't break in over itself.
+
+The panel shows `ON AIR: FOX 146.565` while it's up.
 
 Setup, once: `scripts/sdr-setup.sh user@pi-host` (stock `rtl-sdr` tools, for an RTL-SDR
 Blog V3 or another R820T dongle), then `[sdr] enabled = true` in the config.
@@ -223,29 +282,64 @@ receiver has been out (unplugged, `rtl_sdr` missing) for 30 s.
 
 ## Web API values
 
-An **API** playlist item puts one value from a web API on the wall: the temperature, a
-count of foxes found, a contest's score. In the editor, give it a URL (http or https,
+A **Web API values** playlist item puts live values from any web API on the wall: the
+temperature, the Kp index, a security headline. In the editor, give it a URL (http or https,
 answering JSON or plain text) and any headers it needs (`X-Api-Key: …`), press **Fetch**,
-and click the value you want in the answer. That fills in its **path**:
-`current.temperature_2m`, `data[0].name`, `list[-1].score` (the last one). A path that
-ends on a list shows how many it holds. A plain-text answer shows its first line.
+and click the values you want in the answer. **Start from** has ready-made space weather,
+weather, earthquake and security feeds that need no key.
 
-The **text** goes around the value: `TEMP {} F`, or `OUTSIDE|{} C` for two lines. With no
-`{}`, the value gets a line of its own under the text. **Decimals** rounds a number.
+A click fills in the marked value's **path**: `current.temperature_2m`, `data[0].name`,
+`list[-1].score` (the last one), `items[*].title` (every one, up to 20). A path that ends on
+a list shows how many it holds. A plain-text answer shows its first line. **+ Another value**
+adds more from the same answer, up to eight.
+
+The **text** goes around the values: `TEMP {1} F|WIND {2} MPH` is two lines. (`{}` is the
+same as `{1}`.) With no `{1}`, the values get a line each under the text. **Decimals** rounds a
+number. **Scroll across once** runs it as a marquee, for headlines and other long text.
 
 The show fetches every enabled API item in the background, **every 300 s** by default
-(15 s at the least), so the value is ready when the slide comes up. Items asking the same
+(15 s at the least), so the values are ready when the slide comes up. Items asking the same
 URL with the same headers share one fetch. If a fetch fails, the slide keeps its last good
-value and the editor shows the error under the URL. Until a first fetch succeeds, the
-slide reads `LOADING`, then `NO DATA`. Requests go through `curl`, which is already on
+values and the editor shows the error under the URL. Until a first fetch succeeds, the
+slide reads `LOADING`, then `NO DATA`; one value missing from a good answer reads `-`.
+Answers over 256 KB are refused. Requests go through `curl`, which is already on
 Raspberry Pi OS. The URL and headers reach curl on stdin, so API keys don't show in `ps`,
 and the log leaves off the query string. They are still stored in the show file and backups
 like any other setting, so treat those as secrets.
 
+## Live scores
+
+A board can fill itself from a scoreboard API, whatever that API's layout. On the Boards tab,
+press **Live scores…**, give the URL and any headers, and press **Fetch**. The show finds the
+lists in the answer and picks the likeliest team and points columns; change them if they're
+wrong. The board as it would read is shown before anything is saved.
+
+- Lists of rows, rows inside rows, and answers keyed by team name (`{"RED": {"points": 5}}`)
+  all work. Points can be numbers, numbers as text, or a list (which counts its entries).
+- Boards hold whole points from 0 to 9999. **Divide points by** brings bigger scores in range,
+  or turns seconds into minutes. Fractions are rounded and negative scores read 0.
+- **Add up rows with the same team** totals a log of finds or solves.
+- If the API fails, answers with no teams, or has a score out of range, the board keeps its
+  last scores and says why on the Boards tab.
+- While it's on, scores changed by hand or by a script are replaced at the next check. Each
+  good answer counts as a score-feed post for the self-check.
+- Team names and points must be in the same list. A scoreboard that lists points by team id,
+  with the names in a different list or at another URL, isn't supported.
+
+API: `PUT /api/boards/{id}/feed` with `{"url", "headers", "every_seconds", "rows", "name",
+"score", "divide", "sum", "on"}` (`rows`, `name` and `score` are paths; `@key` as the name is
+the row's own key), or `null` to stop. `POST /api/feed/preview` with `{"feed": {...},
+"guess": true}` tries one without saving.
+
 ## Roadmap
 
-- An API for the club's "DC Dash" scorekeeping stack, e.g. foxes on the map (named marks,
+- 1.0: An API for the club's "DC Dash" scorekeeping stack, e.g. foxes on the map (named marks,
   `PUT /api/marks/{name}`) following its fox status.
+- 0.5: API handling added
+- 0.4: pi3 migration, SDR added
+- 0.3: bsides deployed
+- 0.2: DAC and TTL added
+- 0.1: software only, running of audio port, no DAC
 
 ## Safety
 
@@ -274,4 +368,6 @@ no conditions, not even keeping the copyright notice. That includes the LASER fo
 `assets/laser/`.
 
 The Hershey font data in `assets/hershey/` is not ours and keeps its own terms: see
-[its NOTICE](assets/hershey/NOTICE), which asks that its acknowledgements travel with it.
+[its NOTICE](assets/hershey/NOTICE), which asks that its acknowledgements travel with it. The
+script (cursive) font is built from that data (Hershey Script Simplex) when the show
+starts, so the same notice covers it.

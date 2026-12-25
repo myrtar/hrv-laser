@@ -133,6 +133,7 @@ fn check_bundle(app: &App, b: &mut Bundle) -> anyhow::Result<()> {
     for board in &mut show.boards {
         board.title = clean_name(&board.title, "board title")?;
         board.unit = clean_unit(&board.unit)?;
+        board.feed = board.feed.take().map(crate::feed::Feed::cleaned).transpose().with_context(|| format!("live feed of board {}", board.title))?;
         if board.entries.len() > ENTRIES_MAX {
             bail!("board {} has more than {ENTRIES_MAX} teams", board.title);
         }

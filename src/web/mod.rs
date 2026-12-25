@@ -35,7 +35,7 @@ use crate::show::{
     check_score, clean_text, slug, strip_unsafe, unique_id, Board, Entry, Event, Group, Item, Show, ShowStore, ENTRIES_MAX, ITEM_SCALE,
     NAME_MAX, TEXT_MAX, UNIT_MAX,
 };
-use crate::source::{anim, pings, Content, Effects, FxSource, SvgSource, TestPattern};
+use crate::source::{anim, pings, Content, Effects, FxSource, Source, SvgSource, TestPattern};
 
 #[derive(Clone)]
 pub struct App {
@@ -66,6 +66,7 @@ fn status(app: &App) -> serde_json::Value {
         }
         if let Some(f) = crate::fetch::get() {
             m.insert("fetch".into(), serde_json::to_value(f.rows()).unwrap_or_default());
+            m.insert("feeds".into(), serde_json::to_value(crate::feed::states(&app.store, &f)).unwrap_or_default());
         }
     }
     v
@@ -161,7 +162,9 @@ fn router(app: App, password: Arc<Password>) -> Router {
         .route("/api/control", post(control))
         .route("/api/take", post(take))
         .route("/api/preview", post(preview_content))
+        .route("/api/preview/envelope", post(preview_envelope))
         .route("/api/fetch", post(test_fetch))
+        .route("/api/feed/preview", post(preview_feed))
         .route("/api/items", post(create_item))
         .route("/api/items/{id}", put(update_item).delete(delete_item))
         .route("/api/items/{id}/preview", get(preview_item))
@@ -176,6 +179,7 @@ fn router(app: App, password: Arc<Password>) -> Router {
         .route("/api/events/{id}", put(update_event).delete(delete_event))
         .route("/api/boards", post(create_board))
         .route("/api/boards/{id}", get(get_board).put(update_board).delete(delete_board))
+        .route("/api/boards/{id}/feed", put(set_feed))
         .route("/api/boards/{id}/entries", post(upsert_entry))
         .route("/api/boards/{id}/entries/{name}", delete(delete_entry))
         .route("/api/media", get(list_media).post(upload_media))
@@ -448,31 +452,51 @@ async fn take(State(app): State<App>, Json(b): Json<PreviewBody>) -> ApiResult<S
     // Build once here so a bad take is reported to the DJ, not just logged on the Pi.
     content.build(&app.cfg, &app.store)?;
     let scale = b.scale.map_or(1.0, item_scale);
-    send(&app, if b.effects.is_none() && scale == 1.0 { Command::Take(content) } else { Command::TakeWith(content, b.effects, scale) })
+    let smoothing = item_smoothing(b.smoothing);
+    send(&app, if b.effects.is_none() && scale == 1.0 && smoothing.is_none() { Command::Take(content) } else { Command::TakeWith(content, b.effects, scale, smoothing) })
 }
 
-/// Previews at the size the item will be drawn (its own size × the show's), with its effects.
-fn svg_response(app: &App, content: &Content, item_scale: f32, effects: &Effects) -> ApiResult<Response> {
-    // A group slot previews as the first thing it would play.
-    let content = match content {
+/// Previews at the size the item will be drawn (its own size × the show's), with its effects
+/// and smoothing (unset = its kind's).
+/// What a preview draws: a group slot previews as the first thing it would play, smoothed
+/// as that is; anything else as itself, at its smoothing or its kind's.
+fn preview_slot(app: &App, content: &Content, smoothing: Option<f32>) -> ApiResult<(Content, f32)> {
+    Ok(match content {
         Content::Group { group, .. } => {
             let show = app.store.read();
             let g = show.group(group).ok_or_else(|| anyhow!("no group {group:?}"))?;
             let first = *g.playable(&show).first().ok_or_else(|| anyhow!("group {} has nothing playable yet", g.name))?;
-            g.items[first].content.clone()
+            (g.items[first].content.clone(), g.items[first].smoothing())
         }
-        c => c.clone(),
-    };
+        c => (c.clone(), smoothing.unwrap_or_else(|| c.default_smoothing())),
+    })
+}
+
+/// The slot's source, with its effects (bar a random one, picked afresh each run: previews
+/// show the item without it), and the moment a still preview shows it at.
+fn preview_source(app: &App, content: &Content, effects: &Effects) -> ApiResult<(Box<dyn Source>, Duration)> {
     let (content, t) = content.for_preview(&app.cfg.text);
-    let scale = item_scale * app.now.lock().unwrap_or_else(|e| e.into_inner()).calibration.size;
     let mut src = content.build(&app.cfg, &app.store)?;
+    let effects = effects.without_random();
     if !effects.is_none() {
-        src = Box::new(FxSource::open_ended(src, effects.clone()));
+        src = Box::new(FxSource::open_ended(src, effects));
     }
     let t = src.preview_time().unwrap_or(t);
+    Ok((src, t))
+}
+
+/// The show's size (the Live tab's), which every item's size is a share of.
+fn show_size(app: &App) -> f32 {
+    app.now.lock().unwrap_or_else(|e| e.into_inner()).calibration.size
+}
+
+fn svg_response(app: &App, content: &Content, item_scale: f32, smoothing: Option<f32>, effects: &Effects) -> ApiResult<Response> {
+    let (content, smoothing) = preview_slot(app, content, smoothing)?;
+    let scale = item_scale * show_size(app);
+    let (mut src, t) = preview_source(app, &content, effects)?;
     let lasts = src.duration().map_or(String::new(), |d| format!("{:.0}", d.as_secs_f32()));
     let drawing = src.drawing(t).scaled(scale);
-    let frame = optimizer::optimize(&drawing, &app.cfg.optimizer);
+    let frame = optimizer::optimize_for(&drawing, &app.cfg.optimizer, app.cfg.output.pps, smoothing);
     let refresh = app.cfg.output.pps as f32 / frame.len().max(1) as f32;
     // Over 100 % some content runs off the field, and is cut off at its edge.
     let clipped = frame.iter().any(|p| p.pos.x.abs() > 1.0 || p.pos.y.abs() > 1.0);
@@ -493,6 +517,8 @@ fn svg_response(app: &App, content: &Content, item_scale: f32, effects: &Effects
 struct PreviewQuery {
     /// Item size for an unsaved item being edited; default 1.
     scale: Option<f32>,
+    /// Its smoothing, 0 to 1; default its kind's.
+    smoothing: Option<f32>,
 }
 
 /// Content as JSON, optionally with `"effects": {...}` alongside its fields.
@@ -505,10 +531,57 @@ struct PreviewBody {
     /// For a take: its size, as an item's (× the show size). Default 1.
     #[serde(default)]
     scale: Option<f32>,
+    /// For a take: its smoothing, as an item's. Default its kind's.
+    #[serde(default)]
+    smoothing: Option<f32>,
 }
 
 async fn preview_content(State(app): State<App>, Query(q): Query<PreviewQuery>, Json(b): Json<PreviewBody>) -> ApiResult<Response> {
-    svg_response(&app, &b.content, item_scale(q.scale.unwrap_or(1.0)), &b.effects)
+    svg_response(&app, &b.content, item_scale(q.scale.unwrap_or(1.0)), item_smoothing(q.smoothing), &b.effects)
+}
+
+/// Item sizes (%) and smoothings (%) the envelope is charted at.
+const ENVELOPE_SIZES: std::ops::RangeInclusive<u32> = 1..=20; // × 10 %
+const ENVELOPE_SMOOTHINGS: std::ops::RangeInclusive<u32> = 0..=10; // × 10 %
+
+/// One envelope at a time: it keeps every core but one busy for up to a second or two.
+static ENVELOPE_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The refresh rate the content would get at each item size and smoothing, for the editor's
+/// Size × Smoothing pad: `hz[smoothing][size]`. A moving slide is charted at its slowest of
+/// three moments; a still one at its preview. Also where it starts to run off the field
+/// (`clip_from`, % or null) and its kind's own smoothing (%). Same body as `/api/preview`;
+/// its size and smoothing are ignored.
+async fn preview_envelope(State(app): State<App>, Json(b): Json<PreviewBody>) -> ApiResult<Json<serde_json::Value>> {
+    let _turn = ENVELOPE_TURN.lock().await;
+    let job = tokio::task::spawn_blocking(move || -> ApiResult<serde_json::Value> {
+        let (content, default_smoothing) = preview_slot(&app, &b.content, None)?;
+        let (mut src, t) = preview_source(&app, &content, &b.effects)?;
+        let moments = if src.is_static() {
+            vec![t]
+        } else if let Some(d) = src.duration() {
+            vec![t, d / 3, d * 2 / 3]
+        } else {
+            vec![t, t + Duration::from_millis(1500), t + Duration::from_secs(3)]
+        };
+        let size = show_size(&app);
+        let drawings: Vec<_> = moments.iter().map(|&m| src.drawing(m).scaled(size)).collect();
+        // How far out it reaches at 100 %: past the field's edge (1) it's cut off.
+        let reach = drawings.iter().flat_map(|d| &d.paths).flat_map(|p| &p.points).fold(0.0f32, |r, p| r.max(p.x.abs()).max(p.y.abs()));
+        let sizes: Vec<f32> = ENVELOPE_SIZES.map(|i| i as f32 / 10.0).collect();
+        let smoothings: Vec<f32> = ENVELOPE_SMOOTHINGS.map(|i| i as f32 / 10.0).collect();
+        let hz = optimizer::refresh_grid(&drawings, &app.cfg.optimizer, app.cfg.output.pps, &sizes, &smoothings);
+        let pct = |v: f32| (v * 100.0).round();
+        Ok(serde_json::json!({
+            "sizes": sizes.iter().map(|&k| pct(k)).collect::<Vec<_>>(),
+            "smoothings": smoothings.iter().map(|&k| pct(k)).collect::<Vec<_>>(),
+            "hz": hz.iter().map(|row| row.iter().map(|h| (h * 10.0).round() / 10.0).collect::<Vec<_>>()).collect::<Vec<_>>(),
+            "clip_from": (reach > 1e-6).then(|| (100.0 / reach).floor()).filter(|&c| c <= 200.0),
+            "default_smoothing": pct(default_smoothing),
+            "moments": moments.len(),
+        }))
+    });
+    Ok(Json(job.await.map_err(|e| anyhow!("envelope: {e}"))??))
 }
 
 /// A map's outline and the box its marks are placed in, for the editor to place marks on
@@ -571,6 +644,8 @@ struct NewItem {
     #[serde(default = "one")]
     scale: f32,
     #[serde(default)]
+    smoothing: Option<f32>,
+    #[serde(default)]
     effects: Effects,
     content: Content,
 }
@@ -586,6 +661,11 @@ fn one() -> f32 {
 /// Sizes outside the range are clamped rather than refused: a slider can't do harm.
 fn item_scale(s: f32) -> f32 {
     if s.is_finite() { s.clamp(*ITEM_SCALE.start(), *ITEM_SCALE.end()) } else { 1.0 }
+}
+
+/// Smoothing outside 0 to 1 is clamped, as sizes are; not a number = the kind's.
+fn item_smoothing(s: Option<f32>) -> Option<f32> {
+    s.filter(|s| s.is_finite()).map(|s| s.clamp(0.0, optimizer::SMOOTHEST))
 }
 
 /// A name from outside (team, board, event, group): cleaned and upper-cased.
@@ -727,7 +807,7 @@ fn add_item(app: &App, group: Option<&str>, mut new: NewItem) -> ApiResult<Json<
         let base: String = new.content.label(show).chars().take(24).collect();
         let list = list_mut(show, group)?;
         let id = unique_id(&base, list.iter().map(|i| i.id.as_str()));
-        let item = Item { id, enabled: new.enabled, seconds: new.seconds.max(0.0), scale: item_scale(new.scale), content: new.content, effects: new.effects };
+        let item = Item { id, enabled: new.enabled, seconds: new.seconds.max(0.0), scale: item_scale(new.scale), smoothing: item_smoothing(new.smoothing), content: new.content, effects: new.effects };
         list.push(item.clone());
         Ok(item)
     })?;
@@ -738,6 +818,7 @@ fn replace_item(app: &App, group: Option<&str>, id: String, mut item: Item) -> A
     item.id = id.clone();
     item.seconds = item.seconds.max(0.0);
     item.scale = item_scale(item.scale);
+    item.smoothing = item_smoothing(item.smoothing);
     clean_content(&mut item.content)?;
     app.store.update(|show| {
         check_content(app, &item.content, show, group.is_some())?;
@@ -790,9 +871,9 @@ fn item_preview(app: &App, group: Option<&str>, id: &str) -> ApiResult<Response>
             None => &show.items,
             Some(g) => &show.group(g).ok_or_else(|| anyhow!("no group {g:?}"))?.items,
         };
-        list.iter().find(|i| i.id == id).map(|i| (i.content.clone(), i.scale, i.effects.clone())).ok_or_else(|| anyhow!("no item {id:?}"))?
+        list.iter().find(|i| i.id == id).map(|i| (i.content.clone(), i.scale, i.smoothing, i.effects.clone())).ok_or_else(|| anyhow!("no item {id:?}"))?
     };
-    svg_response(app, &content.0, content.1, &content.2)
+    svg_response(app, &content.0, content.1, content.2, &content.3)
 }
 
 async fn create_item(State(app): State<App>, Json(new): Json<NewItem>) -> ApiResult<Json<Item>> {
@@ -955,7 +1036,7 @@ async fn create_board(State(app): State<App>, Json(b): Json<NewBoard>) -> ApiRes
     let unit = clean_unit(&b.unit)?;
     let board = app.store.update(|show| {
         let id = unique_id(&title, show.boards.iter().map(|b| b.id.as_str()));
-        let board = Board { id, title, ascending: b.ascending, unit, entries: vec![] };
+        let board = Board { id, title, ascending: b.ascending, unit, entries: vec![], feed: None };
         show.boards.push(board.clone());
         Ok(board)
     })?;
@@ -983,9 +1064,76 @@ async fn update_board(State(app): State<App>, Path(id): Path<String>, Json(mut b
     }
     app.store.update(|show| {
         let slot = show.boards.iter_mut().find(|b| b.id == id).ok_or_else(|| anyhow!("no board {id:?}"))?;
+        // The feed is set on its own (`set_feed`), so a script that replaces the board keeps it.
+        board.feed = slot.feed.take();
         *slot = board;
         Ok(())
     })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct FeedPreview {
+    feed: crate::feed::Feed,
+    #[serde(default)]
+    ascending: bool,
+    /// Ask the API again, rather than read the answer it last gave.
+    #[serde(default)]
+    fetch: bool,
+    /// Pick the list and columns that look like a scoreboard.
+    #[serde(default)]
+    guess: bool,
+}
+
+/// `POST /api/feed/preview`: the lists in an API's answer and the board a feed would make of
+/// it, before anything is saved.
+async fn preview_feed(Json(b): Json<FeedPreview>) -> ApiResult<Json<serde_json::Value>> {
+    let mut feed = b.feed.cleaned()?;
+    let req = feed.request();
+    let cached = crate::fetch::get().and_then(|f| f.body(&req)).filter(|_| !b.fetch);
+    let body = match cached {
+        Some(body) => body,
+        None => {
+            let r = req.clone();
+            let got = tokio::task::spawn_blocking(move || crate::fetch::fetch(&r)).await.map_err(|e| anyhow!("fetch: {e}"))?;
+            if let Some(f) = crate::fetch::get() {
+                f.record(&req, &got);
+            }
+            match got {
+                Ok(body) => Arc::new(body),
+                Err(e) => return Ok(Json(serde_json::json!({ "error": e, "tables": [], "entries": [], "notes": [], "feed": feed }))),
+            }
+        }
+    };
+    let tables = crate::feed::tables(&body);
+    if let (true, Some(t)) = (b.guess, tables.first()) {
+        feed.rows = t.path.clone();
+        feed.name = t.name.clone().unwrap_or_default();
+        feed.score = t.score.clone().unwrap_or_default();
+    }
+    let (entries, notes, error) = match (&*body, tables.is_empty()) {
+        (crate::fetch::Body::Text(_), _) => (vec![], vec![], Some("the answer isn't JSON".to_string())),
+        (_, true) if b.guess => (vec![], vec![], Some("no list of teams in the answer".into())),
+        _ => match feed.read(&body, b.ascending) {
+            Ok((e, n)) => (e, n, None),
+            Err(e) => (vec![], vec![], Some(e)),
+        },
+    };
+    Ok(Json(serde_json::json!({ "error": error, "tables": tables, "entries": entries, "notes": notes, "feed": feed })))
+}
+
+/// `PUT /api/boards/{id}/feed`: where the board's scores come from; `null` for by hand.
+async fn set_feed(State(app): State<App>, Path(id): Path<String>, Json(feed): Json<Option<crate::feed::Feed>>) -> ApiResult<StatusCode> {
+    let feed = feed.map(crate::feed::Feed::cleaned).transpose()?;
+    let req = feed.as_ref().map(crate::feed::Feed::request);
+    app.store.update(|show| {
+        show.boards.iter_mut().find(|b| b.id == id).ok_or_else(|| anyhow!("no board {id:?}"))?.feed = feed;
+        Ok(())
+    })?;
+    // The preview's answer goes up now; the fetch thread carries on from there.
+    if let (Some(req), Some(f)) = (req, crate::fetch::get()) {
+        crate::feed::apply(&app.store, &f, &req);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

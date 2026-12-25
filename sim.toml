@@ -1,0 +1,15 @@
+# Web-only: the whole show with a simulated laser. No DAC, no galvos, nothing to plug in;
+# the panel's scope draws what the beam would. scripts/pack-sim.sh packs it up to share.
+#   ./hrv-laser --config sim.toml run        then open http://localhost:8080/
+
+[output]
+backend = "sim"
+
+[setup]
+enabled = false            # a keyboard here is just a keyboard
+
+[web]
+enabled = true
+bind = "127.0.0.1:8080"    # this computer only; "0.0.0.0:8080" lets the network in (set a password first)
+portal_bind = ""           # no captive portal, so nothing needs port 80
+data_dir = "show"          # made with a demo show on first run

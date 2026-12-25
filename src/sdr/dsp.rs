@@ -31,10 +31,16 @@ pub struct C {
 }
 
 impl C {
-    fn mul(self, o: C) -> C {
+    #[inline]
+    pub fn mul(self, o: C) -> C {
         C { re: self.re * o.re - self.im * o.im, im: self.re * o.im + self.im * o.re }
     }
-    fn norm(self) -> f32 {
+    #[inline]
+    pub fn add(self, o: C) -> C {
+        C { re: self.re + o.re, im: self.im + o.im }
+    }
+    #[inline]
+    pub fn norm(self) -> f32 {
         self.re * self.re + self.im * self.im
     }
 }
@@ -103,6 +109,8 @@ pub struct Channel {
     /// The bins it sums, in FFT order (wrapping for negative offsets).
     bins: Vec<usize>,
     primed: bool,
+    /// Its FM audio, when something wants it (the keying trace, SSTV).
+    pub audio: Option<super::audio::Audio>,
 }
 
 impl Channel {
@@ -111,7 +119,7 @@ impl Channel {
         let half = (CHANNEL_HZ / 2.0 / bin_hz).round().max(1.0) as i64;
         let centre = (offset_hz / bin_hz).round() as i64;
         let bins = (centre - half..=centre + half).map(|b| b.rem_euclid(n as i64) as usize).collect();
-        Self { open_db, level: -100.0, floor: -100.0, open: false, bins, primed: false }
+        Self { open_db, level: -100.0, floor: -100.0, open: false, bins, primed: false, audio: None }
     }
 
     /// One measurement, `dt` seconds after the last.
@@ -145,11 +153,13 @@ pub struct Analyzer {
     /// Smoothed power per bin, for display.
     display: Vec<f32>,
     pub channels: Vec<Channel>,
+    /// An I/Q byte left over from a read that ended between I and Q.
+    carry: Option<u8>,
 }
 
 impl Analyzer {
-    /// `channels`: (offset from centre in Hz, open_db).
-    pub fn new(rate: u32, channels: &[(f32, f32)]) -> Self {
+    /// `channels`: (offset from centre in Hz, open_db, whether to demodulate its audio).
+    pub fn new(rate: u32, channels: &[(f32, f32, bool)]) -> Self {
         let n = fft_size(rate);
         let window: Vec<f32> = (0..n).map(|i| 0.5 - 0.5 * (2.0 * PI * i as f32 / n as f32).cos()).collect();
         let sum: f32 = window.iter().sum();
@@ -166,13 +176,43 @@ impl Analyzer {
             work: vec![C::default(); n],
             power: vec![0.0; n],
             display: vec![0.0; n],
-            channels: channels.iter().map(|&(off, open)| Channel::new(off, open, rate, n)).collect(),
+            channels: channels
+                .iter()
+                .map(|&(off, open, audio)| {
+                    let mut c = Channel::new(off, open, rate, n);
+                    c.audio = audio.then(|| super::audio::Audio::new(off, rate));
+                    c
+                })
+                .collect(),
+            carry: None,
         }
     }
 
     /// Feeds raw `rtl_sdr` bytes (I, Q, I, Q ... unsigned, 127.5 = zero). Returns how many
     /// measurements were made.
     pub fn feed(&mut self, bytes: &[u8]) -> usize {
+        // Keeps I and Q paired across reads that end on an odd byte.
+        let joined;
+        let mut bytes = match self.carry.take() {
+            Some(b) => {
+                joined = [&[b][..], bytes].concat();
+                &joined[..]
+            }
+            None => bytes,
+        };
+        if bytes.len() % 2 == 1 {
+            self.carry = bytes.last().copied();
+            bytes = &bytes[..bytes.len() - 1];
+        }
+        // Audio needs every sample; the FFTs below skip between measurements.
+        if self.channels.iter().any(|c| c.audio.is_some()) {
+            for pair in bytes.as_chunks::<2>().0 {
+                let s = C { re: (pair[0] as f32 - 127.5) / 127.5, im: (pair[1] as f32 - 127.5) / 127.5 };
+                for a in self.channels.iter_mut().filter_map(|c| c.audio.as_mut()) {
+                    a.push(s);
+                }
+            }
+        }
         let mut made = 0;
         let mut i = 0;
         while i + 1 < bytes.len() {
@@ -288,7 +328,7 @@ mod tests {
     #[test]
     fn a_carrier_opens_its_channel_and_not_its_neighbour_45_khz_away() {
         let rate = 250_000;
-        let mut a = Analyzer::new(rate, &[(-60_000.0, 10.0), (-15_000.0, 10.0)]);
+        let mut a = Analyzer::new(rate, &[(-60_000.0, 10.0, false), (-15_000.0, 10.0, false)]);
         let mut seed = 1;
         // Quiet: the floor settles, nothing open.
         a.feed_complex(&tone(rate, 0.0, 0.0, rate as usize, &mut seed));
@@ -303,6 +343,22 @@ mod tests {
         a.feed_complex(&tone(rate, 0.0, 0.0, rate as usize / 2, &mut seed));
         assert!(!a.channels[0].open);
         assert!((a.channels[0].floor - floor).abs() < 1.0, "floor {} vs {floor}", a.channels[0].floor);
+    }
+
+    #[test]
+    fn reads_split_between_i_and_q_stay_paired() {
+        let rate = 250_000;
+        let mut seed = 5;
+        let bytes: Vec<u8> = tone(rate, 50_000.0, 0.5, rate as usize / 4, &mut seed)
+            .iter()
+            .flat_map(|s| [(s.re * 127.5 + 127.5).round() as u8, (s.im * 127.5 + 127.5).round() as u8])
+            .collect();
+        let (mut whole, mut split) = (Analyzer::new(rate, &[(50_000.0, 10.0, false)]), Analyzer::new(rate, &[(50_000.0, 10.0, false)]));
+        whole.feed(&bytes);
+        for chunk in bytes.chunks(4097) {
+            split.feed(chunk);
+        }
+        assert!((whole.channels[0].level - split.channels[0].level).abs() < 0.5, "{} vs {}", whole.channels[0].level, split.channels[0].level);
     }
 
     #[test]

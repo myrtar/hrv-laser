@@ -15,6 +15,7 @@ use crate::config::Config;
 use crate::show::{Item, ShowStore};
 use crate::health::{assess, Health};
 use crate::source::proprio::{alert_label, Mode, SelfCheck};
+use crate::sdr::{RadioState, Status};
 use crate::source::{Content, FxSource, Source};
 
 /// For items with `seconds = 0` whose content never finishes on its own.
@@ -25,6 +26,16 @@ const MAX_AUTO_SECONDS: f32 = 180.0;
 const IDLE_RETRY: Duration = Duration::from_secs(2);
 /// How often the self-check's thresholds are looked at.
 const ALERT_CHECK: Duration = Duration::from_secs(1);
+/// How often the radio channels are looked at for a break-in, and a break-in for its end.
+const RADIO_CHECK: Duration = Duration::from_millis(250);
+
+/// A radio channel cutting in (in the alert's place, below it in rank): when it ends.
+struct BreakIn {
+    hz: u64,
+    hang: Duration,
+    max: Duration,
+    at: Instant,
+}
 
 /// What's playing, for the web UI and `status`.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -83,6 +94,8 @@ struct Playing {
     started: Instant,
     /// A take's own size (items carry theirs in `item`).
     take_scale: f32,
+    /// A take's smoothing (items carry theirs in `item`).
+    take_smoothing: f32,
 }
 
 impl Playing {
@@ -165,6 +178,13 @@ pub struct Program {
     alerted: HashMap<&'static str, Instant>,
     last_check: Option<Instant>,
     health: Option<Arc<Health>>,
+    /// Set while the alert slot holds a radio break-in rather than a self-check alert.
+    break_in: Option<BreakIn>,
+    /// Per channel, the opening it last broke in for (its `open_since`): once per transmission.
+    broke_in: HashMap<u64, Instant>,
+    last_radio: Option<Instant>,
+    /// The receiver; None = the process's own (`sdr::get`), looked up as needed.
+    radio: Option<Arc<RadioState>>,
 }
 
 fn xorshift(state: &mut u64) -> u64 {
@@ -197,6 +217,10 @@ impl Program {
             alerted: HashMap::new(),
             last_check: None,
             health: crate::health::get(),
+            break_in: None,
+            broke_in: HashMap::new(),
+            last_radio: None,
+            radio: None,
         }
     }
 
@@ -212,6 +236,29 @@ impl Program {
             return changed;
         }
         let now = self.now();
+        if self.alert.is_none() {
+            // A DJ action or blackout took it off.
+            self.break_in = None;
+        }
+        let check_due = self.last_check.is_none_or(|t| now.saturating_duration_since(t) >= ALERT_CHECK);
+        let radio_due = self.last_radio.is_none_or(|t| now.saturating_duration_since(t) >= RADIO_CHECK);
+        if self.break_in.is_some() {
+            // A self-check alert outranks a break-in.
+            if check_due {
+                self.last_check = Some(now);
+                if self.check_alerts() {
+                    return true;
+                }
+            }
+            if radio_due {
+                self.last_radio = Some(now);
+                if self.break_in_over() {
+                    self.end_alert();
+                    return true;
+                }
+            }
+            return changed;
+        }
         if let Some(a) = &self.alert {
             if a.done(now) {
                 self.end_alert();
@@ -219,9 +266,15 @@ impl Program {
             }
             return changed;
         }
-        if !self.blackout && self.take.is_none() && self.last_check.is_none_or(|t| now.saturating_duration_since(t) >= ALERT_CHECK) {
+        if !self.blackout && self.take.is_none() && check_due {
             self.last_check = Some(now);
             if self.check_alerts() {
+                return true;
+            }
+        }
+        if !self.blackout && self.take.is_none() && radio_due {
+            self.last_radio = Some(now);
+            if self.check_break_ins() {
                 return true;
             }
         }
@@ -263,8 +316,9 @@ impl Program {
     }
 
     /// The source to draw and how long it has been on, or None for blackout/nothing.
-    /// Also the size to draw it at: show size × item size (× group slot size).
-    pub fn active(&mut self) -> Option<(&mut dyn Source, Duration, f32)> {
+    /// Also the size to draw it at: show size × item size (× group slot size), and how
+    /// smoothed to draw it (the item's own; a group member's, not its slot's).
+    pub fn active(&mut self) -> Option<(&mut dyn Source, Duration, f32, f32)> {
         if self.blackout {
             return None;
         }
@@ -279,8 +333,9 @@ impl Program {
             self.current.as_mut()
         }?;
         let item_scale = p.item.as_ref().map_or(p.take_scale, |i| i.scale) * p.visit.as_ref().map_or(1.0, |v| v.scale);
+        let smoothing = p.item.as_ref().map_or(p.take_smoothing, Item::smoothing);
         let t = p.elapsed(now);
-        Some((p.source.as_mut(), t, show_scale * item_scale))
+        Some((p.source.as_mut(), t, show_scale * item_scale, smoothing))
     }
 
     /// The program's clock: real time, except that it stands still while frozen.
@@ -365,12 +420,14 @@ impl Program {
     }
 
     pub fn take(&mut self, content: Content) -> Result<(), String> {
-        self.take_with(content, crate::source::Effects::default(), 1.0)
+        self.take_with(content, crate::source::Effects::default(), 1.0, None)
     }
 
     /// A take with effects. It has no end, so a CRT effect comes on but never switches off.
-    /// `scale`: its own size, as an item's (× the show size).
-    pub fn take_with(&mut self, content: Content, effects: crate::source::Effects, scale: f32) -> Result<(), String> {
+    /// `scale`: its own size, as an item's (× the show size). `smoothing`: as an item's
+    /// (unset = its kind's).
+    pub fn take_with(&mut self, content: Content, effects: crate::source::Effects, scale: f32, smoothing: Option<f32>) -> Result<(), String> {
+        let take_smoothing = smoothing.unwrap_or_else(|| content.default_smoothing());
         let label = content.label(&self.store.read());
         let mut source = content.build(&self.cfg, &self.store).map_err(|e| format!("{e:#}"))?;
         if !effects.is_none() {
@@ -378,7 +435,7 @@ impl Program {
         }
         source.on_air();
         self.end_alert();
-        self.take = Some(Playing { slot: None, item: None, visit: None, label, source, started: self.now(), take_scale: scale });
+        self.take = Some(Playing { slot: None, item: None, visit: None, label, source, started: self.now(), take_scale: scale, take_smoothing });
         self.rest = None;
         Ok(())
     }
@@ -497,17 +554,100 @@ impl Program {
         }
         let mut source: Box<dyn Source> = Box::new(SelfCheck::new(&checks, Mode::Alert, Some(health), &self.cfg.text));
         if !item.effects.is_none() {
-            source = Box::new(FxSource::new(source, item.effects.clone(), item.seconds, DEFAULT_SECONDS));
+            source = Box::new(FxSource::new(source, item.effects.clone(), item.seconds, DEFAULT_SECONDS, MAX_AUTO_SECONDS));
         }
         source.on_air();
         let label = alert_label(&checks, &readings);
         eprintln!("self-check: {label}");
-        self.alert = Some(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: self.now(), take_scale: 1.0 });
+        // Over a break-in: that ends first, its time credited to what it covered.
+        self.end_alert();
+        self.alert = Some(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: self.now(), take_scale: 1.0, take_smoothing: crate::optimizer::SMOOTHEST });
         true
+    }
+
+    fn radio(&self) -> Option<Arc<RadioState>> {
+        self.radio.clone().or_else(crate::sdr::get)
+    }
+
+    /// Cuts in with a Radio item whose channel has come alive: open for its `min_seconds`
+    /// after at least `quiet_minutes` of quiet, once per transmission. Not when its channel
+    /// is already what's playing.
+    fn check_break_ins(&mut self) -> bool {
+        let Some(radio) = self.radio() else { return false };
+        let snap = radio.snapshot();
+        if !matches!(snap.status, Status::Running) {
+            return false;
+        }
+        let items: Vec<Item> = {
+            let show = self.store.read();
+            show.items
+                .iter()
+                .chain(show.groups.iter().flat_map(|g| g.items.iter()))
+                .filter(|i| i.enabled && matches!(&i.content, Content::Radio(r) if r.break_in))
+                .cloned()
+                .collect()
+        };
+        let showing = match self.current.as_ref().and_then(|p| p.item.as_ref()).map(|i| &i.content) {
+            Some(Content::Radio(r)) if self.rest.is_none() => Some(r.hz()),
+            _ => None,
+        };
+        for item in items {
+            let Content::Radio(r) = &item.content else { continue };
+            let r = r.clone().sanitized();
+            let hz = r.hz();
+            let Some(c) = snap.channel(hz) else { continue };
+            let Some(since) = c.open_since.filter(|_| c.open) else { continue };
+            if since.elapsed().as_secs_f32() < r.min_seconds
+                || c.quiet_before.unwrap_or_default().as_secs_f32() < r.quiet_minutes * 60.0
+                || self.broke_in.get(&hz) == Some(&since)
+            {
+                continue;
+            }
+            self.broke_in.insert(hz, since);
+            if showing == Some(hz) {
+                continue;
+            }
+            let mut source = match item.content.build(&self.cfg, &self.store) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("break-in: {e:#}");
+                    continue;
+                }
+            };
+            if !item.effects.is_none() {
+                source = Box::new(FxSource::open_ended(source, item.effects.clone()));
+            }
+            source.on_air();
+            let label = format!("ON AIR: {}", r.title());
+            eprintln!("break-in: {label}");
+            self.alert = Some(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: self.now(), take_scale: 1.0, take_smoothing: crate::optimizer::SMOOTHEST });
+            let secs = |s: f32| Duration::from_secs_f32(s);
+            self.break_in = Some(BreakIn { hz, hang: secs(r.hang_seconds), max: secs(r.max_seconds), at: Instant::now() });
+            return true;
+        }
+        false
+    }
+
+    /// A break-in ends `hang` after its channel goes quiet, at `max`, or if the receiver stops.
+    fn break_in_over(&self) -> bool {
+        let Some(b) = &self.break_in else { return true };
+        if b.at.elapsed() >= b.max {
+            return true;
+        }
+        let Some(snap) = self.radio().map(|r| r.snapshot()) else { return true };
+        if !matches!(snap.status, Status::Running) {
+            return true;
+        }
+        match snap.channel(b.hz) {
+            Some(c) if c.open => false,
+            Some(c) => c.quiet_since.is_none_or(|q| q.elapsed() >= b.hang),
+            None => true,
+        }
     }
 
     /// Takes the alert off; what it covered carries on from where it was.
     fn end_alert(&mut self) {
+        self.break_in = None;
         let Some(a) = self.alert.take() else { return };
         let gap = a.elapsed(self.now());
         if let Some(p) = &mut self.current {
@@ -533,10 +673,10 @@ impl Program {
         let label = item.content.label(&self.store.read());
         let mut source = item.content.build(&self.cfg, &self.store)?;
         if !item.effects.is_none() {
-            source = Box::new(FxSource::new(source, item.effects.clone(), item.seconds, DEFAULT_SECONDS));
+            source = Box::new(FxSource::new(source, item.effects.clone(), item.seconds, DEFAULT_SECONDS, MAX_AUTO_SECONDS));
         }
         source.on_air();
-        Ok(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: self.now(), take_scale: 1.0 })
+        Ok(Playing { slot: Some(item.id.clone()), item: Some(item), visit: None, label, source, started: self.now(), take_scale: 1.0, take_smoothing: crate::optimizer::SMOOTHEST })
     }
 
     /// Starts a main-playlist item; a group slot starts a visit to its group.
@@ -687,6 +827,7 @@ impl Program {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geom::Vec2;
     use crate::show::Show;
 
     fn program(items: Vec<Item>) -> (Program, Arc<ShowStore>, std::path::PathBuf) {
@@ -708,7 +849,7 @@ mod tests {
     }
 
     fn slot(id: &str, group: &str, count: usize) -> Item {
-        Item { id: id.into(), enabled: true, seconds: 0.0, scale: 1.0, effects: Default::default(), content: Content::Group { group: group.into(), count } }
+        Item { id: id.into(), enabled: true, seconds: 0.0, scale: 1.0, smoothing: None, effects: Default::default(), content: Content::Group { group: group.into(), count } }
     }
 
     /// What's on, by its text: "A", or "X · FUN" for a group member.
@@ -717,7 +858,7 @@ mod tests {
     }
 
     fn text(id: &str, seconds: f32) -> Item {
-        Item { id: id.into(), enabled: true, seconds, scale: 1.0, effects: Default::default(), content: Content::text(id.to_uppercase()) }
+        Item { id: id.into(), enabled: true, seconds, scale: 1.0, smoothing: None, effects: Default::default(), content: Content::text(id.to_uppercase()) }
     }
 
     fn on(p: &Program) -> Option<String> {
@@ -728,7 +869,7 @@ mod tests {
     fn cycles_skips_disabled_and_unplayable_and_wraps() {
         let mut off = text("b", 1.0);
         off.enabled = false;
-        let orphan = Item { id: "c".into(), enabled: true, seconds: 1.0, scale: 1.0, effects: Default::default(), content: Content::Countdown { event: "gone".into(), after_text: "X".into(), font: None } };
+        let orphan = Item { id: "c".into(), enabled: true, seconds: 1.0, scale: 1.0, smoothing: None, effects: Default::default(), content: Content::Countdown { event: "gone".into(), after_text: "X".into(), font: None } };
         let (mut p, _store, dir) = program(vec![text("a", 1.0), off, orphan, text("d", 1.0)]);
         assert!(p.update());
         assert_eq!(on(&p).as_deref(), Some("a"));
@@ -781,13 +922,53 @@ mod tests {
         let (mut p, _store, dir) = program(vec![Item { scale: 0.5, ..text("a", 5.0) }]);
         p.set_scale(0.8).unwrap();
         p.update();
-        let size = |p: &mut Program| p.active().map(|(_, _, s)| s).unwrap();
+        let size = |p: &mut Program| p.active().map(|(_, _, s, _)| s).unwrap();
         assert!((size(&mut p) - 0.4).abs() < 1e-6, "playlist item: its 50 % × the show's 80 %");
-        p.take_with(Content::text("T"), Default::default(), 0.25).unwrap();
+        p.take_with(Content::text("T"), Default::default(), 0.25, None).unwrap();
         assert!((size(&mut p) - 0.2).abs() < 1e-6, "a take with a size: 25 % × 80 %");
         p.take(Content::text("T")).unwrap();
         assert!((size(&mut p) - 0.8).abs() < 1e-6, "a plain take: the show size");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn items_and_takes_are_smoothed_as_set_or_as_their_kind_is() {
+        let svg = Item { content: Content::Svg { file: "x.svg".into() }, ..text("pic", 5.0) };
+        assert_eq!(svg.smoothing(), 0.0, "pictures: sharp");
+        assert_eq!(Item { content: Content::marquee("M"), ..text("m", 0.0) }.smoothing(), 0.5, "marquees: half way");
+        let (mut p, _store, dir) = program(vec![Item { smoothing: Some(0.25), ..text("a", 5.0) }]);
+        p.update();
+        let smoothing = |p: &mut Program| p.active().map(|(_, _, _, s)| s).unwrap();
+        assert_eq!(smoothing(&mut p), 0.25, "an item's own");
+        p.take(Content::text("T")).unwrap();
+        assert_eq!(smoothing(&mut p), crate::optimizer::SMOOTHEST, "a take: its kind's");
+        p.take_with(Content::text("T"), Default::default(), 1.0, Some(0.0)).unwrap();
+        assert_eq!(smoothing(&mut p), 0.0, "a take with its own");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn crt_items_switch_on_and_off_in_the_playlist() {
+        use crate::source::Effects;
+        let crt = Effects { crt: true, ..Default::default() };
+        // Random with everything else set can only pick the CRT.
+        let random = Effects { glitch: true, tear: true, ripple: true, scanline: true, sparkle: true, random: true, ..Default::default() };
+        for fx in [crt, random] {
+            let (mut p, _store, dir) = program(vec![Item { effects: fx.clone(), ..text("a", 2.0) }]);
+            p.update();
+            let mut size_at = |s: f32| {
+                let (src, ..) = p.active().unwrap();
+                let d = src.drawing(Duration::from_secs_f32(s));
+                let (lo, hi) = d.paths.iter().flat_map(|q| &q.points).fold((Vec2::new(9.0, 9.0), Vec2::new(-9.0, -9.0)), |(lo, hi), v| {
+                    (Vec2::new(lo.x.min(v.x), lo.y.min(v.y)), Vec2::new(hi.x.max(v.x), hi.y.max(v.y)))
+                });
+                (hi.x - lo.x).max(hi.y - lo.y)
+            };
+            assert!(size_at(0.05) < 0.03, "{fx:?}: on, from a dot");
+            assert!(size_at(1.0) > 0.1, "{fx:?}: the picture");
+            assert!(size_at(1.95) < 0.03, "{fx:?}: off, to a dot, as its 2 s end");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
@@ -974,7 +1155,7 @@ mod tests {
 
     fn self_check(id: &str, seconds: f32, intro_minutes: f32) -> Item {
         let checks = crate::health::Checks { intro_minutes, disk_percent: 0.0, memory_percent: 0.0, ..Default::default() };
-        Item { id: id.into(), enabled: true, seconds, scale: 1.0, effects: Default::default(), content: Content::Proprioception(checks) }
+        Item { id: id.into(), enabled: true, seconds, scale: 1.0, smoothing: None, effects: Default::default(), content: Content::Proprioception(checks) }
     }
 
     /// A monitor whose CPU reads `temp` °C (the default threshold is 75).
@@ -1040,6 +1221,104 @@ mod tests {
         assert_eq!(label(&p), "ALERT: CPU HOT 81C");
         p.next();
         assert_eq!(label(&p), "A", "a DJ action dismisses it");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn radio_item(id: &str, quiet_minutes: f32) -> Item {
+        let r = crate::source::radio::RadioItem { name: "FOX".into(), freq_mhz: 146.565, break_in: true, quiet_minutes, hang_seconds: 0.2, max_seconds: 5.0, ..Default::default() };
+        Item { id: id.into(), enabled: true, seconds: 10.0, scale: 1.0, smoothing: None, effects: Default::default(), content: Content::Radio(r) }
+    }
+
+    /// A receiver running with the fox channel: `open` for `open_for`, after `quiet` of quiet.
+    fn radio_with(p: &mut Program) -> Arc<RadioState> {
+        let radio = RadioState::standalone();
+        radio.update(|s| {
+            s.status = Status::Running;
+            s.channels = vec![crate::sdr::ChannelState { hz: 146_565_000, ..Default::default() }];
+        });
+        p.radio = Some(radio.clone());
+        radio
+    }
+
+    fn key(radio: &RadioState, open_for: Duration, quiet: Duration) {
+        radio.update(|s| {
+            let c = &mut s.channels[0];
+            let since = Instant::now() - open_for;
+            (c.open, c.open_since, c.quiet_since, c.quiet_before) = (true, Some(since), None, Some(quiet));
+        });
+    }
+
+    fn unkey(radio: &RadioState) {
+        radio.update(|s| {
+            let c = &mut s.channels[0];
+            (c.open, c.open_since, c.quiet_since) = (false, None, Some(Instant::now()));
+        });
+    }
+
+    fn tick(p: &mut Program) -> bool {
+        (p.last_radio, p.last_check) = (None, None);
+        p.update()
+    }
+
+    #[test]
+    fn a_channel_coming_alive_after_quiet_breaks_in_and_the_item_resumes() {
+        let (mut p, _store, dir) = program(vec![text("a", 5.0), radio_item("fox", 5.0)]);
+        let radio = radio_with(&mut p);
+        p.update();
+        assert_eq!(label(&p), "A");
+        // A kerchunk: under min_seconds, nothing.
+        key(&radio, Duration::from_millis(300), Duration::from_secs(600));
+        assert!(!tick(&mut p));
+        // Long enough, after ten quiet minutes: it breaks in.
+        key(&radio, Duration::from_secs(2), Duration::from_secs(600));
+        let held = p.current.as_ref().unwrap().elapsed(p.now());
+        assert!(tick(&mut p));
+        assert_eq!(label(&p), "ON AIR: FOX 146.565");
+        assert_eq!(on(&p).as_deref(), Some("a"), "the playlist position is kept");
+        // Still keyed: it stays.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!tick(&mut p));
+        // Unkeyed: it hangs on, then ends, and the item carries on.
+        unkey(&radio);
+        assert!(!tick(&mut p), "hang time");
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(tick(&mut p));
+        assert_eq!(label(&p), "A");
+        assert!((p.now_playing().elapsed - held.as_secs_f32()).abs() < 0.05);
+        // The next transmission comes after only a moment's quiet: no break-in.
+        key(&radio, Duration::from_secs(2), Duration::from_secs(5));
+        assert!(!tick(&mut p));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn break_ins_rank_below_the_self_check_and_once_per_transmission() {
+        let (mut p, _store, dir) = program(vec![text("a", 5.0), self_check("s", 0.2, 0.0), radio_item("fox", 0.0)]);
+        let power = with_health(&mut p, 50.0);
+        let radio = radio_with(&mut p);
+        p.update();
+        key(&radio, Duration::from_secs(2), Duration::ZERO);
+        assert!(tick(&mut p), "quiet_minutes 0: every transmission");
+        assert_eq!(label(&p), "ON AIR: FOX 146.565");
+        // A check fires: the alert takes over from the break-in.
+        set_temp(&power, 80.0);
+        assert!(tick(&mut p));
+        assert_eq!(label(&p), "ALERT: CPU HOT 80C");
+        // The alert ends; the same transmission doesn't break in again.
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(tick(&mut p));
+        assert_eq!(label(&p), "A");
+        assert!(!tick(&mut p));
+        // A DJ action dismisses a break-in.
+        key(&radio, Duration::from_secs(3), Duration::ZERO);
+        assert!(tick(&mut p));
+        p.next();
+        assert!(!label(&p).starts_with("ON AIR"));
+        // Its own item playing: no break-in over itself.
+        p.play("fox").unwrap();
+        key(&radio, Duration::from_secs(4), Duration::ZERO);
+        tick(&mut p);
+        assert_eq!(label(&p), "radio FOX 146.565");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

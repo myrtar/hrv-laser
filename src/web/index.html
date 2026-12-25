@@ -83,24 +83,24 @@
                 <option value="group">Group (sub-playlist)</option>
                 <option value="proprioception">Self-check (the show's own health)</option>
                 <option value="radio">Radio channel (RTL-SDR)</option>
-                <option value="api">Web API value</option>
+                <option value="api">Web API values</option>
               </select>
             </label>
             <div id="kind-fields"></div>
             <div class="row">
               <label>Seconds on screen <input name="seconds" type="number" min="0" step="0.5" value="5">
                 <small>0 = until done (5 s for still items)</small></label>
-              <label>Size % <input name="size" type="number" min="10" max="200" step="5" value="100">
-                <small>of its natural size</small></label>
             </div>
             <label class="chk"><input name="enabled" type="checkbox" checked> In the cycle</label>
             <fieldset class="fx" id="fx">
               <legend>Effects</legend>
-              <label class="chk"><input type="checkbox" name="fx_glitch"> Glitch (bands jump sideways)</label>
-              <label class="chk"><input type="checkbox" name="fx_tear"> Tear (rows roll down one at a time, sliding sideways)</label>
-              <label class="chk"><input type="checkbox" name="fx_ripple"> Ripple (a row rolls up, pulling a chevron)</label>
-              <label class="chk"><input type="checkbox" name="fx_scanline"> Scanline (rolling blank stripe)</label>
-              <label class="chk"><input type="checkbox" name="fx_crt"> CRT on / off</label>
+              <label class="chk" title="Bands of the picture jump sideways now and then"><input type="checkbox" name="fx_glitch"> Glitch (bands jump)</label>
+              <label class="chk" title="Rows roll down one at a time, sliding sideways what they cross"><input type="checkbox" name="fx_tear"> Tear (rows roll down)</label>
+              <label class="chk" title="A row rolls up, pulling what it crosses into a chevron"><input type="checkbox" name="fx_ripple"> Ripple (a row rolls up)</label>
+              <label class="chk" title="A blank stripe rolls down through the picture"><input type="checkbox" name="fx_scanline"> Scanline (blank stripe)</label>
+              <label class="chk" title="Comes on like an old CRT (dot, line, picture) and goes off the same way as the item ends"><input type="checkbox" name="fx_crt"> CRT on / off</label>
+              <label class="chk" title="Random points twinkle: the beam rests a moment on a few at a time"><input type="checkbox" name="fx_sparkle"> Sparkle (twinkle)</label>
+              <label class="chk" title="One more of these, picked at random each time the item comes on"><input type="checkbox" name="fx_random"> Random (one, each run)</label>
               <div class="row">
                 <label>Draw as
                   <select name="fx_reveal">
@@ -115,6 +115,30 @@
           </div>
           <div class="preview-box">
             <div class="preview" id="editor-preview"></div>
+            <!-- Size × Smoothing: the refresh rate at each, banded; drag the dot or type. -->
+            <div class="look-pad" id="look-pad">
+              <div class="pad-y" id="pad-y">
+                <span class="tick">100</span>
+                <span class="axis-name">Smoothed %</span>
+                <input name="smoothing" type="number" min="0" max="100" step="5" value="100" aria-label="Smoothed %"
+                  title="0 = sharp but slower, 100 = fast but rounder">
+                <span class="tick">0</span>
+              </div>
+              <div class="pad-square" id="pad-square" tabindex="0" role="slider" aria-valuemin="10" aria-valuemax="200"
+                aria-label="Size and smoothing: left and right for size, up and down for smoothing">
+                <canvas id="pad-canvas"></canvas>
+                <span class="pad-thumb" id="pad-thumb"></span>
+              </div>
+              <div class="pad-x">
+                <span class="tick">10</span>
+                <label class="axis-name">Size % <input name="size" type="number" min="10" max="200" step="5" value="100"
+                  title="Of its natural size"></label>
+                <span class="tick">200</span>
+              </div>
+            </div>
+            <div class="pad-legend" id="pad-legend" hidden>
+              <span class="band-green">30+</span><span class="band-blue">25–30</span><span class="band-amber">20–25</span><span class="band-red">&lt;20 Hz</span>
+            </div>
             <small id="editor-hz"></small>
           </div>
         </div>
@@ -178,6 +202,7 @@
     </div>
 
     <div class="tab" id="tab-boards" hidden>
+      <form class="card" id="feed" hidden></form>
       <div id="boards"></div>
       <form class="card" id="new-board">
         <h3>New board</h3>

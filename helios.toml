@@ -18,7 +18,8 @@ name = ""                             # a particular Helios by name; empty = the
 modulation = "ttl"
 
 [text]
-# font = "laser"        # capitals only, about 10-25 % quicker to scan than "hershey" (the default)
+# font = "laser"        # capitals only, about 5-10 % quicker to scan than "hershey" (the default)
+# font = "script"       # cursive: each word one smooth stroke, ~80 % fewer blanked jumps; write in lower case
 
 # No [laser_pin]: the laser's on/off comes from the Helios, in step with the mirrors.
 

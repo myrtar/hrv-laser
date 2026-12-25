@@ -29,6 +29,8 @@ pub struct Engine {
     last: Option<Drawing>,
     /// Size the last frame was drawn at; a change re-renders static content too.
     last_scale: f32,
+    /// How smoothed the last frame was drawn (`optimizer::SMOOTHEST`); likewise.
+    last_smoothing: f32,
     frame_points: usize,
     dirty: bool,
     now_playing: Arc<Mutex<NowPlaying>>,
@@ -89,6 +91,7 @@ impl Engine {
             cfg,
             last: None,
             last_scale: 1.0,
+            last_smoothing: optimizer::SMOOTHEST,
             frame_points: 0,
             dirty: true,
             now_playing,
@@ -134,7 +137,7 @@ impl Engine {
         };
         match cmd {
             Command::Take(content) => report(self.program.take(content)),
-            Command::TakeWith(content, effects, scale) => report(self.program.take_with(content, effects, scale)),
+            Command::TakeWith(content, effects, scale, smoothing) => report(self.program.take_with(content, effects, scale, smoothing)),
             Command::Release => {
                 self.program.release();
             }
@@ -301,7 +304,8 @@ impl Engine {
                 self.close_setup();
                 eprintln!("setup mode finished; the show has the laser back");
             } else {
-                if s.take_changed() {
+                if s.take_changed() || self.last_smoothing != optimizer::SMOOTHEST {
+                    self.last_smoothing = optimizer::SMOOTHEST;
                     self.dirty = true;
                 }
                 // At the show's size, so a laser tuned to a small patch of wall still puts
@@ -315,9 +319,10 @@ impl Engine {
             }
         }
         let drawing = match self.program.active() {
-            Some((src, t, scale)) => {
-                if scale != self.last_scale {
+            Some((src, t, scale, smoothing)) => {
+                if scale != self.last_scale || smoothing != self.last_smoothing {
                     self.last_scale = scale;
+                    self.last_smoothing = smoothing;
                     self.dirty = true;
                 }
                 if src.is_static() && !self.dirty {
@@ -334,7 +339,7 @@ impl Engine {
     }
 
     fn submit(&mut self, drawing: Drawing) {
-        let frame = optimizer::optimize(&drawing, &self.cfg.optimizer);
+        let frame = optimizer::optimize_for(&drawing, &self.cfg.optimizer, self.cfg.output.pps, self.last_smoothing);
         self.frame_points = frame.len();
         self.streamer.submit(frame);
         self.last = Some(drawing);
