@@ -265,7 +265,7 @@ pub fn slice(d: &Drawing, from: f32, to: f32) -> Drawing {
                 walked += seg;
             }
             if !piece.is_empty() {
-                out.push(Polyline { points: piece, closed: false, intensity: p.intensity, holds: Vec::new() });
+                out.push(Polyline { points: piece, closed: false, intensity: p.intensity, holds: Vec::new(), own_dwell: false });
             }
         }
         at += len;
@@ -318,7 +318,7 @@ fn band(d: Drawing, y0: f32, y1: f32, inside: impl Fn(Vec<Vec2>) -> Option<Vec<V
         for (flag, pts) in split_band(p, y0, y1) {
             let kept = if flag { inside(pts) } else { Some(pts) };
             if let Some(pts) = kept {
-                paths.push(Polyline { points: pts, closed: false, intensity: p.intensity, holds: Vec::new() });
+                paths.push(Polyline { points: pts, closed: false, intensity: p.intensity, holds: Vec::new(), own_dwell: false });
             }
         }
     }

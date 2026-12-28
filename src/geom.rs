@@ -67,15 +67,18 @@ pub struct Polyline {
     /// Where the beam rests on its way round: (vertex index, extra points held there). The
     /// optimizer hits these vertices exactly and dwells; the sparkle effect sets them.
     pub holds: Vec<(usize, u16)>,
+    /// Its corners rest for `holds` and nothing else, whatever the corner settings and
+    /// smoothing: for the pattern that measures what those should be.
+    pub own_dwell: bool,
 }
 
 impl Polyline {
     pub fn open(points: Vec<Vec2>) -> Self {
-        Self { points, closed: false, intensity: 1.0, holds: Vec::new() }
+        Self { points, closed: false, intensity: 1.0, holds: Vec::new(), own_dwell: false }
     }
 
     pub fn closed(points: Vec<Vec2>) -> Self {
-        Self { points, closed: true, intensity: 1.0, holds: Vec::new() }
+        Self { points, closed: true, intensity: 1.0, holds: Vec::new(), own_dwell: false }
     }
 
     /// The same stroke traced the other way; holds stay on their vertices.

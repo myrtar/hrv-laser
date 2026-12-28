@@ -42,8 +42,8 @@ Set a password on the Setup tab before the event: without one, anyone on the net
 ### Smoothed %
 
 Each item's **Smoothed %** trades sharpness for refresh. At 0 the beam hits every vertex and
-dwells fully at every corner, and a heavy frame is never sped up, so it's drawn slow but
-sharp. At 100 it gets an exact point only every 15° of bend, gentle corners dwell less,
+dwells fully at every corner (for as long as [Corner sharpness](#corner-sharpness) measured), and a heavy frame is never sped up, so it's drawn slow but
+sharp. At 100 it gets an exact point only every 15° of bend, corners dwell less,
 and heavy frames may run the beam up to `max_speedup`. That's fast, but corners round off.
 SVG pictures and traces default to 0 and marquees to 50; everything else defaults to 100.
 On the shield SVG, 0 % is 16 Hz and 100 % is 25 Hz.
@@ -67,7 +67,7 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 | `PUT /api/boards/{id}` | replace a whole board `{"title", "unit", "ascending", "entries": [{"name", "score"}, ...]}` |
 | `PUT /api/marks/{name}` | a named mark on every map item: `{"on": false}` (a fox found), `{"x": 0.3, "y": 0.6}` (0–1 across, up); returns the items changed |
 | `POST /api/take` | content, e.g. `{"kind": "text", "text": "QRV"}`; optional `"scale"` and `"smoothing"` (0–1) as an item's |
-| `POST /api/control` | `{"action": "next"}`, `prev`, `release`, `{"action": "play", "id": ...}`, `{"action": "hold", "on": true}`, `{"action": "blackout", "on": true}`, `{"action": "rest", "percent": 25}`, `{"action": "size", "percent": 70}`, `{"action": "rotate", "degrees": -2.5}`, `{"action": "zone", "left": -1, "right": 1, "bottom": -0.2, "top": 1}` |
+| `POST /api/control` | `{"action": "next"}`, `prev`, `release`, `{"action": "play", "id": ...}`, `{"action": "hold", "on": true}`, `{"action": "blackout", "on": true}`, `{"action": "rest", "percent": 25}`, `{"action": "size", "percent": 70}`, `{"action": "rotate", "degrees": -2.5}`, `{"action": "corner", "points": 7}`, `{"action": "zone", "left": -1, "right": 1, "bottom": -0.2, "top": 1}` |
 | `POST /api/items`, `PUT`/`DELETE /api/items/{id}`, `PUT /api/order` | playlist; an item's `smoothing` is 0–1, unset = its kind's |
 | `POST /api/groups`, `PUT`/`DELETE /api/groups/{id}`, `/api/groups/{id}/items…` | groups and their items |
 | `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` as `2026-10-17T09:00:00`) |
@@ -90,7 +90,7 @@ The program's stdin takes the same commands: content words take it (`text <words
 `marquee <words>`, `pattern <name>`, `anim pong`, `svg <file>`, `trace <file>`, `ild <file>`, `cw <text>`),
 plus `release next prev play <item> hold auto blank unblank rest <pct> size <pct>`,
 calibration (`scale <s> [<sy>]`, `offset <x> <y>`, `flip x|y`, `swap`, `rotate <deg>`,
-`keystone v|h <k>`, `pincushion x|y <k>`, `zone <left> <right> <bottom> <top>|off`, `shift <us>`, `cal [save|revert|forget]`), `status` and `quit`.
+`keystone v|h <k>`, `pincushion x|y <k>`, `zone <left> <right> <bottom> <top>|off`, `shift <us>`, `corner <points>|off`, `cal [save|revert|forget]`), `status` and `quit`.
 
 ## Configs
 
@@ -206,6 +206,24 @@ The **safety zone** (Setup tab) is a box in the scan field: the LASER is off out
 whatever is playing, so the beam stays out of the audience. It's the whole field by
 default, which also blanks anything pushed past the field's edge.
 
+
+### Corner sharpness
+
+Galvos differ in how long they need to reach a corner, and sales pages don't say. Measure
+yours (Setup → Corner sharpness), after setting the show size and laser timing:
+
+1. **Show corners** draws a comb of eight teeth, with a straight line where their tips belong.
+   Each tip is held longer than the last: 1, 2, 3, 5, 7, 10, 14 and 20 points. One held too
+   briefly stops short of the line.
+2. Count from the end where the line sticks out, and tap the first tooth that touches it.
+3. **Show sideways** does the same for the other mirror. Keep the higher number.
+4. Save the calibration.
+
+That's how long a corner is held at Smoothed 0 %. At 100 % it's about a third of that, and
+less at gentle corners. Until it's measured, corners use the config's `corner_dwell` (3), and
+smoothing hardly changes them. A higher number is sharper but slower to redraw, most of all
+for pictures, which default to 0 %: check their refresh rate afterwards. It's saved per
+output, in points, so measure again after changing `pps` or making the show much bigger.
 
 ## Signal channels
 

@@ -202,6 +202,13 @@ impl Engine {
                     None => eprintln!("laser shift {us} µs (`cal save` to keep it)"),
                 }
             }
+            Command::Corner(points) => {
+                self.cal.corner_points = points.map(|n| n.clamp(1, crate::calibration::MAX_CORNER_POINTS));
+                match self.cal.corner_points {
+                    Some(n) => eprintln!("sharp corners held {n} points (`cal save` to keep it)"),
+                    None => eprintln!("sharp corners held {} points, from the config (`cal save` to keep it)", self.cfg.optimizer.corner_dwell),
+                }
+            }
             Command::SetupOpen => self.open_setup(),
             Command::SetupClose => self.close_setup(),
             Command::Key(key) => match &mut self.setup {
@@ -339,7 +346,7 @@ impl Engine {
     }
 
     fn submit(&mut self, drawing: Drawing) {
-        let frame = optimizer::optimize_for(&drawing, &self.cfg.optimizer, self.cfg.output.pps, self.last_smoothing);
+        let frame = optimizer::optimize_for(&drawing, &self.cfg.optimizer.calibrated(&self.cal), self.cfg.output.pps, self.last_smoothing);
         self.frame_points = frame.len();
         self.streamer.submit(frame);
         self.last = Some(drawing);
@@ -379,6 +386,7 @@ impl Engine {
         np.calibration = self.cal.clone();
         np.laser_shift_us = Some(self.streamer.laser_shift());
         np.laser_shift_step_us = self.streamer.laser_shift_step_us();
+        np.corner_points = self.cal.corner_points.map_or(self.cfg.optimizer.corner_dwell, usize::from);
         np.output = self.cfg.output.backend.name();
         let stats = self.streamer.stats();
         np.output_down = stats.dac_down.load(std::sync::atomic::Ordering::Relaxed);

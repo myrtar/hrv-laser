@@ -66,6 +66,9 @@ pub enum Command {
     /// Laser timing relative to the mirrors, µs (+ = later): the laser pin's, or the
     /// stream's on an output that carries both (the Helios).
     Shift(i64),
+    /// Points a sharp corner is held on these galvos, as measured with the corners pattern;
+    /// None = back to the config's `corner_dwell`.
+    Corner(Option<u16>),
     Calibration(CalOp),
     /// A keyboard appeared on the host: setup mode takes the laser (`crate::setup`).
     SetupOpen,
@@ -81,7 +84,7 @@ impl Command {
     pub const HELP: &'static str = "commands: pattern <name> | anim <name> | svg <file> | trace <file> | text <words> | marquee <words> | cw <words> | pings <file> | ild <file> \
                                     | countdown <event> | board <id> | leaders <id> | release | next | prev | play <item> \
                                     | hold | auto | blank | unblank | rest <percent> | size <percent> | scale <s> [<sy>] | offset <x> <y> \
-                                    | flip x|y | swap | rotate <deg> | zone <left> <right> <bottom> <top>|off | keystone v|h <k> | pincushion x|y <k> | shift <us> | cal [save|revert|forget] | status | quit";
+                                    | flip x|y | swap | rotate <deg> | zone <left> <right> <bottom> <top>|off | keystone v|h <k> | pincushion x|y <k> | shift <us> | corner <points>|off | cal [save|revert|forget] | status | quit";
 
     pub fn parse(line: &str) -> Result<Self> {
         // Commands whose argument is the rest of the line, spaces included.
@@ -137,6 +140,8 @@ impl Command {
             ["keystone", "h", k] => Self::Distort(Distortion::KeystoneH, num(k)?),
             ["pincushion", "x", k] => Self::Distort(Distortion::PincushionX, num(k)?),
             ["pincushion", "y", k] => Self::Distort(Distortion::PincushionY, num(k)?),
+            ["corner", "off"] => Self::Corner(None),
+            ["corner", n] => Self::Corner(Some(n.parse().map_err(|_| anyhow!("corner takes whole points, e.g. corner 7"))?)),
             ["shift", us] => Self::Shift(us.parse().map_err(|_| anyhow!("shift takes whole µs, e.g. shift -300"))?),
             ["cal"] => Self::Calibration(CalOp::Print),
             ["cal", "save"] => Self::Calibration(CalOp::Save),
@@ -196,6 +201,9 @@ mod tests {
         assert_eq!(Command::parse("cal forget").unwrap(), Command::Calibration(CalOp::Forget));
         assert!(Command::parse("cal delete").is_err());
         assert_eq!(Command::parse("shift -300").unwrap(), Command::Shift(-300));
+        assert_eq!(Command::parse("corner 7").unwrap(), Command::Corner(Some(7)));
+        assert_eq!(Command::parse("corner off").unwrap(), Command::Corner(None));
+        assert!(Command::parse("corner -1").is_err());
         assert!(Command::parse("shift 1.5").is_err());
         assert!(Command::parse("scale big").is_err());
         assert!(Command::parse("scale nan").is_err() && Command::parse("offset inf 0").is_err(), "finite numbers only");

@@ -307,6 +307,27 @@
           <label>Exact, µs <input type="number" id="shift-num" step="1" min="-50000" max="50000"></label>
         </div>
       </div>
+      <div class="card" id="corners">
+        <h3>Corner sharpness</h3>
+        <p class="hint">Measures how long the beam must rest at a corner for these galvos to reach it. Set the show size
+          and laser timing first, then show the corners: a comb with a straight line where its tips belong. Each tooth's
+          tip is held longer than the last, and one held too briefly stops short of the line. Count from the end where
+          the line sticks out, and tap the <b>first tooth that touches it</b>.</p>
+        <svg class="corner-key" id="corner-key" viewBox="0 0 180 62" role="img" aria-label="Eight teeth, the first ones falling short of the line"></svg>
+        <div class="row">
+          <button type="button" id="take-corners" class="accent">Show corners</button>
+          <button type="button" id="take-corners-side" class="accent">Show sideways</button>
+        </div>
+        <div class="row corner-teeth" id="corner-teeth" role="group" aria-label="First tooth that touches the line"></div>
+        <small>Do both ways, one for each mirror, and keep the higher number.</small>
+        <div class="slider">
+          <label>Sharp corner <b id="corner-val"></b></label>
+          <input type="range" id="corner" min="1" max="40" step="1" value="3">
+          <small>For anything between two teeth. An item's Smoothed % runs its corners from this at 0 to about a third of it
+            at 100. Longer is sharper but slower to redraw. Saved with the calibration.</small>
+        </div>
+        <div class="row"><button type="button" id="corner-clear">Clear measurement</button></div>
+      </div>
       <div class="card" id="geometry">
         <h3>Keystone &amp; distortion</h3>
         <p class="hint">Show the grid, then adjust until its lines are straight, parallel and evenly spaced on the surface.</p>

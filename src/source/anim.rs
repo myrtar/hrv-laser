@@ -1964,7 +1964,7 @@ impl Source for Trace {
                 partial.push(w[1]);
                 budget -= d;
             }
-            paths.push(Polyline { points: partial, closed: false, intensity: p.intensity, holds: Vec::new() });
+            paths.push(Polyline { points: partial, closed: false, intensity: p.intensity, holds: Vec::new(), own_dwell: false });
             break;
         }
         Drawing { paths }

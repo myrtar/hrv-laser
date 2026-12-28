@@ -252,7 +252,7 @@ fn run(cfg: Config, initial: Option<Content>, no_web: bool) -> Result<()> {
 fn preview(cfg: Config, content: &Content, out: &Path, t: f32) -> Result<()> {
     let store = ShowStore::open(&cfg.web.data_dir)?;
     let mut src = content.build(&cfg, &store)?;
-    let mut frame = optimizer::optimize_for(&src.drawing(Duration::from_secs_f32(t)), &cfg.optimizer, cfg.output.pps, content.default_smoothing());
+    let mut frame = optimizer::optimize_for(&src.drawing(Duration::from_secs_f32(t)), &cfg.optimizer.calibrated(&cfg.calibration.clone().sanitized()), cfg.output.pps, content.default_smoothing());
     cfg.calibration.clone().sanitized().apply_frame(&mut frame);
     std::fs::write(out, preview::frame_to_svg(&frame))?;
 

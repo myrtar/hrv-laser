@@ -216,6 +216,7 @@ function renderNow(np) {
   renderCal(np.calibration);
   renderSize(np.calibration);
   renderShift(np.laser_shift_us, np.laser_shift_step_us);
+  renderCorner(np);
   const slider = $('#rest');
   if (document.activeElement !== slider) {
     slider.value = np.rest_percent || 0;
@@ -391,6 +392,50 @@ function renderShift(us, step) {
   $('#shift-step').textContent = step
     ? `It moves a point at a time (${Math.round(step)} µs here); typical galvos need +100 to +300 µs.`
     : '';
+}
+
+/** The corner dwell in use: measured (a tooth of the corners pattern, or in between), or the config's. */
+function renderCorner(np) {
+  const teeth = state.corner_teeth || [];
+  const box = $('#corner-teeth');
+  if (box.children.length !== teeth.length) {
+    box.replaceChildren(...teeth.map((n, i) => h('button', { type: 'button', title: `Hold corners ${n} point${n === 1 ? '' : 's'}`, onclick: () => setCorner(n) }, String(i + 1))));
+    drawCornerKey(teeth.length);
+  }
+  const measured = np.calibration && np.calibration.corner_points;
+  [...box.children].forEach((b, i) => {
+    const on = teeth[i] === measured;
+    b.classList.toggle('accent', on);
+    b.setAttribute('aria-pressed', on);
+  });
+  const slider = $('#corner');
+  if (document.activeElement !== slider && !slider.dragging) {
+    slider.value = np.corner_points;
+    showCorner(np.corner_points, !!measured, np.pps);
+  }
+  $('#corner-clear').hidden = !measured;
+}
+
+function showCorner(points, measured, pps) {
+  const us = pps ? ` (${Math.round(points / pps * 1e6)} µs)` : '';
+  $('#corner-val').textContent = `${points} point${Number(points) === 1 ? '' : 's'}${us}${measured ? '' : ' · not measured'}`;
+}
+
+function setCorner(points) {
+  return api('POST', '/api/control', { action: 'corner', points }).catch((e) => toast(e.message));
+}
+
+/** What to look for: the comb with its first teeth falling short, touching from the fourth on. */
+function drawCornerKey(n) {
+  const w = 18, x0 = 22, line = 14, foot = 46;
+  let d = `M${x0} ${foot}`, labels = '';
+  for (let i = 0; i < n; i++) {
+    const x = x0 + w * i + w / 2, short = Math.max(0, 3 - i) * 3.5;
+    d += short ? `L${x - 2} ${line + short + 2}Q${x} ${line + short - 2} ${x + 2} ${line + short + 2}` : `L${x} ${line}`;
+    d += `L${x + w / 2} ${foot}`;
+    labels += `<text x="${x}" y="58">${i + 1}</text>`;
+  }
+  $('#corner-key').innerHTML = `<path d="${d}"/><path d="M${x0 - w / 2} ${line}H${x0 + w * (n - 0.3)}"/>${labels}`;
 }
 
 /** Show size, part of the live calibration. */
@@ -2319,6 +2364,13 @@ function wireGeometry() {
   slider.addEventListener('change', () => { slider.dragging = false; live(); slider.blur(); });
   $('#shift-num').addEventListener('change', (e) => { shift(Number(e.target.value) || 0); e.target.blur(); });
   $('#take-dots').onclick = () => takeContent({ kind: 'pattern', name: 'dots' });
+  $('#take-corners').onclick = () => takeContent({ kind: 'pattern', name: 'corners' });
+  $('#take-corners-side').onclick = () => takeContent({ kind: 'pattern', name: 'corners-side' });
+  const corner = $('#corner');
+  const liveCorner = throttle(() => setCorner(Number(corner.value)), 80);
+  corner.addEventListener('input', () => { corner.dragging = true; showCorner(corner.value, true, state.now && state.now.pps); liveCorner(); });
+  corner.addEventListener('change', () => { corner.dragging = false; liveCorner(); corner.blur(); });
+  $('#corner-clear').onclick = () => setCorner(null);
   const calOp = (op, msg) => act(() => api('POST', '/api/control', { action: 'calibration', op }), msg);
   $('#cal-save').onclick = () => calOp('save', 'Calibration saved');
   $('#cal-revert').onclick = () => calOp('revert', 'Reverted');

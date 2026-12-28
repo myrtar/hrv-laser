@@ -276,6 +276,8 @@ struct StateView {
     /// What's playing, with the power report under "power".
     now: serde_json::Value,
     patterns: &'static [&'static str],
+    /// Points each tooth of the corners pattern is held, first to last.
+    corner_teeth: [u16; 8],
     animations: &'static [&'static str],
     media: Vec<String>,
     /// Whether the panel asks for a password, and where it was set.
@@ -292,6 +294,7 @@ async fn state(State(app): State<App>) -> ApiResult<Json<StateView>> {
         show: app.store.read().clone(),
         now: status(&app),
         patterns: TestPattern::NAMES,
+        corner_teeth: crate::source::test_pattern::CORNER_TEETH,
         animations: anim::NAMES,
         text: app.cfg.text.clone(),
         media: media_files(&app.store)?,
@@ -397,6 +400,9 @@ enum Control {
     Calibration { op: CalOp },
     /// Laser timing, `{"action": "shift", "us": -500}`
     Shift { us: i64 },
+    /// Corner dwell measured with the corners pattern, `{"action": "corner", "points": 7}`;
+    /// null = back to the config's.
+    Corner { points: Option<u16> },
 }
 
 async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<StatusCode> {
@@ -435,6 +441,13 @@ async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<St
                 return Err(anyhow!("laser timing must be within ±{max} µs").into());
             }
             Command::Shift(us)
+        }
+        Control::Corner { points } => {
+            let max = crate::calibration::MAX_CORNER_POINTS;
+            if points.is_some_and(|n| !(1..=max).contains(&n)) {
+                return Err(anyhow!("corners can be held 1 to {max} points").into());
+            }
+            Command::Corner(points)
         }
     };
     send(&app, cmd)
@@ -485,6 +498,11 @@ fn preview_source(app: &App, content: &Content, effects: &Effects) -> ApiResult<
     Ok((src, t))
 }
 
+/// The optimizer's settings with the corner dwell in use, as the show draws.
+fn drawn_with(app: &App) -> optimizer::OptimizerConfig {
+    app.cfg.optimizer.calibrated(&app.now.lock().unwrap_or_else(|e| e.into_inner()).calibration)
+}
+
 /// The show's size (the Live tab's), which every item's size is a share of.
 fn show_size(app: &App) -> f32 {
     app.now.lock().unwrap_or_else(|e| e.into_inner()).calibration.size
@@ -496,7 +514,7 @@ fn svg_response(app: &App, content: &Content, item_scale: f32, smoothing: Option
     let (mut src, t) = preview_source(app, &content, effects)?;
     let lasts = src.duration().map_or(String::new(), |d| format!("{:.0}", d.as_secs_f32()));
     let drawing = src.drawing(t).scaled(scale);
-    let frame = optimizer::optimize_for(&drawing, &app.cfg.optimizer, app.cfg.output.pps, smoothing);
+    let frame = optimizer::optimize_for(&drawing, &drawn_with(app), app.cfg.output.pps, smoothing);
     let refresh = app.cfg.output.pps as f32 / frame.len().max(1) as f32;
     // Over 100 % some content runs off the field, and is cut off at its edge.
     let clipped = frame.iter().any(|p| p.pos.x.abs() > 1.0 || p.pos.y.abs() > 1.0);
@@ -570,7 +588,7 @@ async fn preview_envelope(State(app): State<App>, Json(b): Json<PreviewBody>) ->
         let reach = drawings.iter().flat_map(|d| &d.paths).flat_map(|p| &p.points).fold(0.0f32, |r, p| r.max(p.x.abs()).max(p.y.abs()));
         let sizes: Vec<f32> = ENVELOPE_SIZES.map(|i| i as f32 / 10.0).collect();
         let smoothings: Vec<f32> = ENVELOPE_SMOOTHINGS.map(|i| i as f32 / 10.0).collect();
-        let hz = optimizer::refresh_grid(&drawings, &app.cfg.optimizer, app.cfg.output.pps, &sizes, &smoothings);
+        let hz = optimizer::refresh_grid(&drawings, &drawn_with(&app), app.cfg.output.pps, &sizes, &smoothings);
         let pct = |v: f32| (v * 100.0).round();
         Ok(serde_json::json!({
             "sizes": sizes.iter().map(|&k| pct(k)).collect::<Vec<_>>(),

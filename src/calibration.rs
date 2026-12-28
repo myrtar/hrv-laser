@@ -50,6 +50,11 @@ pub struct Calibration {
     /// config's `[laser_pin]`. Only matters with a laser pin.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub laser_shift_us: Option<i64>,
+    /// Points the beam must rest at a sharp corner for these galvos to reach it, measured with
+    /// the corners pattern; None = not measured, the config's `corner_dwell`. In points, so
+    /// measure again after changing `pps`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corner_points: Option<u16>,
     /// The safety zone, in the scan field (−1..1 each way, after all of the above): the
     /// laser is off for any point outside it, so the beam can be kept out of the audience or
     /// off a doorway whatever the content does. The mirrors still move there, dark. The
@@ -71,6 +76,8 @@ const MAX_KEYSTONE_SUM: f32 = 0.6;
 pub const MAX_PINCUSHION: f32 = 0.3;
 /// Laser timing limit either way, µs: well past any sound card's latency.
 pub const MAX_LASER_SHIFT_US: i64 = 50_000;
+/// The longest corner dwell, points: 2 ms at 20K pps, slower than any galvo worth using.
+pub const MAX_CORNER_POINTS: u16 = 40;
 
 impl Default for Calibration {
     fn default() -> Self {
@@ -90,6 +97,7 @@ impl Default for Calibration {
             size: 1.0,
             rest_percent: 0.0,
             laser_shift_us: None,
+            corner_points: None,
             clip_left: -1.0,
             clip_right: 1.0,
             clip_bottom: -1.0,
@@ -225,6 +233,7 @@ impl Calibration {
         self.size = if self.size.is_finite() { self.size.clamp(*size.start(), *size.end()) } else { 1.0 };
         self.rest_percent = if self.rest_percent.is_finite() { self.rest_percent.clamp(0.0, crate::show::MAX_REST_PERCENT) } else { 0.0 };
         self.laser_shift_us = self.laser_shift_us.map(|us| us.clamp(-MAX_LASER_SHIFT_US, MAX_LASER_SHIFT_US));
+        self.corner_points = self.corner_points.map(|n| n.clamp(1, MAX_CORNER_POINTS));
         self.set_rotation(self.rotate_deg);
         let (l, r, b, t) = (self.clip_left, self.clip_right, self.clip_bottom, self.clip_top);
         self.set_zone(l, r, b, t);
@@ -263,6 +272,9 @@ impl fmt::Display for Calibration {
         if let Some(us) = self.laser_shift_us {
             write!(f, "\nlaser_shift_us = {us}")?;
         }
+        if let Some(n) = self.corner_points {
+            write!(f, "\ncorner_points = {n}")?;
+        }
         Ok(())
     }
 }
@@ -280,6 +292,17 @@ mod tests {
         let set = Calibration { laser_shift_us: Some(-900_000), ..Default::default() }.sanitized();
         assert_eq!(set.laser_shift_us, Some(-MAX_LASER_SHIFT_US));
         assert!(set.to_string().ends_with(&format!("laser_shift_us = -{MAX_LASER_SHIFT_US}")));
+    }
+
+    #[test]
+    fn corner_points_are_optional_clamped_and_printed_only_when_set() {
+        let old: Calibration = serde_json::from_str(r#"{"scale_x": 0.5}"#).unwrap();
+        assert_eq!(old.corner_points, None, "not measured: the config's");
+        assert!(!old.to_string().contains("corner_points") && !serde_json::to_string(&old).unwrap().contains("corner_points"));
+        let set = |n| Calibration { corner_points: Some(n), ..Default::default() }.sanitized();
+        assert_eq!((set(0).corner_points, set(900).corner_points), (Some(1), Some(MAX_CORNER_POINTS)));
+        let printed: toml::Table = toml::from_str(&set(7).to_string()).unwrap();
+        assert_eq!(printed["calibration"]["corner_points"].as_integer(), Some(7), "pastes back into a config");
     }
 
     #[test]

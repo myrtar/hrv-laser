@@ -23,6 +23,13 @@ pub enum TestPattern {
     /// Evenly spaced grid over the field, for keystone and pincushion correction: adjust
     /// until the lines are straight, parallel and evenly spaced on the surface.
     Grid,
+    /// A comb for measuring how long these galvos need at a corner: each tooth's tip is held
+    /// longer than the last (`CORNER_TEETH`), and a straight line runs where the tips belong.
+    /// Too short a hold and the tip falls short of the line; the first tooth to reach it is
+    /// the hold to use. The line sticks out past the first tooth, to count from.
+    Corners,
+    /// The same on its side, for the other mirror.
+    CornersSide,
     /// Back-and-forth sweep on one axis only, for checking each axis's wiring.
     XLine,
     YLine,
@@ -33,7 +40,7 @@ pub enum TestPattern {
 }
 
 impl TestPattern {
-    pub const NAMES: &'static [&'static str] = &["ilda", "grid", "square", "circle", "star", "dots", "spin", "xline", "yline", "hold"];
+    pub const NAMES: &'static [&'static str] = &["ilda", "grid", "square", "circle", "star", "dots", "corners", "corners-side", "spin", "xline", "yline", "hold"];
 
     pub fn parse(name: &str) -> Result<Self> {
         Ok(match name {
@@ -43,6 +50,8 @@ impl TestPattern {
             "circle" => Self::Circle,
             "star" => Self::Star,
             "dots" => Self::Dots,
+            "corners" => Self::Corners,
+            "corners-side" => Self::CornersSide,
             "spin" => Self::Spin,
             "xline" => Self::XLine,
             "yline" => Self::YLine,
@@ -67,6 +76,34 @@ fn circle(center: Vec2, r: f32, segments: usize) -> Polyline {
             .map(|i| center + Vec2::new(r, 0.0).rotate(TAU * i as f32 / segments as f32))
             .collect(),
     )
+}
+
+/// Points each tooth of the corners pattern is held at its tip, first tooth to last: steps
+/// of about 1.5×, from a very quick galvo to a slow one.
+pub const CORNER_TEETH: [u16; 8] = [1, 2, 3, 5, 7, 10, 14, 20];
+
+fn corners(turn: f32) -> Vec<Polyline> {
+    const PITCH: f32 = 0.2;
+    const TIP: f32 = 0.2;
+    let left = -PITCH * CORNER_TEETH.len() as f32 / 2.0;
+    let last = *CORNER_TEETH.last().unwrap();
+    let mut points = vec![Vec2::new(left, -TIP)];
+    let mut holds = Vec::new();
+    for (i, &hold) in CORNER_TEETH.iter().enumerate() {
+        let x = left + PITCH * i as f32;
+        holds.push((points.len(), hold));
+        points.push(Vec2::new(x + PITCH / 2.0, TIP));
+        // Settled at the foot, so each tooth starts afresh.
+        holds.push((points.len(), last));
+        points.push(Vec2::new(x + PITCH, -TIP));
+    }
+    let comb = Polyline { points, closed: false, intensity: 1.0, holds, own_dwell: true };
+    // Well past the first tooth, to count from, and just past the last, so the pause at the
+    // line's end doesn't light up that tooth's tip.
+    let line = Polyline::open(vec![Vec2::new(left - PITCH / 2.0, TIP), Vec2::new(-left - PITCH * 0.3, TIP)]);
+    let mut paths = vec![comb, line];
+    paths.iter_mut().flat_map(|p| &mut p.points).for_each(|p| *p = p.rotate(turn));
+    paths
 }
 
 fn grid() -> Vec<Polyline> {
@@ -118,9 +155,12 @@ impl Source for TestPattern {
             Self::Spin => vec![square(0.6, t.as_secs_f32() * TAU / 4.0)],
             Self::Ilda => ilda(),
             Self::Grid => grid(),
+            Self::Corners => corners(0.0),
+            // Tips to the right, first tooth at the top.
+            Self::CornersSide => corners(-TAU / 4.0),
             Self::XLine => vec![Polyline::closed(vec![Vec2::new(-0.8, 0.0), Vec2::new(0.8, 0.0)])],
             Self::YLine => vec![Polyline::closed(vec![Vec2::new(0.0, -0.8), Vec2::new(0.0, 0.8)])],
-            Self::Hold => vec![Polyline { points: vec![Vec2::new(0.5, -0.5)], closed: false, intensity: 0.0, holds: Vec::new() }],
+            Self::Hold => vec![Polyline { points: vec![Vec2::new(0.5, -0.5)], closed: false, intensity: 0.0, holds: Vec::new(), own_dwell: false }],
         };
         Drawing { paths }
     }

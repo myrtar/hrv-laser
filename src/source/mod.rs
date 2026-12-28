@@ -11,7 +11,7 @@ pub mod api;
 pub mod proprio;
 pub mod radio;
 mod svg;
-mod test_pattern;
+pub mod test_pattern;
 mod text;
 
 pub use fx::{Effects, FxSource};
@@ -244,6 +244,8 @@ impl Content {
     pub fn default_smoothing(&self) -> f32 {
         match self {
             Content::Svg { .. } | Content::Trace { .. } => 0.0,
+            // Never sped up: it measures the beam at its usual speed.
+            Content::Pattern { name } if name.starts_with("corners") => 0.0,
             Content::Marquee { .. } => 0.5,
             Content::Api(a) if a.scroll => 0.5,
             _ => crate::optimizer::SMOOTHEST,

@@ -71,6 +71,8 @@ pub struct NowPlaying {
     /// What it moves in, µs: one point when the stream does the timing (Helios); None
     /// when a laser pin times it to the microsecond.
     pub laser_shift_step_us: Option<f64>,
+    /// Points a sharp corner is held: the calibration's, or the config's when not measured.
+    pub corner_points: usize,
     /// The output in use ("audio", "helios", ...): the calibration belongs to it.
     pub output: &'static str,
     /// The output device can't be reached: the show runs on, but nothing reaches the mirrors.

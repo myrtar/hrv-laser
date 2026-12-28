@@ -20,7 +20,8 @@ pub struct OptimizerConfig {
     pub start_dwell: usize,
     /// Lit points held at the end of a stroke.
     pub end_dwell: usize,
-    /// Extra lit points at sharp corners.
+    /// Extra lit points at sharp corners. Until the corners are calibrated, that is
+    /// (`calibrated_dwell`).
     pub corner_dwell: usize,
     /// Direction change (degrees) above which a vertex counts as a corner.
     pub corner_angle_deg: f32,
@@ -38,6 +39,18 @@ pub struct OptimizerConfig {
     pub min_refresh_hz: f32,
     /// The most a frame's lit step may be stretched to make `min_refresh_hz`.
     pub max_speedup: f32,
+    /// The corner dwell measured on these galvos (the calibration's `corner_points`): what it
+    /// takes to come out sharp. Smoothing then runs every corner from this at 0 down to
+    /// `SOFT_CORNER` of it at 1. None: `corner_dwell` throughout. Not a config setting here.
+    #[serde(skip)]
+    pub calibrated_dwell: Option<usize>,
+}
+
+impl OptimizerConfig {
+    /// With the corner dwell the calibration measured, if it has.
+    pub fn calibrated(&self, cal: &crate::calibration::Calibration) -> Self {
+        Self { calibrated_dwell: cal.corner_points.map(usize::from), ..self.clone() }
+    }
 }
 
 impl Default for OptimizerConfig {
@@ -55,6 +68,7 @@ impl Default for OptimizerConfig {
             corner_by_angle: true,
             min_refresh_hz: 30.0,
             max_speedup: 2.0,
+            calibrated_dwell: None,
         }
     }
 }
@@ -65,11 +79,15 @@ pub fn blank_frame(cfg: &OptimizerConfig) -> Frame {
 
 /// How much the beam may round a drawing off to draw it faster, 0 to 1 (an item's
 /// "Smoothed %"). 0 = slow and sharp, as the show drew before v0.5: every vertex hit
-/// exactly, the full `corner_dwell` at every corner, never sped up. 1 = smooth and fast: an
+/// exactly, the full corner dwell at every corner, never sped up. 1 = smooth and fast: an
 /// exact point only every `MAX_TURN_DEG` of bend, gentle corners dwelling less (with
-/// `corner_by_angle`), and heavy frames sped up as far as `max_speedup`. Between, each of the
-/// three goes part way.
+/// `corner_by_angle`; on calibrated galvos every corner, see `SOFT_CORNER`), and heavy frames
+/// sped up as far as `max_speedup`. Between, each of the three goes part way.
 pub const SMOOTHEST: f32 = 1.0;
+
+/// A fully smoothed corner's dwell, as a share of the calibrated (sharp) one. A share, so
+/// 100 % rounds off about as much on quick galvos as on slow ones.
+const SOFT_CORNER: f32 = 0.3;
 
 /// How a frame is drawn: its lit step, and how far `smoothing` lets it round things off.
 #[derive(Clone, Copy)]
@@ -389,7 +407,9 @@ fn draw(out: &mut Frame, path: &Polyline, cfg: &OptimizerConfig, style: Style, e
         out.extend(std::iter::repeat_n(lit(pts[0]), (cfg.start_dwell + cfg.end_dwell).max(1) + held[0]));
         return None;
     }
-    let corner_cos = cfg.corner_angle_deg.to_radians().cos();
+    // A stroke with its own dwells has no corners as far as `corner` goes (no turn is this
+    // sharp); its held vertices are still hit exactly.
+    let corner_cos = if path.own_dwell { -2.0 } else { cfg.corner_angle_deg.to_radians().cos() };
     // Unsmoothed, any bend at all (beyond rounding error) makes the next vertex exact.
     let soft_cos = if style.smoothing > 0.0 { (MAX_TURN_DEG * style.smoothing).to_radians().cos() } else { 1.0 - 1e-6 };
     let dir = |a: Vec2, b: Vec2| (b - a) * (1.0 / a.dist(b));
@@ -479,15 +499,20 @@ fn corner(out: &mut Frame, u: Vec2, v: Vec2, corner_cos: f32, cfg: &OptimizerCon
     if cos >= corner_cos {
         return;
     }
+    let full = match cfg.calibrated_dwell {
+        Some(sharp) => sharp as f32 * (1.0 - (1.0 - SOFT_CORNER) * style.smoothing),
+        None => cfg.corner_dwell as f32,
+    };
     let n = if cfg.corner_by_angle {
         // sin(θ/2) = √((1 − cos θ) / 2): 1 for a hairpin, 0.71 at 90°, 0.3 at 35°. Rounded
         // up: measured through a model galvo, rounding to nearest cost too much accuracy.
         // Less smoothing moves every corner towards the full dwell.
         let half_sin = ((1.0 - cos) / 2.0).sqrt();
         let share = half_sin + (1.0 - style.smoothing) * (1.0 - half_sin);
-        ((cfg.corner_dwell as f32 * share).ceil() as usize).max(1)
+        // (Less a hair: 10 × 0.3 is 3, not a rounding error over it.)
+        ((full * share - 1e-3).ceil() as usize).max(1)
     } else {
-        cfg.corner_dwell
+        (full - 1e-3).ceil() as usize
     };
     out.extend(std::iter::repeat_n(at, n));
 }
@@ -508,6 +533,78 @@ mod tests {
             Vec2::new(0.5, 0.5),
             Vec2::new(-0.5, 0.5),
         ])
+    }
+
+    /// Extra points held at `at`.
+    fn held(f: &Frame, at: Vec2) -> usize {
+        f.windows(2).filter(|w| w.iter().all(|p| p.is_lit() && p.pos.dist(at) < 1e-4)).count()
+    }
+
+    /// Up and over: turns by `deg` at the origin.
+    fn bend(deg: f32) -> Drawing {
+        let out = Vec2::new(0.5, 0.0).rotate(deg.to_radians());
+        Drawing { paths: vec![Polyline::open(vec![Vec2::new(-0.5, 0.0), Vec2::ZERO, out])] }
+    }
+
+    #[test]
+    fn smoothing_runs_calibrated_corners_from_sharp_to_round() {
+        let cal = |n| OptimizerConfig { calibrated_dwell: Some(n), ..OptimizerConfig::default() };
+        let at = |cfg: &OptimizerConfig, deg: f32| [0.0, 0.25, 0.5, 0.75, 1.0].map(|s| held(&optimize_for(&bend(deg), cfg, 20_000, s), Vec2::ZERO));
+        assert_eq!(at(&cal(10), 90.0), [10, 8, 6, 4, 3], "every step of the slider shows on a right angle");
+        assert_eq!(at(&cal(10), 180.0 - 1.0), [10, 9, 7, 5, 3]);
+        assert_eq!(at(&cal(10), 40.0)[0], 10, "sharp is sharp, whatever the angle");
+        assert_eq!(at(&cal(4), 90.0), [4, 4, 3, 2, 1], "quick galvos: the same idea, fewer points");
+        assert_eq!(at(&cal(1), 90.0), [1; 5], "never none");
+        // Not measured: as it was before there was anything to measure.
+        assert_eq!(at(&OptimizerConfig::default(), 90.0), [3; 5]);
+    }
+
+    /// The corners pattern through model galvos: how far each tooth's tip falls short of the
+    /// line, in % of the field's width.
+    fn shortfalls(w: f32) -> Vec<f32> {
+        use crate::source::{test_pattern::{TestPattern, CORNER_TEETH}, Source};
+        let d = TestPattern::parse("corners").unwrap().drawing(std::time::Duration::ZERO);
+        // Whatever the settings say, the pattern's own dwells are used.
+        let cfg = OptimizerConfig { corner_dwell: 9, calibrated_dwell: Some(33), ..OptimizerConfig::default() };
+        let f = optimize_for(&d, &cfg, 20_000, 0.0);
+        let mut best = [f32::MAX; CORNER_TEETH.len()];
+        let line = f.iter().filter(|p| p.is_lit() && (p.pos.y - 0.2).abs() < 1e-4 && p.pos.x < -0.71).count();
+        assert!(line > 0, "the line sticks out past the first tooth");
+        for (i, &n) in CORNER_TEETH.iter().enumerate() {
+            let tip = Vec2::new(-0.7 + 0.2 * i as f32, 0.2);
+            assert_eq!(held(&f, tip), usize::from(n), "tooth {i}");
+        }
+        // The comb alone, so the line's own light doesn't count.
+        let comb = Drawing { paths: vec![d.paths[0].clone()] };
+        let f = optimize_for(&comb, &cfg, 20_000, 0.0);
+        let (mut y, mut v) = (f[0].pos, Vec2::ZERO);
+        for _ in 0..3 {
+            for p in &f {
+                for _ in 0..20 {
+                    let h = 1.0 / 20_000.0 / 20.0;
+                    v = v + ((p.pos - y) * (w * w) - v * (1.6 * w)) * h;
+                    y = y + v * h;
+                    for (i, b) in best.iter_mut().enumerate() {
+                        *b = b.min(y.dist(Vec2::new(-0.7 + 0.2 * i as f32, 0.2)) * 50.0);
+                    }
+                }
+            }
+        }
+        best.to_vec()
+    }
+
+    #[test]
+    fn the_corners_pattern_tells_quick_galvos_from_slow_ones() {
+        // The first tooth whose tip comes within half a percent of the field of the line:
+        // about what the eye can't tell from touching.
+        let first = |w: f32| {
+            let s = shortfalls(w);
+            assert!(s.windows(2).all(|p| p[1] <= p[0] + 0.02), "each tooth reaches at least as far as the last: {s:?}");
+            println!("w {w}: {s:.2?}");
+            s.iter().position(|&m| m < 0.5)
+        };
+        let (quick, middling, slow) = (first(13_333.0), first(5_000.0), first(3_000.0));
+        assert!(quick < middling && middling < slow && slow.is_some(), "{quick:?} {middling:?} {slow:?}");
     }
 
     #[test]
