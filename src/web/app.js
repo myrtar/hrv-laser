@@ -670,8 +670,15 @@ function renderGroups() {
 }
 
 /** "Smoothed %" when an item leaves it unset: as `Content::default_smoothing` (source/mod.rs). */
-function defaultSmoothing(kind) {
+function defaultSmoothing({ kind, name }) {
+  if (kind === 'animation') return state.animation_smoothings[state.animations.indexOf(name)] ?? 0;
   return { svg: 0, trace: 0, marquee: 50 }[kind] ?? 100;
+}
+
+/** What the editor's kind (and animation) is, for `defaultSmoothing`. */
+function editorKind() {
+  const f = $('#editor').elements;
+  return { kind: f.kind.value, name: f.name && f.name.value };
 }
 
 /** The editor's smoothing (0 to 1), or undefined when it's the kind's own: the item then
@@ -680,7 +687,7 @@ function editorSmoothing() {
   const f = $('#editor').elements;
   const raw = f.smoothing.value.trim();
   const pct = Math.min(100, Math.max(0, Math.round(Number(raw))));
-  return raw === '' || Number.isNaN(pct) || pct === defaultSmoothing(f.kind.value) ? undefined : pct / 100;
+  return raw === '' || Number.isNaN(pct) || pct === defaultSmoothing(editorKind()) ? undefined : pct / 100;
 }
 
 // New items show for 5 s; marquees, boards, traces and groups run until they're done.
@@ -1450,7 +1457,7 @@ function padValues() {
   const f = $('#editor').elements;
   const size = clamp(Number(f.size.value) || 100, ...PAD_SIZES);
   const raw = f.smoothing.value.trim();
-  const sm = raw === '' || Number.isNaN(Number(raw)) ? defaultSmoothing(f.kind.value) : clamp(Number(raw), 0, 100);
+  const sm = raw === '' || Number.isNaN(Number(raw)) ? defaultSmoothing(editorKind()) : clamp(Number(raw), 0, 100);
   return { size, sm };
 }
 
@@ -1694,9 +1701,10 @@ function openEditor(item, group) {
   f.kind.value = c.kind;
   f.seconds.value = item ? item.seconds : DEFAULT_SECONDS[c.kind];
   f.elements.size.value = Math.round((item && item.scale !== undefined ? item.scale : 1) * 100);
-  const smoothing = item && item.smoothing !== undefined && item.smoothing !== null ? Math.round(item.smoothing * 100) : defaultSmoothing(c.kind);
+  const smoothing = item && item.smoothing !== undefined && item.smoothing !== null ? Math.round(item.smoothing * 100) : defaultSmoothing(c);
   f.elements.smoothing.value = smoothing;
   pad.auto = !item;
+  pad.anim = c.name;
   setEffects(item && item.effects);
   f.enabled.checked = item ? item.enabled : true;
   $('#fx').hidden = c.kind === 'group';
@@ -2747,13 +2755,21 @@ function wire() {
   $('#editor-take').onclick = () => takeContent(Object.assign(contentWithEffects(), { scale: editorScale() }, editorSmoothing() === undefined ? {} : { smoothing: editorSmoothing() }));
   ed.kind.addEventListener('change', () => {
     ed.seconds.value = DEFAULT_SECONDS[ed.kind.value];
-    ed.elements.smoothing.value = defaultSmoothing(ed.kind.value);
     pad.auto = true; // new content, new smoothing
     $('#fx').hidden = ed.kind.value === 'group';
     setPadKind(ed.kind.value);
     setKind(ed.kind.value);
+    ed.elements.smoothing.value = defaultSmoothing(editorKind());
   });
   ed.addEventListener('input', (e) => {
+    // An item on its animation's own smoothing moves to the new animation's.
+    if (e.target.name === 'name' && ed.kind.value === 'animation') {
+      if (!pad.auto && Number(ed.elements.smoothing.value) === defaultSmoothing({ kind: 'animation', name: pad.anim })) {
+        ed.elements.smoothing.value = defaultSmoothing(editorKind());
+        placeThumb();
+      }
+      pad.anim = e.target.value;
+    }
     if (e.target.name === 'look_height' && ed.elements.look_speed) ed.elements.look_speed.dispatchEvent(new Event('input'));
     if (e.target.name !== 'seconds' && e.target.name !== 'enabled') updatePreview();
   });

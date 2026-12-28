@@ -240,12 +240,13 @@ impl Content {
     /// How smoothed it's drawn unless its item says otherwise (see `optimizer::SMOOTHEST`).
     /// Pictures are drawn sharp: their corners are the picture, and they're drawn once a
     /// frame, not scrolled. A countdown's few digits draw fastest smoothed; a marquee, a lot
-    /// of lettering on the move, half way.
+    /// of lettering on the move, half way. Animations: as sharp as 30 Hz allows each.
     pub fn default_smoothing(&self) -> f32 {
         match self {
             Content::Svg { .. } | Content::Trace { .. } => 0.0,
             // Never sped up: it measures the beam at its usual speed.
             Content::Pattern { name } if name.starts_with("corners") => 0.0,
+            Content::Animation { name } => anim::smoothing(name),
             Content::Marquee { .. } => 0.5,
             Content::Api(a) if a.scroll => 0.5,
             _ => crate::optimizer::SMOOTHEST,

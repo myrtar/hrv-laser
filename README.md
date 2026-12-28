@@ -51,7 +51,8 @@ A new item in the panel starts at the least smoothing that redraws at 30 Hz at i
 steps of 10: 0 % if it's light enough, 100 % if nothing gets there. It follows changes to the
 content and size until you set Smoothed % yourself. Saved items keep what they have. Where
 nothing is set (takes, items made through the API), SVG pictures and traces are drawn at 0,
-marquees at 50 and everything else at 100.
+marquees at 50, each animation at the least that keeps its heaviest frame at 30 Hz (0 to 50;
+`smoothing` in `src/source/anim.rs`), and everything else at 100.
 On the shield SVG, 0 % is 16 Hz and 100 % is 25 Hz.
 
 In the item editor, Size % and Smoothed % share one square under the preview: size along

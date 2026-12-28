@@ -98,6 +98,23 @@ use super::Source;
 use crate::font::{StrokeFont, CAP_HEIGHT};
 use crate::geom::{Drawing, Polyline, Vec2};
 
+/// How smoothed each animation is drawn unless its item says otherwise: the least (in steps
+/// of 5 %) that keeps its heaviest frame at 30 Hz, at full size, 20K points a second and 5
+/// points a corner. Measured: `animations_are_as_sharp_as_30_hz_allows` checks them, and
+/// says when one needs changing.
+pub fn smoothing(name: &str) -> f32 {
+    match name {
+        "tower" | "scope" | "fm" => 0.1,
+        "spectrum" | "lightcycles" => 0.2,
+        "dancer" => 0.05,
+        "static" | "docking" => 0.25,
+        "headroom" => 0.35,
+        "rickroll" | "ft8" => 0.45,
+        "smith" => 0.5,
+        _ => 0.0,
+    }
+}
+
 pub const NAMES: &[&str] =
     &["tower", "rain", "pong", "static", "snow", "scanlines", "lissajous", "spectrum", "docking", "dancer", "headroom", "lightcycles", "rickroll", "smith", "scope", "sine", "am", "fm", "bpsk", "two-tone", "keying", "fsk", "ft8"];
 
@@ -1442,8 +1459,10 @@ const WAVES: [Wave; 7] = [
     |q| (TAU * 3.0 * q).sin(),
     // AM, 80 %: the carrier's height follows a slower tone.
     |q| (1.0 + 0.8 * (TAU * 1.2 * q).sin()) / 1.8 * (TAU * 6.0 * q).sin(),
-    // FM: the cycles bunch up and spread out as the frequency swings.
-    |q| (TAU * 4.0 * q + 5.0 * (TAU * q).sin()).sin(),
+    // FM: the cycles bunch up and spread out as the frequency swings, from 1 to 12 cycles a
+    // screen. The swing stays under the carrier's 6.5: past it the phase would run backwards,
+    // turning the wave round before it reached full height.
+    |q| (TAU * 6.5 * q + 5.5 * (TAU * q).sin()).sin(),
     // BPSK: the carrier flips half a cycle at most symbol boundaries.
     |q| {
         let k = (q * 4.0).floor() as i64;
@@ -1494,9 +1513,19 @@ fn simplify_line(pts: &[Vec2], tol: f32) -> Vec<Vec2> {
 
 /// One waveform across the screen, `scroll` screens along the signal.
 fn scope_trace(wave: Wave, scroll: f32) -> Vec<Polyline> {
+    let step = 1.0 / SCOPE_SAMPLES as f32;
     let trace: Vec<Vec2> = (0..=SCOPE_SAMPLES)
         .map(|i| {
-            let s = i as f32 / SCOPE_SAMPLES as f32;
+            let mut s = i as f32 * step;
+            // A crest between samples moves this one onto it, so fast cycles reach as high as
+            // slow ones and the beam turns at the very top.
+            if (1..SCOPE_SAMPLES).contains(&i) {
+                let (a, b, c) = (wave(scroll + s - step), wave(scroll + s), wave(scroll + s + step));
+                let bend = a - 2.0 * b + c;
+                if (b - a) * (b - c) > 0.0 && bend.abs() > 1e-6 {
+                    s += step * (0.5 * (a - c) / bend).clamp(-0.5, 0.5);
+                }
+            }
             v(-SCOPE_W + 2.0 * SCOPE_W * s, SCOPE_A * wave(scroll + s))
         })
         .collect();
@@ -2003,6 +2032,30 @@ mod tests {
     }
 
     #[test]
+    fn animations_are_as_sharp_as_30_hz_allows() {
+        let cfg = OptimizerConfig { calibrated_dwell: Some(5), ..Default::default() };
+        std::thread::scope(|s| {
+            for name in NAMES {
+                let cfg = &cfg;
+                s.spawn(move || {
+                    let mut src = build(name).unwrap();
+                    let set = smoothing(name);
+                    let less = (set - 0.05).max(0.0);
+                    let (mut hz, mut hz_less) = (f32::MAX, f32::MAX);
+                    for k in 0..300 {
+                        let d = src.drawing(Duration::from_secs_f32(k as f32 * 0.137));
+                        let at = |s: f32| 20_000.0 / crate::optimizer::optimize_for(&d, cfg, 20_000, s).len() as f32;
+                        hz = hz.min(at(set));
+                        hz_less = hz_less.min(at(less));
+                    }
+                    assert!(hz >= 30.0, "{name}: {hz:.1} Hz at {set}: needs more smoothing");
+                    assert!(set == 0.0 || hz_less < 30.0, "{name}: {hz_less:.1} Hz at {less}: could be sharper");
+                });
+            }
+        });
+    }
+
+    #[test]
     fn animations_move() {
         for name in NAMES {
             let mut src = build(name).unwrap();
@@ -2147,6 +2200,18 @@ mod tests {
             (at(edge - 1e-3) - at(edge + 1e-3)).abs() > 0.1
         });
         assert!(flips.count() >= 10, "BPSK flips at most boundaries");
+        // FM: every crest at full height, wherever it's scrolled to, from slow cycles to fast.
+        let mut swing = 0.0f32;
+        for j in 0..40 {
+            let trace = &wave_fm(j as f32 * 0.1)[0].points;
+            let crests: Vec<Vec2> = trace.windows(3).filter(|w| (w[1].y - w[0].y) * (w[1].y - w[2].y) > 0.0).map(|w| w[1]).collect();
+            assert!(crests.iter().all(|p| p.y.abs() > 0.99 * SCOPE_A), "{j}: {crests:?}");
+            // (With the slow part split across the screen's edges, only its ends show.)
+            let gaps: Vec<f32> = crests.windows(2).map(|w| w[1].x - w[0].x).collect();
+            let (lo, hi) = gaps.iter().fold((9.0f32, 0.0f32), |(l, h), &g| (l.min(g), h.max(g)));
+            swing = swing.max(hi / lo);
+        }
+        assert!(swing > 4.0, "cycles bunch and spread: {swing}");
         // Clean, simplified: few points on straight runs, but a smooth sine.
         assert!(scope(0.5)[0].points.len() < 200);
         assert_eq!(scope(0.5).len(), 1, "just the trace: no frame");

@@ -279,6 +279,8 @@ struct StateView {
     /// Points each tooth of the corners pattern is held, first to last.
     corner_teeth: [u16; 8],
     animations: &'static [&'static str],
+    /// Each animation's own smoothing (%), in the same order.
+    animation_smoothings: Vec<f32>,
     media: Vec<String>,
     /// Whether the panel asks for a password, and where it was set.
     password: access::PasswordView,
@@ -296,6 +298,7 @@ async fn state(State(app): State<App>) -> ApiResult<Json<StateView>> {
         patterns: TestPattern::NAMES,
         corner_teeth: crate::source::test_pattern::CORNER_TEETH,
         animations: anim::NAMES,
+        animation_smoothings: anim::NAMES.iter().map(|n| (anim::smoothing(n) * 100.0).round()).collect(),
         text: app.cfg.text.clone(),
         media: media_files(&app.store)?,
         password: access::PasswordView::of(&app.password),
