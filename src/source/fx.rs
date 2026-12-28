@@ -3,6 +3,7 @@
 //! run, and drawing the picture as a trace or as a slow beam. They work on the drawing (content space), so they combine with each other
 //! and with any content.
 
+use std::f32::consts::TAU;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -32,8 +33,8 @@ pub struct Effects {
     /// Two rows roll down the picture a picture apart, so one at a time, each sliding
     /// sideways what it crosses.
     pub tear: bool,
-    /// Rows roll up the picture half a picture apart, so two at a time, pulling what they
-    /// cross into a sharp squiggle; every other one swings 1.2× as far.
+    /// Rows roll up and down the picture on a sine wave, half a picture apart, so two at a
+    /// time, pulling what they cross into a sharp squiggle; every other one swings 1.2× as far.
     pub ripple: bool,
     /// A blank stripe (a tenth of the picture's height) rolls down through it.
     pub scanline: bool,
@@ -379,14 +380,16 @@ fn tear(d: Drawing, t: f32) -> Drawing {
     d
 }
 
-/// Rows rolling bottom to top, each taking 5.2 s to cross the picture and pulling what it
-/// crosses into a sharp squiggle: right in its lower half, left in its upper half, straight
+/// Rows rolling up the picture, slowing, then down it and back, their speed a sine wave: at
+/// its fastest a row would cross the picture in 5.2 s. Each pulls what it crosses into a sharp squiggle: right in its lower half, left in its upper half, straight
 /// again at its edges and middle. They follow each other half a picture apart, so there are
 /// always two: as one is halfway off the top, the next is halfway on at the bottom. Every
 /// other row swings 1.2× as far.
 fn ripple(d: Drawing, t: f32) -> Drawing {
-    /// Seconds for a row to roll from the bottom of the picture to the top.
+    /// Seconds a row would take across the picture at its top speed.
     const ROLL: f32 = 5.2;
+    /// Seconds from top speed upward, through top speed downward, to top speed upward again.
+    const PERIOD: f32 = 10.0;
     /// Row height, as a share of the picture's height.
     const THICK: f32 = 0.12;
     /// How far the squiggle's points swing, in normalized units. Well under a quarter of the
@@ -405,11 +408,13 @@ fn ripple(d: Drawing, t: f32) -> Drawing {
     // (At least a row, so they don't overlap on a very flat picture.)
     let spacing = ((hi.y - lo.y) * SPACING).max(row);
     let cycle = ROWS as f32 * spacing;
+    // How far the rows have rolled up since the start: the speed, a cosine, summed.
+    let climb = travel / ROLL * PERIOD / TAU * (TAU * t / PERIOD).sin();
     let mut d = d;
     for k in 0..ROWS {
-        let rolled = (t / ROLL * travel + k as f32 * spacing) % cycle;
+        let rolled = (climb + k as f32 * spacing).rem_euclid(cycle);
         if rolled >= travel {
-            continue; // off the top, waiting to come round
+            continue; // off the picture, waiting to come round
         }
         let bottom = lo.y - row + rolled;
         let swing = SHIFT * if k % 2 == 1 { BIGGER } else { 1.0 };
@@ -663,17 +668,20 @@ mod tests {
     }
 
     #[test]
-    fn ripple_rolls_two_squiggles_up_the_picture() {
+    fn ripple_rolls_two_squiggles_up_and_down_the_picture() {
         let mut s = wrap(Effects { ripple: true, ..Default::default() });
         let plain = TestPattern::parse("square").unwrap().drawing(Duration::ZERO);
         let pts = |d: &Drawing| d.paths.iter().flat_map(|p| p.points.clone()).collect::<Vec<_>>();
-        // The square spans ±0.8 (rows 0.192 tall). At 2.6 s the first row is centred on y = 0.
-        let d = s.drawing(Duration::from_secs_f32(2.6));
-        let mid: Vec<Vec2> = pts(&d).into_iter().filter(|p| p.x > 0.0 && p.y.abs() < 0.1).collect();
+        // The square spans ±0.8 (rows 0.192 tall). A second in, the second row, a bigger
+        // one, is the one near the middle; its points are looked for around its own centre.
+        let climb = |t: f32| 1.792 / 5.2 * 10.0 / TAU * (TAU * t / 10.0).sin();
+        let centre = -0.8 - 0.096 + 0.8 + climb(1.0);
+        let d = s.drawing(Duration::from_secs_f32(1.0));
+        let mid: Vec<Vec2> = pts(&d).into_iter().filter(|p| p.x > 0.0 && (p.y - centre).abs() < 0.1).collect();
         let right = mid.iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         let left = mid.iter().min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
-        assert!((right.x - 0.88).abs() < 1e-3 && (right.y + 0.048).abs() < 1e-3, "right point in the lower half: {right:?}");
-        assert!((left.x - 0.72).abs() < 1e-3 && (left.y - 0.048).abs() < 1e-3, "left point in the upper half: {left:?}");
+        assert!((right.x - 0.896).abs() < 1e-3 && (right.y - centre + 0.048).abs() < 1e-3, "right point in the lower half: {right:?}");
+        assert!((left.x - 0.704).abs() < 1e-3 && (left.y - centre - 0.048).abs() < 1e-3, "left point in the upper half: {left:?}");
         // The heights of the rows' right points on the square's right side, for a row swinging
         // this far.
         let tips = |d: &Drawing, swing: f32| {
@@ -692,13 +700,16 @@ mod tests {
             assert!(((plain_row[0] - bigger[0]).abs() - 0.8).abs() < 1e-2, "half a picture apart");
             assert!(ink(&d) >= ink(&plain) - 1e-3 && ink(&d) < ink(&plain) * 1.15, "ink {} against {}", ink(&d), ink(&plain));
         }
-        // Rolling up, a picture and a row (1.792) every 5.2 s.
-        let mut at = |t: f32| tips(&s.drawing(Duration::from_secs_f32(t)), 0.08)[0];
-        let climbed = at(3.6) - at(2.6);
-        assert!((climbed - 1.792 / 5.2).abs() < 1e-3, "climbs {climbed} in a second");
-        // Two rows on, the same picture.
-        let again = 2.6 + 1.6 / (1.792 / 5.2);
-        assert!((at(2.6) - at(again)).abs() < 1e-3, "it loops");
+        // Its speed is a sine wave: a picture and a row (1.792) every 5.2 s upward at first,
+        // still a quarter of the way through its ten seconds, as fast downward at half way.
+        let mut at = |t: f32| tips(&s.drawing(Duration::from_secs_f32(t)), 0.096)[0];
+        let mut speed = |t: f32| (at(t + 0.05) - at(t - 0.05)) / 0.1;
+        let top = 1.792 / 5.2;
+        assert!((speed(0.05) - top).abs() < 5e-3, "up at top speed: {}", speed(0.05));
+        assert!(speed(2.5).abs() < 5e-3, "turning: {}", speed(2.5));
+        assert!((speed(5.0) + top).abs() < 5e-3, "down at top speed: {}", speed(5.0));
+        assert!((speed(1.25) - top * 0.5f32.sqrt()).abs() < 5e-3, "easing between: {}", speed(1.25));
+        assert!((at(1.0) - at(11.0)).abs() < 1e-3, "ten seconds on, the same picture");
     }
 
     #[test]
