@@ -45,7 +45,11 @@ Each item's **Smoothed %** trades sharpness for refresh. At 0 the beam hits ever
 dwells fully at every corner (for as long as [Corner sharpness](#corner-sharpness) measured), and a heavy frame is never sped up, so it's drawn slow but
 sharp. At 100 it gets an exact point only every 15° of bend, corners dwell less,
 and heavy frames may run the beam up to `max_speedup`. That's fast, but corners round off.
-SVG pictures and traces default to 0 and marquees to 50; everything else defaults to 100.
+A new item in the panel starts at the least smoothing that redraws at 30 Hz at its size, in
+steps of 10: 0 % if it's light enough, 100 % if nothing gets there. It follows changes to the
+content and size until you set Smoothed % yourself. Saved items keep what they have. Where
+nothing is set (takes, items made through the API), SVG pictures and traces are drawn at 0,
+marquees at 50 and everything else at 100.
 On the shield SVG, 0 % is 16 Hz and 100 % is 25 Hz.
 
 In the item editor, Size % and Smoothed % share one square under the preview: size along
@@ -222,7 +226,7 @@ yours (Setup → Corner sharpness), after setting the show size and laser timing
 That's how long a corner is held at Smoothed 0 %. At 100 % it's about a third of that, and
 less at gentle corners. Until it's measured, corners use the config's `corner_dwell` (3), and
 smoothing hardly changes them. A higher number is sharper but slower to redraw, most of all
-for pictures, which default to 0 %: check their refresh rate afterwards. It's saved per
+for pictures saved at 0 %: check their refresh rate afterwards. It's saved per
 output, in points, so measure again after changing `pps` or making the show much bigger.
 
 ## Signal channels

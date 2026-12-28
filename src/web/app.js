@@ -1356,6 +1356,7 @@ const updatePreview = debounce(async () => {
     if (r) notes.push(`≈ ${r} Hz refresh${r < 30 ? ' — will flicker' : ''}`);
     if (lasts) notes.push(`runs ≈ ${fmtSecs(lasts)}${lasts > 180 ? ' (cut at 3:00 in the cycle)' : ''}`);
     if (clipped) notes.push('runs off the edge at this size');
+    if (pad.auto && pad.env) notes.push(`smoothed ${padValues().sm}% to suit`);
     if ($('#editor').elements.fx_random.checked && !$('#fx').hidden) notes.push('plus a random effect each run');
     hz.textContent = notes.join('; ');
     hz.style.color = (r && r < 30) || clipped ? 'var(--warn)' : '';
@@ -1416,7 +1417,9 @@ function editorScale() {
 // 0–100 %), from /api/preview/envelope, colored by band. Its dot is linked both ways with
 // the Size % and Smoothed % boxes on its axes.
 
-const pad = { env: null, key: null, busy: false, again: false };
+// `auto`: the smoothing is the editor's to pick (`autoSmooth`), until it's set by hand.
+const pad = { env: null, key: null, busy: false, again: false, auto: false };
+const SMOOTH_FOR_HZ = 30;
 const PAD_SIZES = [10, 200];
 const PAD_BANDS = [[30, '--band-green'], [25, '--band-blue'], [20, '--band-amber'], [-Infinity, '--band-red']];
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -1447,6 +1450,28 @@ function padHz(size, sm) {
   const below = len(r, c) * (1 - u) + len(r, c + 1) * u;
   const above = len(r + 1, c) * (1 - u) + len(r + 1, c + 1) * u;
   return 1 / (below * (1 - v) + above * v);
+}
+
+/** For new content: the least smoothing that redraws at 30 Hz at this size: 0 when it's light
+ *  enough, 100 when nothing gets there. Of the charted steps (10 %), whose rates are the
+ *  show's own, not estimates between them. */
+function autoSmooth() {
+  if (!pad.auto || !pad.env) return;
+  const { size } = padValues();
+  const sm = pad.env.smoothings.find((v) => padHz(size, v) >= SMOOTH_FOR_HZ) ?? 100;
+  const box = $('#editor').elements.smoothing;
+  if (box.value === String(sm)) return;
+  box.value = sm;
+  placeThumb();
+  updatePreview();
+}
+
+/** Waits for the chart of what's in the editor now, so a quick Save gets its smoothing too. */
+async function autoSmoothed() {
+  if (!pad.auto || $('#look-pad').classList.contains('bare')) return;
+  for (let i = 0; pad.busy && i < 100; i++) await new Promise((r) => setTimeout(r, 100));
+  await refreshEnvelope();
+  autoSmooth();
 }
 
 function placeThumb() {
@@ -1555,6 +1580,7 @@ async function refreshEnvelope() {
   const moments = pad.env ? pad.env.moments : 1;
   $('#pad-legend').title = moments > 1 ? `Moving: each spot shows the slowest of ${moments} moments` : '';
   drawPad();
+  autoSmooth();
   if (pad.again) {
     pad.again = false;
     refreshEnvelope();
@@ -1579,6 +1605,7 @@ function setPad(size, sm) {
   size = clamp(snap5(size), ...PAD_SIZES);
   sm = clamp(snap5(sm), 0, 100);
   const changed = String(size) !== f.size.value || String(sm) !== f.smoothing.value;
+  if (String(sm) !== f.smoothing.value) pad.auto = false;
   f.size.value = size;
   f.smoothing.value = sm;
   placeThumb();
@@ -1619,8 +1646,8 @@ function wirePad() {
   });
   // Typing in a box moves the dot.
   const f = $('#editor').elements;
-  f.size.addEventListener('input', placeThumb);
-  f.smoothing.addEventListener('input', placeThumb);
+  f.size.addEventListener('input', () => { placeThumb(); autoSmooth(); });
+  f.smoothing.addEventListener('input', () => { pad.auto = false; placeThumb(); });
   // Drawn at the square's own resolution, whenever it appears or changes size.
   new ResizeObserver(() => drawPad()).observe(sq);
 }
@@ -1649,6 +1676,7 @@ function openEditor(item, group) {
   f.elements.size.value = Math.round((item && item.scale !== undefined ? item.scale : 1) * 100);
   const smoothing = item && item.smoothing !== undefined && item.smoothing !== null ? Math.round(item.smoothing * 100) : defaultSmoothing(c.kind);
   f.elements.smoothing.value = smoothing;
+  pad.auto = !item;
   setEffects(item && item.effects);
   f.enabled.checked = item ? item.enabled : true;
   $('#fx').hidden = c.kind === 'group';
@@ -2700,6 +2728,7 @@ function wire() {
   ed.kind.addEventListener('change', () => {
     ed.seconds.value = DEFAULT_SECONDS[ed.kind.value];
     ed.elements.smoothing.value = defaultSmoothing(ed.kind.value);
+    pad.auto = true; // new content, new smoothing
     $('#fx').hidden = ed.kind.value === 'group';
     setPadKind(ed.kind.value);
     setKind(ed.kind.value);
@@ -2713,10 +2742,11 @@ function wire() {
     const fx = ed.kind.value === 'group' ? null : collectEffects();
     const body = { enabled: ed.enabled.checked, seconds: Number(ed.seconds.value) || 0, scale: editorScale(), content: collectContent() };
     if (fx) body.effects = fx;
-    const smoothing = ed.kind.value === 'group' ? undefined : editorSmoothing();
-    if (smoothing !== undefined) body.smoothing = smoothing;
     const base = listPath(editingGroup);
     act(async () => {
+      await autoSmoothed();
+      const smoothing = ed.kind.value === 'group' ? undefined : editorSmoothing();
+      if (smoothing !== undefined) body.smoothing = smoothing;
       if (editing) await api('PUT', `${base}/items/${encodeURIComponent(editing.id)}`, Object.assign({ id: editing.id }, body));
       else await api('POST', `${base}/items`, body);
       closeEditor();
