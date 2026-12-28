@@ -193,7 +193,7 @@ function renderNow(np) {
   apiLive(np.fetch);
   feedLive(np.feeds);
   const resting = np.resting !== null && np.resting !== undefined && !np.take && !np.blackout;
-  const mode = np.setup ? 'setup' : np.blackout ? 'blackout' : np.take ? 'take' : resting ? 'rest' : np.hold ? 'hold' : 'auto';
+  const mode = np.setup ? 'setup' : np.blackout ? 'blackout' : np.take ? 'take' : resting ? 'rest' : np.hold ? 'hold' : np.locked ? 'group' : 'auto';
   const badge = $('#mode');
   badge.textContent = mode.toUpperCase();
   badge.className = 'mode ' + mode;
@@ -273,21 +273,26 @@ function setIcon(btn, name, label) {
 /** Why the show is paused (what ▶ on the main transport would undo), or null while it runs. */
 function pausedBy(np) {
   if (!np) return null;
-  return np.blackout ? 'blackout' : np.take ? 'take' : np.hold ? 'hold' : null;
+  return np.blackout ? 'blackout' : np.take ? 'take' : np.hold ? 'hold' : np.locked ? 'group' : null;
 }
 
 /** The group member whose button put the take on air, as "group/member"; cleared once it ends. */
 let takenFrom = null;
 
-/** Whether a playlist row is the one the show is holding on. */
+/** Whether a playlist row is the one the show is holding on (a group's: locked to). */
 function itemHeld(np, group, id) {
   if (!np) return false;
-  return group ? !!np.take && takenFrom === `${group}/${id}` : !!np.hold && !np.take && np.item === id;
+  return group ? !!np.take && takenFrom === `${group}/${id}` : (!!np.hold || !!np.locked) && !np.take && np.item === id;
 }
 
+/** Whether the show is locked to this group, from its card or from a playlist slot. */
+const groupLocked = (np, id) => !!np && np.locked === id && !np.take;
+
 function renderItemButton(btn) {
-  const held = itemHeld(state.now, btn.dataset.group || null, btn.dataset.item);
-  setIcon(btn, held ? 'play' : 'playpause', held ? 'Let the show carry on' : 'Show this now and hold on it');
+  const d = btn.dataset;
+  const held = d.whole ? groupLocked(state.now, d.whole) : itemHeld(state.now, d.group || null, d.item);
+  setIcon(btn, held ? 'play' : 'playpause', held ? 'Let the show carry on'
+    : d.whole || d.slides ? 'Play only this group, item after item' : 'Show this now and hold on it');
   btn.classList.toggle('on', held);
 }
 
@@ -298,7 +303,8 @@ function renderTransport(np) {
   setIcon(pp, paused ? 'play' : 'pause',
     paused === 'blackout' ? 'Blacked out: end the blackout'
       : paused === 'take' ? 'On a take: release it and carry on'
-        : paused === 'hold' ? 'Paused on this item: carry on' : 'Pause on this item');
+        : paused === 'hold' ? 'Paused on this item: carry on'
+          : paused === 'group' ? 'Playing only this group: carry on with the playlist' : 'Pause on this item');
   pp.classList.toggle('on', !!paused);
   const bo = $('#blackout');
   setIcon(bo, 'stop', np.blackout ? 'Stop: blackout is on. Tap again (or play) to resume' : 'Stop: blackout');
@@ -306,7 +312,8 @@ function renderTransport(np) {
   $$('button.pp').forEach(renderItemButton);
 }
 
-/** Play/pause on the main transport: pause holds on this item; play undoes whatever paused it. */
+/** Play/pause on the main transport: pause holds on this item; play undoes whatever paused it,
+ *  or lets go of a group the show is locked to. */
 function playPause() {
   const paused = pausedBy(state.now);
   if (paused === 'blackout') return control('blackout', { on: false });
@@ -510,19 +517,31 @@ function dragRow(ev, li, save) {
 }
 
 /** A row's pause button: shows the item now and holds on it (a group member goes on as a
- *  take). Pressed again, when it shows play, it lets the show carry on. */
+ *  take; a group's slot plays the group's items, each for its own time). Pressed again,
+ *  when it shows play, it lets the show carry on. */
 function ppButton(item, group) {
   const btn = h('button', { class: 'icon pp', 'data-item': item.id });
   if (group) btn.dataset.group = group;
+  const slides = item.content.kind === 'group' ? item.content.group : null;
+  if (slides) btn.dataset.slides = slides;
   btn.onclick = () => {
     if (itemHeld(state.now, group, item.id)) return group ? control('release') : control('hold', { on: false });
     if (group) {
       takenFrom = `${group}/${item.id}`;
       return takeContent(Object.assign({}, item.content, item.effects ? { effects: item.effects } : {}, { scale: item.scale === undefined ? 1 : item.scale }, item.smoothing !== undefined && item.smoothing !== null ? { smoothing: item.smoothing } : {}));
     }
+    if (slides) return control('group', { id: slides, slot: item.id });
     return act(() => api('POST', '/api/control', { action: 'play', id: item.id })
       .then(() => api('POST', '/api/control', { action: 'hold', on: true })));
   };
+  renderItemButton(btn);
+  return btn;
+}
+
+/** A group card's pause button: plays only that group's items until pressed again. */
+function groupButton(id) {
+  const btn = h('button', { type: 'button', class: 'icon pp', 'data-whole': id });
+  btn.onclick = () => (groupLocked(state.now, id) ? control('hold', { on: false }) : control('group', { id }));
   renderItemButton(btn);
   return btn;
 }
@@ -622,7 +641,7 @@ function renderGroups() {
     const card = h('div', { class: 'card group-card' + (collapsed.has(g.id) ? ' collapsed' : ''), 'data-group': g.id });
     const n = g.items.length;
     card.append(
-      h('button', {
+      h('div', { class: 'group-top' }, h('button', {
         type: 'button',
         class: 'group-head',
         'aria-expanded': String(!collapsed.has(g.id)),
@@ -631,6 +650,7 @@ function renderGroups() {
         h('span', { class: 'chev' }, '▾'),
         h('h3', {}, g.name),
         h('small', {}, `${n} item${n === 1 ? '' : 's'} · ${slots ? `in the cycle ${slots}×` : 'not in the cycle yet'}`)),
+      groupButton(g.id)),
       settings,
       list,
       h('div', { class: 'row' },

@@ -381,6 +381,9 @@ enum Control {
     Prev,
     Release,
     Play { id: String },
+    /// `{"action": "group", "id": "fun"}`: play only this group's items until hold is turned
+    /// off; `"slot"`: the playlist item it's done from, if any.
+    Group { id: String, slot: Option<String> },
     Hold { on: bool },
     Blackout { on: bool },
     Rest { percent: f32 },
@@ -411,6 +414,15 @@ async fn control(State(app): State<App>, Json(c): Json<Control>) -> ApiResult<St
         Control::Prev => Command::Prev,
         Control::Release => Command::Release,
         Control::Play { id } => Command::Play(id),
+        Control::Group { id, slot } => {
+            // Checked here so the DJ hears why nothing happened.
+            let show = app.store.read();
+            let g = show.group(&id).ok_or_else(|| anyhow!("no group {id:?}"))?;
+            if g.playable(&show).is_empty() {
+                return Err(anyhow!("group {} has nothing playable yet", g.name).into());
+            }
+            Command::PlayGroup(id, slot)
+        }
         Control::Hold { on } => Command::Hold(on),
         Control::Blackout { on } => Command::Blackout(on),
         Control::Rest { percent } => {

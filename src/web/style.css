@@ -75,6 +75,7 @@ label.chk input { width: auto; margin: 0; }
 .onair .label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mode { font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: 6px; background: var(--ok); color: var(--ok-text); }
 .mode.hold { background: var(--warn); color: #1a1200; }
+.mode.group { background: var(--warn); color: #1a1200; }
 .mode.take { background: #e6edf0; color: #10161a; }
 .mode.blackout { background: var(--danger); color: #fff; }
 .mode.rest { background: #5a6b8c; color: #fff; }
@@ -130,9 +131,9 @@ fieldset.signal .signal-fields > label { min-width: 110px; }
 .transport #prev, .transport #next-btn { flex-grow: 0.5; }
 button.icon { display: inline-flex; align-items: center; justify-content: center; }
 button.icon svg { width: 22px; height: 22px; fill: currentColor; display: block; }
-.item .acts button.icon svg { width: 16px; height: 16px; }
-.item .acts button.pp.on { background: var(--ok); border-color: var(--ok); color: var(--ok-text); }
-.item .acts button.pp .glyph { font-size: 17px; line-height: 1; }
+.item .acts button.icon svg, .group-top button.icon svg { width: 16px; height: 16px; }
+.item .acts button.pp.on, .group-top button.pp.on { background: var(--ok); border-color: var(--ok); color: var(--ok-text); }
+.item .acts button.pp .glyph, .group-top button.pp .glyph { font-size: 17px; line-height: 1; }
 .rest label + input + small, .rest label + .ends + small { display: block; margin-bottom: 10px; }
 .slider { margin: 12px 0; }
 fieldset.fx { border: 1px solid var(--line); border-radius: 8px; margin: 4px 0 10px; padding: 8px 12px;
@@ -200,8 +201,10 @@ label.look input[type=range] { padding: 0; border: 0; background: transparent; a
 .group-head h3 { flex: 1; margin: 0; }
 .group-head .chev { display: inline-block; transition: transform 0.15s; color: var(--muted); }
 .group-card.collapsed .chev { transform: rotate(-90deg); }
-.group-card.collapsed > :not(.group-head) { display: none; }
-.group-card > .group-head + * { margin-top: 10px; }
+.group-top { display: flex; align-items: center; gap: 10px; }
+.group-top button.pp { flex: none; min-height: 34px; padding: 4px 10px; }
+.group-card.collapsed > :not(.group-top) { display: none; }
+.group-card > .group-top + * { margin-top: 10px; }
 .group-tools { margin-bottom: 12px; }
 .group-card .items { margin: 10px 0; }
 .group-card .item { background: #151a18; }

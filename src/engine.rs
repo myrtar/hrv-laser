@@ -148,6 +148,7 @@ impl Engine {
                 self.program.prev();
             }
             Command::Play(id) => report(self.program.play(&id)),
+            Command::PlayGroup(group, slot) => report(self.program.play_group(&group, slot.as_deref())),
             Command::Hold(h) => self.program.set_hold(h),
             Command::Blackout(b) => self.program.set_blackout(b),
             Command::Rest(p) => {
@@ -409,6 +410,8 @@ impl Engine {
             "REST"
         } else if np.hold {
             "HOLD"
+        } else if np.locked.is_some() {
+            "GROUP"
         } else {
             "AUTO"
         };

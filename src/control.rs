@@ -44,7 +44,10 @@ pub enum Command {
     Prev,
     /// Jump to a playlist item by id.
     Play(String),
-    /// Stay on the current item instead of cycling.
+    /// Play only this group's items, in turn, until `Hold(false)`; and the playlist slot
+    /// it's locked from, if any.
+    PlayGroup(String, Option<String>),
+    /// Stay on the current item instead of cycling. False also lets go of a locked group.
     Hold(bool),
     /// Laser output off (mirrors parked), everything else keeps its place.
     Blackout(bool),
@@ -82,7 +85,7 @@ pub enum Command {
 
 impl Command {
     pub const HELP: &'static str = "commands: pattern <name> | anim <name> | svg <file> | trace <file> | text <words> | marquee <words> | cw <words> | pings <file> | ild <file> \
-                                    | countdown <event> | board <id> | leaders <id> | release | next | prev | play <item> \
+                                    | countdown <event> | board <id> | leaders <id> | release | next | prev | play <item> | group <id> \
                                     | hold | auto | blank | unblank | rest <percent> | size <percent> | scale <s> [<sy>] | offset <x> <y> \
                                     | flip x|y | swap | rotate <deg> | zone <left> <right> <bottom> <top>|off | keystone v|h <k> | pincushion x|y <k> | shift <us> | corner <points>|off | cal [save|revert|forget] | status | quit";
 
@@ -121,6 +124,7 @@ impl Command {
             ["next"] => Self::Next,
             ["prev"] => Self::Prev,
             ["play", id] => Self::Play(id.to_string()),
+            ["group", id] => Self::PlayGroup(id.to_string(), None),
             ["hold"] => Self::Hold(true),
             ["auto"] => Self::Hold(false),
             ["blank" | "blackout"] => Self::Blackout(true),
@@ -228,6 +232,7 @@ mod tests {
     #[test]
     fn parses_dj_commands() {
         assert_eq!(Command::parse("play callsign").unwrap(), Command::Play("callsign".into()));
+        assert_eq!(Command::parse("group fun").unwrap(), Command::PlayGroup("fun".into(), None));
         assert_eq!(Command::parse("hold").unwrap(), Command::Hold(true));
         assert_eq!(Command::parse("auto").unwrap(), Command::Hold(false));
         assert_eq!(Command::parse("blank").unwrap(), Command::Blackout(true));

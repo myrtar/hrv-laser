@@ -19,7 +19,9 @@ cargo build --no-default-features                 # without ALSA/GPIO/Helios
 - **Items**: the cycle. Each is some content, how long it stays up (`seconds`; 0 = until
   done, e.g. one marquee pass) and whether it's in the cycle.
 - **Groups**: sub-playlists. A `group` item is a slot in the cycle that plays the group's
-  next item (or `count` of them). Groups can't contain groups.
+  next item (or `count` of them). Groups can't contain groups. The ⏯ on a group (Groups tab)
+  or on its slot (Playlist tab) plays only that group's items, each for its own time, until
+  you press it again.
 - **Events**: name, start, end.
 - **Boards**: leaderboards. A **leaderboard** item shows a few **places per visit**
   (default 5) and carries on from there next visit. Style **auto** switches from pages to a scrolling **ticker** when a line
@@ -71,7 +73,7 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 | `PUT /api/boards/{id}` | replace a whole board `{"title", "unit", "ascending", "entries": [{"name", "score"}, ...]}` |
 | `PUT /api/marks/{name}` | a named mark on every map item: `{"on": false}` (a fox found), `{"x": 0.3, "y": 0.6}` (0–1 across, up); returns the items changed |
 | `POST /api/take` | content, e.g. `{"kind": "text", "text": "QRV"}`; optional `"scale"` and `"smoothing"` (0–1) as an item's |
-| `POST /api/control` | `{"action": "next"}`, `prev`, `release`, `{"action": "play", "id": ...}`, `{"action": "hold", "on": true}`, `{"action": "blackout", "on": true}`, `{"action": "rest", "percent": 25}`, `{"action": "size", "percent": 70}`, `{"action": "rotate", "degrees": -2.5}`, `{"action": "corner", "points": 7}`, `{"action": "zone", "left": -1, "right": 1, "bottom": -0.2, "top": 1}` |
+| `POST /api/control` | `{"action": "next"}`, `prev`, `release`, `{"action": "play", "id": ...}`, `{"action": "group", "id": ...}` (only that group's items, until `hold` is turned off), `{"action": "hold", "on": true}`, `{"action": "blackout", "on": true}`, `{"action": "rest", "percent": 25}`, `{"action": "size", "percent": 70}`, `{"action": "rotate", "degrees": -2.5}`, `{"action": "corner", "points": 7}`, `{"action": "zone", "left": -1, "right": 1, "bottom": -0.2, "top": 1}` |
 | `POST /api/items`, `PUT`/`DELETE /api/items/{id}`, `PUT /api/order` | playlist; an item's `smoothing` is 0–1, unset = its kind's |
 | `POST /api/groups`, `PUT`/`DELETE /api/groups/{id}`, `/api/groups/{id}/items…` | groups and their items |
 | `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` as `2026-10-17T09:00:00`) |
@@ -92,7 +94,7 @@ curl -u dj:PASSWORD -H 'Content-Type: application/json' \
 
 The program's stdin takes the same commands: content words take it (`text <words>`,
 `marquee <words>`, `pattern <name>`, `anim pong`, `svg <file>`, `trace <file>`, `ild <file>`, `cw <text>`),
-plus `release next prev play <item> hold auto blank unblank rest <pct> size <pct>`,
+plus `release next prev play <item> group <id> hold auto blank unblank rest <pct> size <pct>`,
 calibration (`scale <s> [<sy>]`, `offset <x> <y>`, `flip x|y`, `swap`, `rotate <deg>`,
 `keystone v|h <k>`, `pincushion x|y <k>`, `zone <left> <right> <bottom> <top>|off`, `shift <us>`, `corner <points>|off`, `cal [save|revert|forget]`), `status` and `quit`.
 
