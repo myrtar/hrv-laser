@@ -32,8 +32,8 @@ pub struct Effects {
     /// Two rows roll down the picture a picture apart, so one at a time, each sliding
     /// sideways what it crosses.
     pub tear: bool,
-    /// Two rows roll up the picture, pulling what they cross into a sharp squiggle; every
-    /// other one swings 1.2× as far.
+    /// Rows roll up the picture half a picture apart, so two at a time, pulling what they
+    /// cross into a sharp squiggle; every other one swings 1.2× as far.
     pub ripple: bool,
     /// A blank stripe (a tenth of the picture's height) rolls down through it.
     pub scanline: bool,
@@ -379,27 +379,39 @@ fn tear(d: Drawing, t: f32) -> Drawing {
     d
 }
 
-/// Two rows rolling bottom to top, half a pass apart, each crossing the picture every 2.6 s
-/// and pulling what it crosses into a sharp squiggle: right in its lower half, left in its
-/// upper half, straight again at its edges and middle. Every other row swings 1.2× as far.
+/// Rows rolling bottom to top, each taking 5.2 s to cross the picture and pulling what it
+/// crosses into a sharp squiggle: right in its lower half, left in its upper half, straight
+/// again at its edges and middle. They follow each other half a picture apart, so there are
+/// always two: as one is halfway off the top, the next is halfway on at the bottom. Every
+/// other row swings 1.2× as far.
 fn ripple(d: Drawing, t: f32) -> Drawing {
     /// Seconds for a row to roll from the bottom of the picture to the top.
-    const ROLL: f32 = 2.6;
+    const ROLL: f32 = 5.2;
     /// Row height, as a share of the picture's height.
     const THICK: f32 = 0.12;
     /// How far the squiggle's points swing, in normalized units. Well under a quarter of the
     /// row's height per side, so each zig comes out taller than it is wide: sharp, not wavy.
     const SHIFT: f32 = 0.08;
-    const ROWS: usize = 2;
-    /// The second row's swing, against the first's.
+    /// From one row to the next, as a share of the picture's height.
+    const SPACING: f32 = 0.5;
+    /// Rows in the loop: enough that one is well off the top before it comes round again, and
+    /// even, so the bigger ones keep alternating.
+    const ROWS: usize = 4;
+    /// Every other row's swing, against the first's.
     const BIGGER: f32 = 1.2;
     let Some((lo, hi)) = bounds(&d) else { return d };
     let row = ((hi.y - lo.y) * THICK).max(0.05);
     let travel = hi.y - lo.y + row;
+    // (At least a row, so they don't overlap on a very flat picture.)
+    let spacing = ((hi.y - lo.y) * SPACING).max(row);
+    let cycle = ROWS as f32 * spacing;
     let mut d = d;
     for k in 0..ROWS {
-        let rolled = (t / ROLL + k as f32 / ROWS as f32).fract();
-        let bottom = lo.y - row + rolled * travel;
+        let rolled = (t / ROLL * travel + k as f32 * spacing) % cycle;
+        if rolled >= travel {
+            continue; // off the top, waiting to come round
+        }
+        let bottom = lo.y - row + rolled;
         let swing = SHIFT * if k % 2 == 1 { BIGGER } else { 1.0 };
         // Cut the lines where the squiggle turns: a band only cuts them at its own edges, so
         // without these a line crossing the row would come out leaning, with no points to it.
@@ -655,40 +667,40 @@ mod tests {
         let mut s = wrap(Effects { ripple: true, ..Default::default() });
         let plain = TestPattern::parse("square").unwrap().drawing(Duration::ZERO);
         let pts = |d: &Drawing| d.paths.iter().flat_map(|p| p.points.clone()).collect::<Vec<_>>();
-        // The square spans ±0.8 (rows 0.192 tall). At 1.3 s the first row is centred on y = 0
-        // and the second, half a pass behind, is off the picture, so only the first shows.
-        let d = s.drawing(Duration::from_secs_f32(1.3));
-        let right = pts(&d).into_iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
-        let left = pts(&d).into_iter().filter(|p| p.x > 0.0).min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        // The square spans ±0.8 (rows 0.192 tall). At 2.6 s the first row is centred on y = 0.
+        let d = s.drawing(Duration::from_secs_f32(2.6));
+        let mid: Vec<Vec2> = pts(&d).into_iter().filter(|p| p.x > 0.0 && p.y.abs() < 0.1).collect();
+        let right = mid.iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        let left = mid.iter().min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         assert!((right.x - 0.88).abs() < 1e-3 && (right.y + 0.048).abs() < 1e-3, "right point in the lower half: {right:?}");
         assert!((left.x - 0.72).abs() < 1e-3 && (left.y - 0.048).abs() < 1e-3, "left point in the upper half: {left:?}");
-        // Later, both rows are on the picture at once, half a pass apart, the second swinging
-        // 1.2× as far: 0.096 against 0.08.
-        let d = s.drawing(Duration::from_secs_f32(1.3 + 2.6 / 4.0));
-        let swings: Vec<f32> = pts(&d).iter().filter(|p| p.x > 0.0).map(|p| (p.x - 0.8).abs()).filter(|x| *x > 1e-3).collect();
-        let most = swings.iter().cloned().fold(0.0, f32::max);
-        assert!((most - 0.096).abs() < 1e-3, "the bigger row: {most}");
-        assert!(swings.iter().any(|x| (x - 0.08).abs() < 1e-3), "and the plain one");
-        // Rolling up: the first row's right point climbs, nothing is blanked, and the
-        // squiggles add only a little length.
-        let mut was = -1.0;
-        for k in 0..20 {
-            let d = s.drawing(Duration::from_secs_f32(0.5 + k as f32 * 0.08));
-            let tip = pts(&d).into_iter().filter(|p| (p.x - 0.88).abs() < 1e-3).map(|p| p.y).next().expect("a right point");
-            assert!(tip > was, "the row climbs: {tip} after {was}");
-            was = tip;
-            assert!(ink(&d) >= ink(&plain) && ink(&d) < ink(&plain) * 1.15, "ink {} against {}", ink(&d), ink(&plain));
-        }
-        let (now, later) = (pts(&s.drawing(Duration::from_secs_f32(0.7))), pts(&s.drawing(Duration::from_secs_f32(3.3))));
-        // (Compared by the squiggles' points: rounding can add or drop a zero-length cut.)
-        let ends = |v: &[Vec2]| {
-            let r = *v.iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
-            let l = *v.iter().filter(|p| p.x > 0.0).min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
-            (r, l)
+        // The heights of the rows' right points on the square's right side, for a row swinging
+        // this far.
+        let tips = |d: &Drawing, swing: f32| {
+            let mut ys: Vec<f32> = pts(d).iter().filter(|p| (p.x - 0.8 - swing).abs() < 1e-3).map(|p| p.y).collect();
+            ys.sort_by(f32::total_cmp);
+            ys.dedup_by(|a, b| (*a - *b).abs() < 1e-2);
+            ys
         };
-        let ((r0, l0), (r1, l1)) = (ends(&now), ends(&later));
-        assert!(r0.dist(r1) < 1e-3 && l0.dist(l1) < 1e-3, "one pass later, the same picture");
+        // At every moment there are two, half a picture apart, never one and never three: a
+        // plain one and one swinging 1.2× as far (0.096 against 0.08). Nothing is blanked, and
+        // the squiggles add only a little length.
+        for k in 0..200 {
+            let d = s.drawing(Duration::from_secs_f32(0.013 + k as f32 * 0.07));
+            let (plain_row, bigger) = (tips(&d, 0.08), tips(&d, 0.096));
+            assert_eq!((plain_row.len(), bigger.len()), (1, 1), "frame {k}: {plain_row:?} {bigger:?}");
+            assert!(((plain_row[0] - bigger[0]).abs() - 0.8).abs() < 1e-2, "half a picture apart");
+            assert!(ink(&d) >= ink(&plain) - 1e-3 && ink(&d) < ink(&plain) * 1.15, "ink {} against {}", ink(&d), ink(&plain));
+        }
+        // Rolling up, a picture and a row (1.792) every 5.2 s.
+        let mut at = |t: f32| tips(&s.drawing(Duration::from_secs_f32(t)), 0.08)[0];
+        let climbed = at(3.6) - at(2.6);
+        assert!((climbed - 1.792 / 5.2).abs() < 1e-3, "climbs {climbed} in a second");
+        // Two rows on, the same picture.
+        let again = 2.6 + 1.6 / (1.792 / 5.2);
+        assert!((at(2.6) - at(again)).abs() < 1e-3, "it loops");
     }
+
     #[test]
     fn sparkles_hold_a_few_vertices_brightening_then_fading() {
         let mut s = wrap(Effects { sparkle: true, ..Default::default() });
