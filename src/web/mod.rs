@@ -174,6 +174,7 @@ fn router(app: App, password: Arc<Password>) -> Router {
         .route("/api/groups/{group}/items", post(create_member))
         .route("/api/groups/{group}/items/{id}", put(update_member).delete(delete_member))
         .route("/api/groups/{group}/items/{id}/preview", get(preview_member))
+        .route("/api/groups/{group}/items/{id}/move", post(move_member))
         .route("/api/groups/{group}/order", put(reorder_members))
         .route("/api/events", post(create_event))
         .route("/api/events/{id}", put(update_event).delete(delete_event))
@@ -939,6 +940,19 @@ async fn update_member(State(app): State<App>, Path((group, id)): Path<(String, 
 
 async fn delete_member(State(app): State<App>, Path((group, id)): Path<(String, String)>) -> ApiResult<StatusCode> {
     remove_item(&app, Some(&group), &id)
+}
+
+#[derive(Deserialize)]
+struct Move {
+    /// The group it goes to, and how many items come before it there.
+    to: String,
+    index: usize,
+}
+
+/// `{"id"}`: what it's called there.
+async fn move_member(State(app): State<App>, Path((group, id)): Path<(String, String)>, Json(m): Json<Move>) -> ApiResult<Json<serde_json::Value>> {
+    let id = app.store.update(|show| show.move_member(&group, &id, &m.to, m.index))?;
+    Ok(Json(serde_json::json!({ "id": id })))
 }
 
 async fn reorder_members(State(app): State<App>, Path(group): Path<String>, Json(order): Json<Order>) -> ApiResult<StatusCode> {

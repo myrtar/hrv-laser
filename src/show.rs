@@ -328,6 +328,20 @@ impl Show {
         self.boards.iter().find(|b| b.id == id)
     }
 
+    /// Moves an item from one group to another, to come `index`th there (or last). Its id
+    /// there: the same, unless that group has one like it.
+    pub fn move_member(&mut self, from: &str, id: &str, to: &str, index: usize) -> anyhow::Result<String> {
+        let at = |show: &Self, g: &str| show.groups.iter().position(|x| x.id == g).ok_or_else(|| anyhow::anyhow!("no group {g:?}"));
+        let (from, to) = (at(self, from)?, at(self, to)?);
+        let pos = self.groups[from].items.iter().position(|i| i.id == id).ok_or_else(|| anyhow::anyhow!("no item {id:?}"))?;
+        let mut item = self.groups[from].items.remove(pos);
+        let list = &mut self.groups[to].items;
+        item.id = unique_id(&item.id, list.iter().map(|i| i.id.as_str()));
+        let id = item.id.clone();
+        list.insert(index.min(list.len()), item);
+        Ok(id)
+    }
+
     pub fn group(&self, id: &str) -> Option<&Group> {
         self.groups.iter().find(|g| g.id == id)
     }
@@ -911,5 +925,26 @@ mod tests {
         assert!(reopened.read().items.is_empty());
         assert!(reopened.media_path("../etc/passwd").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_item_moves_between_groups_whole() {
+        let item = |id: &str| -> Item { serde_json::from_value(serde_json::json!({"id": id, "seconds": 7.0, "scale": 0.5, "content": {"kind": "text", "text": id}})).unwrap() };
+        let group = |id: &str, items: &[&str]| Group { id: id.into(), name: id.into(), shuffle: false, items: items.iter().map(|i| item(i)).collect() };
+        let mut show = Show { groups: vec![group("a", &["x", "y"]), group("b", &["p", "x"]), group("c", &[])], ..Default::default() };
+        let ids = |s: &Show, g: usize| s.groups[g].items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        assert_eq!(show.move_member("a", "y", "b", 1).unwrap(), "y");
+        assert_eq!((ids(&show, 0), ids(&show, 1)), (vec!["x".to_string()], vec!["p".into(), "y".into(), "x".into()]));
+        assert_eq!(show.groups[1].items[1], item("y"), "its time, size and all");
+        // The other group has an "x" of its own: both stay.
+        let id = show.move_member("a", "x", "b", 99).unwrap();
+        assert_ne!(id, "x");
+        assert_eq!(ids(&show, 1), ["p", "y", "x", &id]);
+        assert_eq!(show.groups[1].items[3].content, item("x").content);
+        show.move_member("b", "p", "c", 0).unwrap();
+        assert_eq!(ids(&show, 2), ["p"]);
+        let before = show.groups.clone();
+        assert!(show.move_member("b", "nope", "c", 0).is_err() && show.move_member("b", "y", "nope", 0).is_err());
+        assert_eq!(show.groups, before);
     }
 }

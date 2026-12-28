@@ -205,6 +205,8 @@ label.look input[type=range] { padding: 0; border: 0; background: transparent; a
 .group-top button.pp { flex: none; min-height: 34px; padding: 4px 10px; }
 .group-card.collapsed > :not(.group-top) { display: none; }
 .group-card > .group-top + * { margin-top: 10px; }
+.group-card.drop { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.group-card .items:has(> .item) > .hint { display: none; }
 .group-tools { margin-bottom: 12px; }
 .group-card .items { margin: 10px 0; }
 .group-card .item { background: #151a18; }

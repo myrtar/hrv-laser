@@ -114,6 +114,7 @@ let thumbVersion = 0;
 let dragging = false;
 /** Row whose grip gets the focus back after the lists re-render (keyboard reordering). */
 let regrip = null;
+const rowKey = (group, id) => `${group || ''}/${id}`;
 
 function eventName(id) {
   const e = state.show.events.find((x) => x.id === id);
@@ -475,20 +476,50 @@ const listPath = (group) => (group ? `/api/groups/${encodeURIComponent(group)}` 
 
 const rowIds = (list) => [...list.children].map((r) => r.dataset.id).filter(Boolean);
 
-/** Drags a row by its grip to a new place in its list, scrolling the page near the top
- *  and bottom edges; saves the order on release. Pointer events, so touch works too.
+/** Moves a group's item to another group, to come `index`th there. An editor open on it
+ *  goes along. */
+function moveItem(from, id, to, index) {
+  return act(async () => {
+    const r = await api('POST', `${listPath(from)}/items/${encodeURIComponent(id)}/move`, { to, index })
+      .catch((e) => { showJson = ''; throw e; });
+    if (regrip === rowKey(from, id)) {
+      regrip = rowKey(to, r.id);
+      collapsed.delete(to);
+    }
+    if (editing && editingGroup === from && editing.id === id) {
+      editing = Object.assign({}, editing, { id: r.id });
+      editingGroup = to;
+    }
+  }, `Moved to ${groupName(to)}`);
+}
+
+/** Drags a row by its grip to a new place in its list, or in another group's (`move`),
+ *  scrolling the page near the top and bottom edges; saves on release. Over a folded group
+ *  it stays put, and goes to that group's end if let go there. Pointer events, so touch works too.
  *  Listens on the window, not the grip: moving the row in the page drops any pointer
  *  capture the grip had, and its events would stop after the first slot. */
-function dragRow(ev, li, save) {
+function dragRow(ev, li, save, move) {
   if (ev.button !== 0) return;
   ev.preventDefault();
-  const list = li.parentElement;
+  const home = li.parentElement;
+  let list = home;
+  let folded = null;
   const before = rowIds(list).join();
   const pointer = ev.pointerId;
   dragging = true;
   li.classList.add('dragging');
   let y = ev.clientY;
   const place = () => {
+    // (Between two cards, it stays with the one it's in.)
+    const card = move && $$('#groups .group-card').find((c) => { const b = c.getBoundingClientRect(); return y >= b.top && y < b.bottom; });
+    const fold = card && card.classList.contains('collapsed') && !card.contains(li) ? card : null;
+    if (folded !== fold) {
+      if (folded) folded.classList.remove('drop');
+      if (fold) fold.classList.add('drop');
+      folded = fold;
+    }
+    if (fold) return;
+    if (card && !card.classList.contains('collapsed')) list = $('.items', card);
     const rows = [...list.children].filter((r) => r !== li && r.dataset.id);
     const next = rows.find((r) => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; });
     if (next) { if (li.nextElementSibling !== next) list.insertBefore(li, next); } else if (list.lastElementChild !== li) list.append(li);
@@ -511,7 +542,13 @@ function dragRow(ev, li, save) {
     clearInterval(scroller);
     li.classList.remove('dragging');
     dragging = false;
-    if (rowIds(list).join() !== before) save(rowIds(list));
+    if (folded) {
+      folded.classList.remove('drop');
+      move(folded.dataset.group, rowIds($('.items', folded)).length);
+    } else if (list !== home) {
+      // (By the row itself: the other group may have an item with the same id.)
+      move(list.closest('.group-card').dataset.group, [...list.children].filter((r) => r.dataset.id).indexOf(li));
+    } else if (rowIds(list).join() !== before) save(rowIds(list));
   };
   window.addEventListener('pointerup', end, { signal: done.signal });
   window.addEventListener('pointercancel', end, { signal: done.signal });
@@ -560,16 +597,26 @@ function renderList(list, items, group) {
     const li = h('li', { class: 'item' + (item.enabled ? '' : ' off'), 'data-id': item.id });
     const grip = h('button', {
       class: 'grip',
-      title: 'Drag to reorder (or focus and use ↑ ↓)',
+      title: `Drag to reorder${group ? ', or into another group' : ''} (or focus and use ↑ ↓)`,
       'aria-label': 'Reorder',
-      onpointerdown: (ev) => dragRow(ev, li, save),
+      onpointerdown: (ev) => dragRow(ev, li, save, group && ((to, index) => moveItem(group, item.id, to, index))),
       onkeydown: (ev) => {
         const d = ev.key === 'ArrowUp' ? -1 : ev.key === 'ArrowDown' ? 1 : 0;
-        if (!d || i + d < 0 || i + d >= items.length) return;
+        if (!d) return;
+        if (i + d < 0 || i + d >= items.length) {
+          // Past the end of its group: on into the next one.
+          const groups = state.show.groups;
+          const to = group && groups[groups.findIndex((g) => g.id === group) + d];
+          if (!to) return;
+          ev.preventDefault();
+          regrip = rowKey(group, item.id);
+          moveItem(group, item.id, to.id, d > 0 ? 0 : to.items.length);
+          return;
+        }
         ev.preventDefault();
         const ids = items.map((x) => x.id);
         [ids[i], ids[i + d]] = [ids[i + d], ids[i]];
-        regrip = item.id;
+        regrip = rowKey(group, item.id);
         save(ids);
       },
     }, '⠿');
@@ -595,7 +642,7 @@ function renderList(list, items, group) {
           title: 'Delete',
           onclick: () => { if (confirm('Delete this item?')) act(() => api('DELETE', path)); },
         }, '✕')));
-    if (regrip === item.id) {
+    if (regrip === rowKey(group, item.id)) {
       regrip = null;
       grip.focus();
     }

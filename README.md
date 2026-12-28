@@ -21,7 +21,7 @@ cargo build --no-default-features                 # without ALSA/GPIO/Helios
 - **Groups**: sub-playlists. A `group` item is a slot in the cycle that plays the group's
   next item (or `count` of them). Groups can't contain groups. The ⏯ on a group (Groups tab)
   or on its slot (Playlist tab) plays only that group's items, each for its own time, until
-  you press it again.
+  you press it again. Drag a tile by its grip to reorder it, or into another group.
 - **Events**: name, start, end.
 - **Boards**: leaderboards. A **leaderboard** item shows a few **places per visit**
   (default 5) and carries on from there next visit. Style **auto** switches from pages to a scrolling **ticker** when a line
@@ -77,6 +77,7 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 | `POST /api/control` | `{"action": "next"}`, `prev`, `release`, `{"action": "play", "id": ...}`, `{"action": "group", "id": ...}` (only that group's items, until `hold` is turned off), `{"action": "hold", "on": true}`, `{"action": "blackout", "on": true}`, `{"action": "rest", "percent": 25}`, `{"action": "size", "percent": 70}`, `{"action": "rotate", "degrees": -2.5}`, `{"action": "corner", "points": 7}`, `{"action": "zone", "left": -1, "right": 1, "bottom": -0.2, "top": 1}` |
 | `POST /api/items`, `PUT`/`DELETE /api/items/{id}`, `PUT /api/order` | playlist; an item's `smoothing` is 0–1, unset = its kind's |
 | `POST /api/groups`, `PUT`/`DELETE /api/groups/{id}`, `/api/groups/{id}/items…` | groups and their items |
+| `POST /api/groups/{id}/items/{item}/move` | `{"to": group, "index": 0}`: into another group; answers its `id` there |
 | `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` as `2026-10-17T09:00:00`) |
 | `PUT /api/password` | `{"password": "..."}`; `""` turns it off |
 | `PUT /api/network/ethernet` | `{"mode": "share"}` or `"join"` |
