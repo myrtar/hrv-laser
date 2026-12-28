@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::anim::{label_in, rand01};
 use super::Source;
-use crate::font::{FontName, StrokeFont};
+use crate::font::{FontName, StrokeFont, CAP_HEIGHT};
 use crate::geom::{Drawing, Polyline, Vec2};
 use crate::sdr::audio::ENVELOPE_HZ;
 use crate::sdr::{scan, RadioState, Snapshot, Status, KEYING_SECONDS};
@@ -179,6 +179,9 @@ pub fn s_shape(over_db: f32, at: Vec2, turn: f32, seed: u64) -> Polyline {
     Polyline::closed(pts)
 }
 
+/// How much of the field's width text may take.
+const FIELD: f32 = 1.84;
+
 pub struct Radio {
     item: RadioItem,
     radio: Option<Arc<RadioState>>,
@@ -240,10 +243,41 @@ impl Radio {
         }
     }
 
+    /// The channel's title along the bottom, always, so viewers can tune to it, and what's
+    /// happening there above it. A title too long for a line puts its frequency under it.
+    fn foot(&self, reading: Option<String>) -> Vec<Polyline> {
+        if self.item.scan.is_some() && !self.chosen {
+            return self.line(&reading.unwrap_or_default(), -0.84, 0.14);
+        }
+        let title = self.item.channel();
+        let (mut out, over) = if self.width(&title, 0.14) <= FIELD || self.item.name.is_empty() {
+            (self.line(&title, -0.84, 0.14), -0.64)
+        } else {
+            let mut two = self.line(&self.item.name, -0.68, 0.12);
+            two.extend(self.line(&format!("{:.3}", self.item.freq_mhz), -0.87, 0.14));
+            (two, -0.51)
+        };
+        if let Some(r) = reading {
+            out.extend(self.line(&r, over, 0.1));
+        }
+        out
+    }
+
+    fn width(&self, text: &str, height: f32) -> f32 {
+        self.font.layout(text).1 * height / CAP_HEIGHT
+    }
+
+    /// A line of text centred at height `y`, `height` tall or as much as fits across.
+    fn line(&self, text: &str, y: f32, height: f32) -> Vec<Polyline> {
+        let fit = (FIELD / self.width(text, height).max(1e-3)).min(1.0);
+        label_in(self.font, text, Vec2::new(0.0, y), height * fit)
+    }
+
     /// The S-meter, drawn the way galvos like: one closed shape, no jumps. Its corners count
     /// the S-units (S1 a dot, S2 a line, S3 a triangle ... S9 nine corners), the next
     /// corner growing out as the level climbs; over S9 it pinches into a star. It turns
-    /// while the channel is open. One line of text under it.
+    /// while the channel is open. The channel's title is always along the bottom, so viewers
+    /// can tune to it; its reading goes above while it's open.
     fn meter(&mut self, snap: Option<&Snapshot>, t: f32, dt: f32) -> Vec<Polyline> {
         let trouble = self.trouble(snap);
         let ch = snap.and_then(|s| s.channel(self.item.hz())).filter(|_| trouble.is_none());
@@ -255,12 +289,7 @@ impl Radio {
         // A slow turn while it's open; at rest, a corner points straight up.
         let turn = if open { t * SPIN } else { 0.0 };
         let mut out = vec![s_shape(self.needle, Vec2::new(0.0, 0.12), turn, (t * JITTER_HZ) as u64)];
-        let line = match (&trouble, ch) {
-            (Some(t), _) => t.clone(),
-            (None, Some(c)) if c.open => format!("{} {}", self.item.name, s_reading(self.needle)),
-            _ => self.item.channel(),
-        };
-        out.extend(label_in(self.font, &line, Vec2::new(0.0, -0.84), 0.14));
+        out.extend(self.foot(trouble.or(open.then(|| s_reading(self.needle)))));
         out
     }
 
@@ -294,10 +323,7 @@ impl Radio {
             (None, Some(c)) if c.open => Some(format!("ON AIR {}", s_reading(c.over()))),
             _ => None,
         };
-        out.extend(label_in(self.font, &self.item.channel(), Vec2::new(0.0, -0.62), 0.14));
-        if let Some(reading) = reading {
-            out.extend(label_in(self.font, &reading, Vec2::new(0.0, -0.85), 0.12));
-        }
+        out.extend(self.foot(reading));
         out
     }
 }
@@ -335,10 +361,7 @@ impl Radio {
             (None, Some(c)) if c.open => Some(format!("ON AIR {}", s_reading(c.over()))),
             _ => None,
         };
-        out.extend(label_in(self.font, &self.item.channel(), Vec2::new(0.0, -0.62), 0.14));
-        if let Some(reading) = reading {
-            out.extend(label_in(self.font, &reading, Vec2::new(0.0, -0.85), 0.12));
-        }
+        out.extend(self.foot(reading));
         out
     }
 
@@ -505,6 +528,26 @@ mod tests {
         let names: Vec<String> = (0..5).map(|_| show(true).item.name).collect();
         assert_eq!(names, ["THREE", "TWO", "FOUR", "FIVE", "THREE"], "previews don't count as shown");
         assert_eq!(radio.latched(), Some(146_530_000));
+        // On the air, the title stays put: the same strokes along the bottom, plus a reading.
+        let foot = |open: bool| {
+            radio.update(|s| s.channels.iter_mut().for_each(|c| c.open = open));
+            let mut r = Radio::new(&RadioItem { freq_mhz: 146.55, name: "FIVE".into(), ..Default::default() }, Some(radio.clone()));
+            let all = r.drawing(Duration::ZERO).paths;
+            let title: Vec<Polyline> = all.iter().filter(|p| p.points.iter().all(|q| q.y < -0.75)).cloned().collect();
+            (title, all.len())
+        };
+        let (quiet, busy) = (foot(false), foot(true));
+        assert!(!quiet.0.is_empty() && quiet.0 == busy.0 && busy.1 > quiet.1);
+        // However long the title, in every style, it stays in the field and draws steadily.
+        for style in [RadioStyle::Meter, RadioStyle::Spectrum, RadioStyle::Keying] {
+            for name in ["NATIONAL SIMPLEX CALLING", "WWWWWWWWWWWWWWWWWWWWWWWWWWWW", "FOX 1", ""] {
+                let mut r = Radio::new(&RadioItem { style, freq_mhz: 146.55, ..Default::default() }, Some(radio.clone()));
+                r.item.name = name.into();
+                let d = r.drawing(Duration::ZERO);
+                assert!(d.paths.iter().flat_map(|p| &p.points).all(|q| q.x.abs() <= 0.95 && q.y.abs() <= 1.0), "{style:?} {name}");
+                eprintln!("{style:?} {name:?}: {:.0} Hz", 20_000.0 / crate::optimizer::optimize_for(&d, &Default::default(), 20_000, 1.0).len() as f32);
+            }
+        }
         // Someone new comes up strong: they're next.
         hear([40.0, 20.0, 30.0, 10.0, 5.0]);
         assert_eq!(show(true).item.channel(), "ONE 146.510");

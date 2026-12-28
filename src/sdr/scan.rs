@@ -42,24 +42,38 @@ pub fn stops(show: &Show, group: &str) -> Vec<Stop> {
     out
 }
 
-/// The first frequency written in a slide's text: MHz to at least two places, so tones
-/// ("PL 136.5") and offsets don't count. The rest of its line, or else of the text, names it.
+/// The longest title a slide's text gives a channel.
+const TITLE_MAX: usize = 28;
+
+/// The first frequency written in a slide's text, in MHz with a decimal point ("446.0",
+/// "146.520MHz"); not a tone ("PL 136.5"). The rest of its line, or else of the text,
+/// names it.
 fn written(text: &str) -> Option<Stop> {
+    let is_tone = |w: Option<&&str>| w.is_some_and(|w| ["PL", "CTCSS", "TONE", "TSQ"].contains(&w.trim_end_matches(':').to_uppercase().as_str()));
     let freq = |w: &str| {
-        let w = w.trim_matches(|c: char| !c.is_ascii_digit()).to_string();
-        let places = w.split_once('.').map_or(0, |(_, p)| p.len());
-        let mhz: f64 = w.parse().ok()?;
-        (places >= 2 && FREQ_MHZ.contains(&mhz)).then_some(mhz)
+        // (A tone may be stuck to its label, "PL136.5": to one place, it has to start the word.)
+        let digits = w.trim_matches(|c: char| !c.is_ascii_digit());
+        let places = digits.split_once('.').map_or(0, |(_, p)| p.len());
+        let mhz: f64 = digits.parse().ok()?;
+        let whole = w.trim_start_matches('(').starts_with(|c: char| c.is_ascii_digit());
+        ((places >= 2 || places == 1 && whole) && FREQ_MHZ.contains(&mhz)).then_some(mhz)
     };
-    let words = |s: &str| -> Vec<String> { s.split_whitespace().filter(|w| !w.eq_ignore_ascii_case("mhz") && freq(w).is_none()).map(|w| w.trim_end_matches([':', ',', '-']).to_string()).filter(|w| !w.is_empty()).collect() };
-    let line = text.lines().find(|l| l.split_whitespace().any(|w| freq(w).is_some()))?;
-    let mhz = line.split_whitespace().find_map(freq)?;
-    let mut name = words(line);
-    if name.is_empty() {
-        name = words(text);
-    }
-    let r = RadioItem { name: name.join(" "), freq_mhz: mhz, ..Default::default() }.sanitized();
-    Some(Stop { hz: r.hz(), name: r.name })
+    let find = |l: &str| {
+        let words: Vec<&str> = l.split_whitespace().collect();
+        (0..words.len()).find_map(|i| Some((i, freq(words[i]).filter(|_| i == 0 || !is_tone(words.get(i - 1)))?)))
+    };
+    let (line, (at, mhz)) = text.lines().enumerate().find_map(|(n, l)| Some((n, find(l)?)))?;
+    let name = |whole: bool| -> String {
+        let lines = text.lines().enumerate().filter(|(n, _)| whole || *n == line);
+        let words = lines.flat_map(|(n, l)| l.split_whitespace().enumerate().filter(move |(i, _)| (n, *i) != (line, at)).map(|(_, w)| w));
+        let words = words.map(|w| w.trim_matches([':', ',', '-', '|', '(', ')'])).filter(|w| !w.is_empty() && !w.eq_ignore_ascii_case("mhz"));
+        words.collect::<Vec<_>>().join(" ").to_uppercase()
+    };
+    let mut name = [name(false), name(true)].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
+    name.retain(|c| c.is_ascii_graphic() || c == ' ');
+    name.truncate(TITLE_MAX);
+    let hz = RadioItem { freq_mhz: mhz, ..Default::default() }.sanitized().hz();
+    Some(Stop { hz, name: name.trim().into() })
 }
 
 /// How many of the last channels featured sit out the next choice.
@@ -278,6 +292,27 @@ mod tests {
         let want = [(146_580, "SIMPLEX"), (147_445, "FOX 2"), (446_275, "RPTR"), (144_390, "APRS"), (147_420, "FOX 1")];
         assert_eq!(list, want.map(|(k, n)| (k, n.to_string())));
         assert!(stops(&frequencies(), "gone").is_empty());
+    }
+
+    #[test]
+    fn calling_channels_read_however_they_are_written() {
+        let read = |t: &str| written(t).map(|s| (s.hz / 1000, s.name));
+        for (text, khz, name) in [
+            ("2m Calling 146.52", 146_520, "2M CALLING"),
+            ("70cm calling: 446.0 MHz", 446_000, "70CM CALLING"),
+            ("1.25M CALLING\n223.5", 223_500, "1.25M CALLING"),
+            ("6m FM calling (52.525)", 52_525, "6M FM CALLING"),
+            ("10m 29.6MHz", 29_600, "10M"),
+            ("23cm 1294.500", 1_294_500, "23CM"),
+            ("National Simplex Calling 146.520", 146_520, "NATIONAL SIMPLEX CALLING"),
+            ("Rptr PL 136.5 446.275 -5", 446_275, "RPTR PL 136.5 5"),
+            ("146.520", 146_520, ""),
+        ] {
+            assert_eq!(read(text), Some((khz, name.to_string())), "{text}");
+        }
+        for text in ["PL 136.5", "PL136.5", "Tone: 100.0", "Starts 7.30", "DMR TG4001"] {
+            assert_eq!(read(text), None, "{text}");
+        }
     }
 
     fn heard(levels: &[(u64, f32)]) -> Snapshot {

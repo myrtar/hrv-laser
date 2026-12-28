@@ -275,9 +275,9 @@ fox), live, in one of three styles:
   corners at S9. The next corner grows out smoothly as the level rises, and over S9 the
   shape pinches into a star (deeper at +40). It grows with the level, from small at S1 to
   most of the field at S9+40, and its corners jitter more the stronger the signal (up to
-  15% of its size). It turns while the channel is open. Under it
-  is one line: the channel and frequency while quiet, and `SIMPLEX S7` while someone's
-  on the air.
+  15% of its size). It turns while the channel is open. The
+  channel's title, `SIMPLEX 146.520`, stays along the bottom so viewers can tune to it,
+  with the reading (`S7`) above it while someone's on the air.
 - **Spectrum:** a live trace of the band.
 - **Keying:** the last 6 seconds of what's being sent, scrolling right to left. A fox's
   Morse ID (tone or keyed carrier) shows as dots and dashes, and voice as its syllables.
@@ -313,7 +313,8 @@ Blog V3 or another R820T dongle), then `[sdr] enabled = true` in the config.
 it shows whichever of that group's frequencies is strongest just then. The three it showed
 last sit out, so the next-strongest gets a turn (with fewer than four, they rotate). The
 list is the group's slides that are in the cycle: Radio items' channels, and any frequency
-written in a text slide to at least two places ("Fox 2 147.445"), whose other words name it.
+in MHz written in a text slide with a decimal point ("2m calling 146.52", "446.0"), whose
+other words are its title on the wall. Tones ("PL 136.5") don't count.
 Strength is dB over the noise, since the dongle's gain and the noise differ between bands.
 
 **Scanning:** one dongle hears one slice of spectrum at a time. If a single tuning covers
