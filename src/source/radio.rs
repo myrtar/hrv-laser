@@ -1,5 +1,6 @@
 //! The Radio slide: a channel the receiver (`crate::sdr`) watches, drawn live as an
-//! S-meter or a spectrum trace, in the laser font. Without a receiver it says why, and still plays, so the
+//! S-meter or a spectrum trace, in the laser font. It's one channel, or each time it comes on the
+//! strongest of those a group's slides name. Without a receiver it says why, and still plays, so the
 //! playlist doesn't skip it.
 
 use std::sync::Arc;
@@ -12,7 +13,8 @@ use super::Source;
 use crate::font::{FontName, StrokeFont};
 use crate::geom::{Drawing, Polyline, Vec2};
 use crate::sdr::audio::ENVELOPE_HZ;
-use crate::sdr::{RadioState, Snapshot, Status, KEYING_SECONDS};
+use crate::sdr::{scan, RadioState, Snapshot, Status, KEYING_SECONDS};
+use crate::show::ShowStore;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +33,10 @@ pub enum RadioStyle {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RadioItem {
+    /// Show the strongest channel of this group's (its id) instead of `freq_mhz`, chosen each
+    /// time the item comes on; the last few shown sit out (`sdr::scan`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan: Option<String>,
     /// What to call the channel on the wall: "SIMPLEX", "FOX".
     pub name: String,
     pub freq_mhz: f64,
@@ -54,6 +60,7 @@ pub struct RadioItem {
 impl Default for RadioItem {
     fn default() -> Self {
         Self {
+            scan: None,
             name: "SIMPLEX".into(),
             freq_mhz: 146.52,
             style: RadioStyle::Meter,
@@ -87,6 +94,9 @@ impl RadioItem {
         self.min_seconds = fit(self.min_seconds, 0.0, 30.0, 1.0);
         self.hang_seconds = fit(self.hang_seconds, 0.0, 60.0, 3.0);
         self.max_seconds = fit(self.max_seconds, 5.0, 600.0, 60.0);
+        self.scan = self.scan.filter(|g| !g.is_empty());
+        // Breaking in is for one channel's own item.
+        self.break_in &= self.scan.is_none();
         self
     }
 
@@ -95,8 +105,16 @@ impl RadioItem {
         self.sstv || self.style == RadioStyle::Keying
     }
 
-    /// "FOX 146.565"
+    /// "FOX 146.565", or for a scanning item what it scans.
     pub fn title(&self) -> String {
+        match &self.scan {
+            Some(group) => format!("strongest of {group}"),
+            None => self.channel(),
+        }
+    }
+
+    /// "FOX 146.565"
+    pub fn channel(&self) -> String {
         let f = format!("{:.3}", self.freq_mhz);
         if self.name.is_empty() { f } else { format!("{} {f}", self.name) }
     }
@@ -164,6 +182,11 @@ pub fn s_shape(over_db: f32, at: Vec2, turn: f32, seed: u64) -> Polyline {
 pub struct Radio {
     item: RadioItem,
     radio: Option<Arc<RadioState>>,
+    /// For a scanning item: the show its list comes from, and whether it's chosen yet.
+    store: Option<Arc<ShowStore>>,
+    chosen: bool,
+    /// On the wall, not a preview: it holds the receiver on its channel.
+    on_air: bool,
     font: &'static StrokeFont,
     /// The needle, with meter ballistics: up fast, down slowly.
     needle: f32,
@@ -173,14 +196,43 @@ pub struct Radio {
 impl Radio {
     /// Always the laser font: capitals, fewer strokes, quicker to scan live.
     pub fn new(item: &RadioItem, radio: Option<Arc<RadioState>>) -> Self {
-        Self { item: item.clone().sanitized(), radio, font: StrokeFont::named(FontName::Laser), needle: 0.0, last_t: None }
+        Self { item: item.clone().sanitized(), radio, store: None, chosen: false, on_air: false, font: StrokeFont::named(FontName::Laser), needle: 0.0, last_t: None }
+    }
+
+    /// With the show, for a scanning item's list of frequencies.
+    pub fn with_show(mut self, store: Arc<ShowStore>) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    /// A scanning item's channel, picked once it's on: the strongest now. Until every
+    /// channel has been listened to it waits, a few seconds at most.
+    fn choose(&mut self, t: Duration) {
+        let (Some(group), Some(store), Some(radio)) = (&self.item.scan, &self.store, &self.radio) else { return };
+        let snap = radio.snapshot();
+        if self.chosen || !matches!(snap.status, Status::Running) {
+            return;
+        }
+        let stops = scan::stops(&store.read(), group);
+        let all = stops.iter().all(|s| snap.channel(s.hz).is_some_and(|c| c.measured));
+        if self.on_air && !all && t < SCAN_WAIT {
+            return;
+        }
+        if let Some(stop) = radio.feature(group, &stops, self.on_air) {
+            (self.item.name, self.item.freq_mhz) = (stop.name, stop.hz as f64 / 1e6);
+            self.chosen = true;
+        }
     }
 
     /// Why there's no reading, if there isn't one.
     fn trouble(&self, snap: Option<&Snapshot>) -> Option<String> {
         let Some(s) = snap else { return Some("RADIO OFF IN CONFIG".into()) };
         match &s.status {
-            Status::Running if s.channel(self.item.hz()).is_none() => Some("NOT IN TUNING".into()),
+            Status::Running if self.item.scan.is_some() && !self.chosen => Some(match (&self.store, &self.item.scan) {
+                (Some(show), Some(group)) if scan::stops(&show.read(), group).is_empty() => "NO FREQUENCIES".into(),
+                _ => "SCANNING".into(),
+            }),
+            Status::Running if s.channel(self.item.hz()).is_none() => Some("TUNING".into()),
             Status::Running => None,
             Status::Off => Some("RADIO OFF IN CONFIG".into()),
             Status::Idle | Status::Starting => Some("TUNING".into()),
@@ -206,7 +258,7 @@ impl Radio {
         let line = match (&trouble, ch) {
             (Some(t), _) => t.clone(),
             (None, Some(c)) if c.open => format!("{} {}", self.item.name, s_reading(self.needle)),
-            _ => self.item.title(),
+            _ => self.item.channel(),
         };
         out.extend(label_in(self.font, &line, Vec2::new(0.0, -0.84), 0.14));
         out
@@ -242,7 +294,7 @@ impl Radio {
             (None, Some(c)) if c.open => Some(format!("ON AIR {}", s_reading(c.over()))),
             _ => None,
         };
-        out.extend(label_in(self.font, &self.item.title(), Vec2::new(0.0, -0.62), 0.14));
+        out.extend(label_in(self.font, &self.item.channel(), Vec2::new(0.0, -0.62), 0.14));
         if let Some(reading) = reading {
             out.extend(label_in(self.font, &reading, Vec2::new(0.0, -0.85), 0.12));
         }
@@ -283,7 +335,7 @@ impl Radio {
             (None, Some(c)) if c.open => Some(format!("ON AIR {}", s_reading(c.over()))),
             _ => None,
         };
-        out.extend(label_in(self.font, &self.item.title(), Vec2::new(0.0, -0.62), 0.14));
+        out.extend(label_in(self.font, &self.item.channel(), Vec2::new(0.0, -0.62), 0.14));
         if let Some(reading) = reading {
             out.extend(label_in(self.font, &reading, Vec2::new(0.0, -0.85), 0.12));
         }
@@ -302,6 +354,9 @@ impl Radio {
     }
 }
 
+/// How long a scanning slide waits for channels not listened to yet.
+const SCAN_WAIT: Duration = Duration::from_secs(4);
+
 /// How long a decoded SSTV mode stays up (a Robot 36 picture takes 36 s).
 const SSTV_SHOWN: Duration = Duration::from_secs(40);
 
@@ -310,10 +365,18 @@ impl Source for Radio {
         format!("radio:{}", self.item.title())
     }
 
+    fn on_air(&mut self) {
+        self.on_air = true;
+    }
+
     fn drawing(&mut self, t: Duration) -> Drawing {
         // The first frame (or a still preview) shows the reading as it is now.
         let dt = self.last_t.map_or(f32::INFINITY, |l| t.saturating_sub(l).as_secs_f32());
         self.last_t = Some(t);
+        self.choose(t);
+        if let Some(r) = self.radio.as_ref().filter(|_| self.on_air && (self.chosen || self.item.scan.is_none())) {
+            r.latch(self.item.hz());
+        }
         let snap = self.radio.as_ref().map(|r| r.snapshot());
         let paths = match self.item.style {
             RadioStyle::Meter => self.meter(snap.as_ref(), t.as_secs_f32(), dt),
@@ -408,5 +471,43 @@ mod tests {
             assert!(d.paths.len() > 3, "{style:?}");
             assert_eq!(r.trouble(None).as_deref(), Some("RADIO OFF IN CONFIG"));
         }
+    }
+
+    #[test]
+    fn a_scanning_slide_picks_the_strongest_each_time_it_comes_on_and_holds_the_receiver_there() {
+        use crate::sdr::ChannelState;
+        use crate::show::{Group, Show};
+        let dir = std::env::temp_dir().join(format!("hrv-radio-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ShowStore::open(&dir).unwrap();
+        let slide = |t: &str| serde_json::from_value(serde_json::json!({"id": t, "content": {"kind": "text", "text": t}})).unwrap();
+        let items = ["One 146.510", "Two 146.520", "Three 146.530", "Four 146.540", "Five 146.550"].map(slide).into();
+        store.update(|s| { *s = Show { groups: vec![Group { id: "f".into(), name: "F".into(), shuffle: false, items }], ..Default::default() }; Ok(()) }).unwrap();
+        let radio = RadioState::standalone();
+        let item = RadioItem { scan: Some("f".into()), break_in: true, ..Default::default() };
+        assert!(!item.clone().sanitized().break_in);
+        let show = |on_air: bool| {
+            let mut r = Radio::new(&item, Some(radio.clone())).with_show(store.clone());
+            if on_air {
+                r.on_air();
+            }
+            r.drawing(Duration::ZERO);
+            r
+        };
+        radio.update(|s| s.status = Status::Running);
+        assert_eq!(show(true).trouble(Some(&radio.snapshot())).as_deref(), Some("SCANNING"), "nothing measured yet");
+        assert_eq!(radio.latched(), None, "so the receiver's left to scan");
+        let hear = |db: [f32; 5]| radio.update(|s| {
+            s.channels = db.iter().enumerate().map(|(i, db)| ChannelState { hz: 146_510_000 + 10_000 * i as u64, steady: db - 50.0, level: db - 50.0, floor: -50.0, measured: true, ..Default::default() }).collect();
+        });
+        hear([0.0, 20.0, 30.0, 10.0, 5.0]);
+        assert_eq!(show(false).item.channel(), "THREE 146.530");
+        let names: Vec<String> = (0..5).map(|_| show(true).item.name).collect();
+        assert_eq!(names, ["THREE", "TWO", "FOUR", "FIVE", "THREE"], "previews don't count as shown");
+        assert_eq!(radio.latched(), Some(146_530_000));
+        // Someone new comes up strong: they're next.
+        hear([40.0, 20.0, 30.0, 10.0, 5.0]);
+        assert_eq!(show(true).item.channel(), "ONE 146.510");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -154,9 +154,12 @@ function contentLabel(c) {
       const g = state.show.groups.find((x) => x.id === c.group);
       return 'group: ' + (g ? g.name : c.group) + (c.count > 1 ? ` ×${c.count}` : '');
     }
+    case 'radio': return c.scan ? `radio: strongest of ${groupName(c.scan)}` : `radio ${c.name} ${Number(c.freq_mhz).toFixed(3)}`;
     default: return c.kind;
   }
 }
+
+const groupName = (id) => (state.show.groups.find((x) => x.id === id) || { name: id }).name;
 
 /** Re-fetches the show. From the timer it leaves the page alone while someone is typing. */
 async function refresh(fromTimer) {
@@ -914,12 +917,31 @@ function kindFields(kind, c) {
     }
     case 'radio': {
       const d = (k, v) => (c[k] ?? v);
-      return [
-        h('p', { class: 'hint' }, 'A channel the RTL-SDR watches, drawn live. Needs [sdr] enabled in the config; every Radio item\'s '
-          + 'channel has to fit in one tuning of the dongle (about 160 kHz apart at the lowest USB load, up to [sdr] max_rate).'),
+      const groups = state.show.groups;
+      const scan = h('select', { name: 'scan' }, options(['', ...groups.map((g) => g.id)], c.scan || '', ['One frequency', ...groups.map((g) => `Strongest of ${g.name}`)]));
+      const fixed = h('div', { class: 'row' },
+        h('label', {}, 'Name on the wall', h('input', { name: 'radio_name', value: d('name', 'SIMPLEX'), maxlength: 16 })),
+        h('label', {}, 'Frequency (MHz)', h('input', { name: 'freq_mhz', type: 'number', min: 24, max: 1766, step: 0.001, value: d('freq_mhz', 146.52), required: true })));
+      const breakIn = h('fieldset', { class: 'fx' }, h('legend', {}, 'Break in'),
+        h('label', { class: 'chk' }, h('input', { name: 'break_in', type: 'checkbox', checked: d('break_in', false) }),
+          'Cut in over the playlist when this channel comes alive (below self-check alerts; the item it covers carries on after)'),
         h('div', { class: 'row' },
-          h('label', {}, 'Name on the wall', h('input', { name: 'radio_name', value: d('name', 'SIMPLEX'), maxlength: 16 })),
-          h('label', {}, 'Frequency (MHz)', h('input', { name: 'freq_mhz', type: 'number', min: 24, max: 1766, step: 0.001, value: d('freq_mhz', 146.52), required: true }))),
+          h('label', {}, 'After quiet (minutes)', h('input', { name: 'quiet_minutes', type: 'number', min: 0, max: 1440, step: 'any', value: d('quiet_minutes', 5) }),
+            h('small', {}, '0 = every transmission')),
+          h('label', {}, 'Once keyed for (s)', h('input', { name: 'min_seconds', type: 'number', min: 0, max: 30, step: 'any', value: d('min_seconds', 1) }),
+            h('small', {}, 'skips kerchunks'))),
+        h('div', { class: 'row' },
+          h('label', {}, 'Hang after (s)', h('input', { name: 'hang_seconds', type: 'number', min: 0, max: 60, step: 'any', value: d('hang_seconds', 3) })),
+          h('label', {}, 'At most (s)', h('input', { name: 'max_seconds', type: 'number', min: 5, max: 600, step: 'any', value: d('max_seconds', 60) }))));
+      const show = () => { fixed.hidden = breakIn.hidden = !!scan.value; };
+      scan.addEventListener('change', show);
+      show();
+      return [
+        h('p', { class: 'hint' }, 'A channel the RTL-SDR hears, drawn live. Needs [sdr] enabled in the config. Channels too far apart '
+          + 'to hear at once are scanned in turn; the slide on the wall holds the receiver on its own.'),
+        h('label', {}, 'Channel', scan, h('small', {}, 'Strongest: picked each time this comes on from the frequencies in that group\'s slides (the ones in the cycle), '
+          + 'skipping the last three shown')),
+        fixed,
         h('div', { class: 'row' },
           h('label', {}, 'Style', h('select', { name: 'radio_style' },
             options(['meter', 'spectrum', 'keying'], d('style', 'meter'), ['S-meter (corners count S-units)', 'Spectrum trace', 'Keying trace (Morse, voice)']))),
@@ -927,17 +949,7 @@ function kindFields(kind, c) {
             h('small', { id: 'radio-live' }, 'no receiver reading'))),
         h('label', { class: 'chk' }, h('input', { name: 'sstv', type: 'checkbox', checked: d('sstv', false) }),
           'Watch for SSTV: a picture starting shows its mode (ROBOT 36, MARTIN M1…) on the slide'),
-        h('fieldset', { class: 'fx' }, h('legend', {}, 'Break in'),
-          h('label', { class: 'chk' }, h('input', { name: 'break_in', type: 'checkbox', checked: d('break_in', false) }),
-            'Cut in over the playlist when this channel comes alive (below self-check alerts; the item it covers carries on after)'),
-          h('div', { class: 'row' },
-            h('label', {}, 'After quiet (minutes)', h('input', { name: 'quiet_minutes', type: 'number', min: 0, max: 1440, step: 'any', value: d('quiet_minutes', 5) }),
-              h('small', {}, '0 = every transmission')),
-            h('label', {}, 'Once keyed for (s)', h('input', { name: 'min_seconds', type: 'number', min: 0, max: 30, step: 'any', value: d('min_seconds', 1) }),
-              h('small', {}, 'skips kerchunks'))),
-          h('div', { class: 'row' },
-            h('label', {}, 'Hang after (s)', h('input', { name: 'hang_seconds', type: 'number', min: 0, max: 60, step: 'any', value: d('hang_seconds', 3) })),
-            h('label', {}, 'At most (s)', h('input', { name: 'max_seconds', type: 'number', min: 5, max: 600, step: 'any', value: d('max_seconds', 60) })))),
+        breakIn,
       ];
     }
     case 'api': {
@@ -1133,8 +1145,14 @@ function radioLive(radio) {
   if (!radio) { out.textContent = 'receiver off ([sdr] enabled = false)'; return; }
   const st = radio.status || {};
   if (st.state !== 'running') { out.textContent = st.state === 'down' ? `receiver down: ${st.detail}` : `receiver ${st.state}`; return; }
-  const ch = (radio.channels || []).find((x) => x.hz === hz);
-  if (!ch) { out.textContent = 'not in the current tuning (save the item to retune)'; return; }
+  const heard = (radio.channels || []).filter((x) => x.measured);
+  if (f.elements.scan && f.elements.scan.value) {
+    const top = heard.map((x) => [x.steady - x.floor, x.hz]).sort((a, b) => b[0] - a[0]).slice(0, 5);
+    out.textContent = top.length ? `heard: ${top.map(([db, at]) => `${(at / 1e6).toFixed(3)} ${Math.max(0, db).toFixed(0)} dB`).join(' · ')}` : 'scanning…';
+    return;
+  }
+  const ch = heard.find((x) => x.hz === hz);
+  if (!ch) { out.textContent = 'not listened to yet (save the item to add it)'; return; }
   out.textContent = `now ${(ch.level - ch.floor).toFixed(0)} dB over the noise${ch.open ? ' · OPEN' : ''}${ch.sstv ? ` · last SSTV: ${ch.sstv}` : ''}`;
 }
 
@@ -1351,7 +1369,7 @@ function collectKindContent() {
     }
     case 'radio':
       return {
-        kind, name: val('radio_name'), freq_mhz: Number(val('freq_mhz')) || 146.52,
+        kind, ...(val('scan') ? { scan: val('scan') } : {}), name: val('radio_name'), freq_mhz: Number(val('freq_mhz')) || 146.52,
         style: val('radio_style') || 'meter', open_db: Number(val('open_db')) || 10,
         sstv: !!(f.elements.sstv && f.elements.sstv.checked), break_in: !!(f.elements.break_in && f.elements.break_in.checked),
         quiet_minutes: num0('quiet_minutes', 5), min_seconds: num0('min_seconds', 1),

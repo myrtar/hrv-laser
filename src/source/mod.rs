@@ -369,7 +369,7 @@ impl Content {
             Self::Proprioception(checks) => {
                 Box::new(proprio::SelfCheck::new(checks, proprio::Mode::Baseline, crate::health::get(), &cfg.text))
             }
-            Self::Radio(r) => Box::new(radio::Radio::new(r, crate::sdr::get())),
+            Self::Radio(r) => Box::new(radio::Radio::new(r, crate::sdr::get()).with_show(store.clone())),
             Self::Api(a) => Box::new(api::Api::new(a, crate::fetch::get(), &self.text_config(&cfg.text))),
             Self::Group { group, .. } => bail!("group {group:?} plays from the playlist; take one of its items instead"),
         })
@@ -412,7 +412,10 @@ impl Content {
                 format!("top {top}: {}", show.board(board).map_or(board.as_str(), |b| b.title.as_str()))
             }
             Self::Proprioception(_) => "self-check".into(),
-            Self::Radio(r) => format!("radio {}", r.title()),
+            Self::Radio(r) => match r.scan.as_ref().and_then(|g| show.group(g)) {
+                Some(g) => format!("radio: strongest of {}", g.name),
+                None => format!("radio {}", r.title()),
+            },
             Self::Api(a) => a.title(),
             Self::Group { group, count } => {
                 let name = show.group(group).map_or(group.as_str(), |g| g.name.as_str());

@@ -1,17 +1,19 @@
 //! The radio receiver: an RTL-SDR dongle, run through the stock `rtl_sdr` tool, watching
-//! the channels the show's Radio items name (simplex, the fox, SSTV).
+//! the channels the show's Radio items name (simplex, the fox, SSTV), and those on the scan
+//! list of a Radio item that shows the strongest of a group.
 //!
-//! One dongle hears one slice of spectrum at a time, so the receiver works out a single
-//! tuning that covers every enabled Radio item's channel, at the lowest sample rate that
-//! does (USB traffic on a Pi 3 is shared with the Helios and Ethernet). `rtl_sdr` writes raw
+//! One dongle hears one slice of spectrum at a time. When a single tuning covers every
+//! channel the receiver stays on it, at the lowest sample rate that does; otherwise it
+//! goes round them (`scan`), stopping where the slide on the wall holds it. (USB traffic on a Pi 3 is shared with the Helios and Ethernet). `rtl_sdr` writes raw
 //! samples to a pipe; `dsp` turns them into levels, squelch and a spectrum, published in a
 //! shared `RadioState` that the Radio slide draws from and the panel shows. The tool is
 //! restarted when it exits and when the channels change.
 
 pub mod audio;
 pub mod dsp;
+pub mod scan;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -40,11 +42,14 @@ pub struct SdrConfig {
     /// The capture tool. Anything that takes `rtl_sdr`'s arguments and writes unsigned
     /// 8-bit I/Q to stdout will do (a script playing a recording, for testing).
     pub program: String,
+    /// The tool for scanning channels too far apart for one tuning; takes `rtl_tcp`'s
+    /// arguments and speaks its protocol.
+    pub scan_program: String,
 }
 
 impl Default for SdrConfig {
     fn default() -> Self {
-        Self { enabled: false, device: "0".into(), gain: None, ppm: 0, max_rate: 1_024_000, program: "rtl_sdr".into() }
+        Self { enabled: false, device: "0".into(), gain: None, ppm: 0, max_rate: 1_024_000, program: "rtl_sdr".into(), scan_program: "rtl_tcp".into() }
     }
 }
 
@@ -59,6 +64,8 @@ pub struct Want {
     pub open_db: f32,
     /// Demodulate its audio: a keying trace or SSTV watch wants it.
     pub audio: bool,
+    /// While scanning, stay this long on a transmission just starting here (it may break in).
+    pub linger: Duration,
 }
 
 /// Where the dongle is tuned and what it can hear there.
@@ -124,6 +131,10 @@ pub struct ChannelState {
     /// Level and noise floor, dBFS.
     pub level: f32,
     pub floor: f32,
+    /// The level over a longer moment, to rank channels by.
+    pub steady: f32,
+    /// It's been listened to at least once.
+    pub measured: bool,
     pub open: bool,
     #[serde(skip)]
     pub open_since: Option<Instant>,
@@ -161,6 +172,12 @@ impl ChannelState {
     pub fn over(&self) -> f32 {
         (self.level - self.floor).max(0.0)
     }
+
+    /// Signal strength to rank by, dB over the noise. (Not the raw level: the dongle's
+    /// gain and the noise differ from band to band.)
+    pub fn strength(&self) -> f32 {
+        (self.steady - self.floor).max(0.0)
+    }
 }
 
 /// The receiver's shared state.
@@ -183,11 +200,24 @@ impl Snapshot {
     pub fn channel(&self, hz: u64) -> Option<&ChannelState> {
         self.channels.iter().find(|c| c.hz == hz)
     }
+
+    /// Whether it's listening to this channel now (scanning, it comes and goes).
+    pub fn hears(&self, hz: u64) -> bool {
+        self.tuning.as_ref().is_none_or(|t| t.channels.contains(&hz))
+    }
 }
 
+#[derive(Default)]
 pub struct RadioState {
     snap: Mutex<Snapshot>,
+    /// The channel a slide on the wall is showing, and when it last said so.
+    latch: Mutex<Option<(u64, Instant)>>,
+    /// Per scanned group, the channels last featured, latest last.
+    featured: Mutex<HashMap<String, VecDeque<u64>>>,
 }
+
+/// A slide that hasn't drawn for this long has let go of the receiver.
+const LATCH: Duration = Duration::from_millis(700);
 
 impl RadioState {
     pub fn snapshot(&self) -> Snapshot {
@@ -197,7 +227,44 @@ impl RadioState {
     /// A receiver state of its own, for tests that play the receiver's part.
     #[cfg(test)]
     pub fn standalone() -> Arc<Self> {
-        Arc::new(Self { snap: Mutex::default() })
+        Arc::default()
+    }
+
+    /// Holds the receiver on a channel; called with every frame a slide draws on the wall.
+    pub fn latch(&self, hz: u64) {
+        *self.latch.lock().unwrap_or_else(|e| e.into_inner()) = Some((hz, Instant::now()));
+    }
+
+    /// The channel it's held on, if a slide is showing one.
+    pub fn latched(&self) -> Option<u64> {
+        self.latch.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, at)| at.elapsed() < LATCH).map(|(hz, _)| hz)
+    }
+
+    /// The channel to feature from a group's scan list (see `scan::strongest`). `on_air`:
+    /// it's going on the wall, so it counts as featured.
+    pub fn feature(&self, group: &str, stops: &[scan::Stop], on_air: bool) -> Option<scan::Stop> {
+        let snap = self.snapshot();
+        let mut featured = self.featured.lock().unwrap_or_else(|e| e.into_inner());
+        let recent = featured.entry(group.into()).or_default();
+        let stop = scan::strongest(&snap, stops, recent)?.clone();
+        if on_air {
+            recent.push_back(stop.hz);
+            while recent.len() > scan::SIT_OUT {
+                recent.pop_front();
+            }
+        }
+        Some(stop)
+    }
+
+    /// The channels to watch, keeping what's known of those it already was.
+    fn watch(&self, wants: &[Want]) {
+        self.update(|s| {
+            let mut old = std::mem::take(&mut s.channels);
+            s.channels = wants
+                .iter()
+                .map(|w| old.iter().position(|c| c.hz == w.hz).map_or_else(|| ChannelState { hz: w.hz, ..Default::default() }, |i| old.swap_remove(i)))
+                .collect();
+        });
     }
 
     pub(crate) fn update(&self, f: impl FnOnce(&mut Snapshot)) {
@@ -227,28 +294,46 @@ pub fn get() -> Option<Arc<RadioState>> {
     RADIO.get().cloned()
 }
 
-/// The channels the show's enabled Radio items want, the main playlist's first, in order.
+/// The channels the show's enabled Radio items want, the main playlist's first, in order,
+/// then the ones to scan.
 pub fn wanted(store: &ShowStore) -> Vec<Want> {
     let show = store.read();
     let items = show.items.iter().chain(show.groups.iter().flat_map(|g| g.items.iter()));
-    let mut out: Vec<Want> = Vec::new();
+    let (mut out, mut scanned): (Vec<Want>, Vec<Want>) = Default::default();
     for item in items.filter(|i| i.enabled) {
         if let Content::Radio(r) = &item.content {
-            let hz = r.hz();
             let audio = r.wants_audio();
-            match out.iter_mut().find(|w| w.hz == hz) {
-                Some(w) => w.audio |= audio,
-                None if hz > 0 => out.push(Want { hz, open_db: r.open_db, audio }),
-                None => {}
-            }
+            let list = match &r.scan {
+                Some(group) => {
+                    scanned.extend(scan::stops(&show, group).into_iter().map(|s| Want { hz: s.hz, open_db: r.open_db, audio, linger: Duration::ZERO }));
+                    continue;
+                }
+                None => Want { hz: r.hz(), open_db: r.open_db, audio, linger: if r.break_in { Duration::from_secs_f32(r.min_seconds.clamp(0.0, 30.0)) + LINGER } else { Duration::ZERO } },
+            };
+            add(&mut out, list);
         }
+    }
+    // An item of its own sets a channel's squelch, wherever it comes in the show.
+    for w in scanned {
+        add(&mut out, w);
     }
     out
 }
 
+/// Past the time a transmission needs to break in, for the show to notice it.
+const LINGER: Duration = Duration::from_millis(750);
+
+fn add(out: &mut Vec<Want>, w: Want) {
+    match out.iter_mut().find(|o| o.hz == w.hz) {
+        Some(o) => (o.audio, o.linger) = (o.audio | w.audio, o.linger.max(w.linger)),
+        None if w.hz > 0 => out.push(w),
+        None => {}
+    }
+}
+
 /// Starts the receiver thread (once per process).
 pub fn start(cfg: SdrConfig, store: Arc<ShowStore>) -> Arc<RadioState> {
-    let state = RADIO.get_or_init(|| Arc::new(RadioState { snap: Mutex::default() })).clone();
+    let state = RADIO.get_or_init(Arc::default).clone();
     let s = state.clone();
     let _ = std::thread::Builder::new().name("sdr".into()).spawn(move || run(cfg, store, s));
     state
@@ -269,8 +354,15 @@ fn run(cfg: SdrConfig, store: Arc<ShowStore>, state: Arc<RadioState>) {
         };
         state.set_status(Status::Starting);
         let started = Instant::now();
-        let result = capture(&cfg, &store, &state, &wants, &tuning);
-        state.set_status(Status::Down(result.clone()));
+        state.watch(&wants);
+        let result = if tuning.left_out.is_empty() {
+            capture(&cfg, &store, &state, &wants, &tuning)
+        } else {
+            scan::scan(&cfg, &store, &state, &wants, &scan::tunings(&wants, cfg.max_rate))
+        };
+        if result != RETUNE {
+            state.set_status(Status::Down(result.clone()));
+        }
         // A run that went well for a while starts over quickly; repeated failures slow down.
         backoff = if started.elapsed() > Duration::from_secs(60) { BACKOFF.0 } else { (backoff * 2).min(BACKOFF.1) };
         if result != RETUNE {
@@ -283,36 +375,43 @@ fn run(cfg: SdrConfig, store: Arc<ShowStore>, state: Arc<RadioState>) {
 /// Ends a capture because the show's channels changed.
 const RETUNE: &str = "retuning";
 
+/// `rtl_sdr` takes output blocks in multiples of this (512 will do; this is what USB likes).
+const BLOCK: usize = 16_384;
+
+/// Measures a tuning's channels, demodulating those that want it if `audio`.
+fn analyzer_for(tuning: &Tuning, wants: &[Want], audio: bool) -> Analyzer {
+    let channels: Vec<(f32, f32, bool)> = tuning
+        .channels
+        .iter()
+        .map(|&hz| {
+            let w = wants.iter().find(|w| w.hz == hz);
+            ((hz as f64 - tuning.centre_hz as f64) as f32, w.map_or(10.0, |w| w.open_db), audio && w.is_some_and(|w| w.audio))
+        })
+        .collect();
+    Analyzer::new(tuning.rate, &channels)
+}
+
 /// Runs the tool for one tuning until it exits or the channels change. The reason it ended.
 fn capture(cfg: &SdrConfig, store: &ShowStore, state: &RadioState, wants: &[Want], tuning: &Tuning) -> String {
     let mut cmd = Command::new(&cfg.program);
     cmd.args(["-d", &cfg.device, "-f", &tuning.centre_hz.to_string(), "-s", &tuning.rate.to_string()]);
-    cmd.args(["-g", &cfg.gain.map_or("0".into(), |g| format!("{g:.1}")), "-p", &cfg.ppm.to_string(), "-"]);
+    cmd.args(["-g", &cfg.gain.map_or("0".into(), |g| format!("{g:.1}")), "-p", &cfg.ppm.to_string()]);
+    // About 30 ms at a time; left to itself it saves up half a second at the lowest rate.
+    let block = (tuning.rate as usize * 2 / 30 / BLOCK).max(1) * BLOCK;
+    cmd.args(["-b", &block.to_string(), "-"]);
     let mut child = match cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return format!("{} not installed (scripts/sdr-setup.sh)", cfg.program),
         Err(e) => return format!("can't run {}: {e}", cfg.program),
     };
     let errors = keep_stderr(&mut child);
-    let channels: Vec<(f32, f32, bool)> = tuning
-        .channels
-        .iter()
-        .map(|&hz| {
-            let w = wants.iter().find(|w| w.hz == hz);
-            (hz as f32 - tuning.centre_hz as f32, w.map_or(10.0, |w| w.open_db), w.is_some_and(|w| w.audio))
-        })
-        .collect();
-    let mut analyzer = Analyzer::new(tuning.rate, &channels);
-    state.update(|s| {
-        s.tuning = Some(tuning.clone());
-        s.channels = tuning.channels.iter().map(|&hz| ChannelState { hz, ..Default::default() }).collect();
-    });
+    let mut analyzer = analyzer_for(tuning, wants, true);
+    state.update(|s| s.tuning = Some(tuning.clone()));
     eprintln!(
-        "radio: {} at {:.4} MHz, {} k samples/s{}",
+        "radio: {} at {:.4} MHz, {} k samples/s",
         tuning.channels.iter().map(|h| format!("{:.4}", *h as f64 / 1e6)).collect::<Vec<_>>().join(", "),
         tuning.centre_hz as f64 / 1e6,
         tuning.rate / 1000,
-        if tuning.left_out.is_empty() { String::new() } else { format!(" ({} left out: too far apart)", tuning.left_out.len()) }
     );
     let Some(mut out) = child.stdout.take() else { return "no output from the tool".into() };
     let revision = store.revision();
@@ -341,17 +440,24 @@ fn capture(cfg: &SdrConfig, store: &ShowStore, state: &RadioState, wants: &[Want
     reason
 }
 
+/// Measurements (5 ms each) before a new tuning's levels count.
+const WARM_UP: usize = 12;
+
 /// Copies the latest levels out; the spectrum ~15 times a second.
 fn publish(state: &RadioState, a: &mut Analyzer, tuning: &Tuning, last_spectrum: &mut Instant) {
+    // The first few after tuning are too few to go by.
+    if a.made < WARM_UP {
+        return;
+    }
     let now = Instant::now();
     let spectrum = (now.duration_since(*last_spectrum) >= Duration::from_millis(66)).then(|| {
         *last_spectrum = now;
         a.spectrum()
     });
     state.update(|s| {
-        for (cs, c) in s.channels.iter_mut().zip(&mut a.channels) {
-            cs.level = c.level;
-            cs.floor = c.floor;
+        for (&hz, c) in tuning.channels.iter().zip(&mut a.channels) {
+            let Some(cs) = s.channels.iter_mut().find(|cs| cs.hz == hz) else { continue };
+            (cs.level, cs.floor, cs.steady, cs.measured) = (c.level, c.floor, c.steady, true);
             let heard_from = *cs.heard_until.get_or_insert(now);
             match (cs.open, c.open) {
                 (false, true) => {

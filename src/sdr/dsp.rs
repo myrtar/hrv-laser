@@ -13,7 +13,8 @@ use std::f32::consts::PI;
 pub const MEASURE_HZ: f32 = 200.0;
 /// A channel's width for its power: an FM voice channel's occupied bandwidth.
 pub const CHANNEL_HZ: f32 = 12_000.0;
-/// Squelch closes this far below where it opens.
+/// Squelch closes this far below where it opens (half way to the noise, if that's nearer:
+/// at the noise itself it would never close).
 pub const HYSTERESIS_DB: f32 = 3.0;
 /// How fast the noise floor creeps up after a quiet spell drops it, so a long
 /// transmission can't drag the floor up and close its own squelch.
@@ -104,6 +105,8 @@ pub struct Channel {
     pub open_db: f32,
     /// Smoothed level, dBFS.
     pub level: f32,
+    /// Smoothed over a longer moment (~0.2 s), to compare channels by.
+    pub steady: f32,
     pub floor: f32,
     pub open: bool,
     /// The bins it sums, in FFT order (wrapping for negative offsets).
@@ -119,20 +122,24 @@ impl Channel {
         let half = (CHANNEL_HZ / 2.0 / bin_hz).round().max(1.0) as i64;
         let centre = (offset_hz / bin_hz).round() as i64;
         let bins = (centre - half..=centre + half).map(|b| b.rem_euclid(n as i64) as usize).collect();
-        Self { open_db, level: -100.0, floor: -100.0, open: false, bins, primed: false, audio: None }
+        Self { open_db, level: -100.0, steady: -100.0, floor: -100.0, open: false, bins, primed: false, audio: None }
     }
 
-    /// One measurement, `dt` seconds after the last.
-    fn measure(&mut self, power: &[f32], dt: f32) {
+    /// One measurement, `dt` seconds after the last. `noise`: the band's, per bin. The floor
+    /// starts from it, so a station already on the air when it's tuned in isn't taken for
+    /// the noise.
+    fn measure(&mut self, power: &[f32], noise: f32, dt: f32) {
         let p = db(self.bins.iter().map(|&b| power[b]).sum());
         if !self.primed {
-            (self.level, self.floor, self.primed) = (p, p, true);
+            let floor = p.min(db(noise * self.bins.len() as f32));
+            (self.level, self.steady, self.floor, self.primed) = (p, p, floor, true);
         }
         // ~25 ms smoothing: quick enough for Morse, steady enough for a needle.
         self.level += (p - self.level) * (dt / 0.025).min(1.0);
+        self.steady += (p - self.steady) * (dt / 0.2).min(1.0);
         self.floor = if self.level < self.floor { self.level } else { self.floor + FLOOR_RISE_DB_PER_S * dt };
         let line = self.floor + self.open_db;
-        self.open = if self.open { self.level >= line - HYSTERESIS_DB } else { self.level >= line };
+        self.open = if self.open { self.level >= line - HYSTERESIS_DB.min(self.open_db / 2.0) } else { self.level >= line };
     }
 }
 
@@ -153,6 +160,8 @@ pub struct Analyzer {
     /// Smoothed power per bin, for display.
     display: Vec<f32>,
     pub channels: Vec<Channel>,
+    /// Measurements so far.
+    pub made: usize,
     /// An I/Q byte left over from a read that ended between I and Q.
     carry: Option<u8>,
 }
@@ -184,6 +193,7 @@ impl Analyzer {
                     c
                 })
                 .collect(),
+            made: 0,
             carry: None,
         }
     }
@@ -258,13 +268,24 @@ impl Analyzer {
         for (p, x) in self.power.iter_mut().zip(&self.work) {
             *p = x.norm() * self.scale;
         }
+        self.made += 1;
+        let noise = if self.channels.iter().all(|c| c.primed) { 0.0 } else { self.noise() };
         let dt = 1.0 / MEASURE_HZ;
         for c in &mut self.channels {
-            c.measure(&self.power, dt);
+            c.measure(&self.power, noise, dt);
         }
         for (d, p) in self.display.iter_mut().zip(&self.power) {
             *d += (*p - *d) * 0.15;
         }
+    }
+
+    /// The band's noise now, power per bin: from the middle one, which the stations in the
+    /// band are too narrow to reach. (Noise power's median is ln 2 of its mean.)
+    fn noise(&self) -> f32 {
+        let (n, half) = (self.n as i64, (USABLE * self.n as f32) as i64);
+        let mut bins: Vec<f32> = (-half..half).filter(|b| b.abs() > 2).map(|b| self.power[b.rem_euclid(n) as usize]).collect();
+        bins.sort_by(f32::total_cmp);
+        bins[bins.len() / 2] / std::f32::consts::LN_2
     }
 
     /// The spectrum across the usable band, low to high frequency, in dBFS per bin,
@@ -343,6 +364,26 @@ mod tests {
         a.feed_complex(&tone(rate, 0.0, 0.0, rate as usize / 2, &mut seed));
         assert!(!a.channels[0].open);
         assert!((a.channels[0].floor - floor).abs() < 1.0, "floor {} vs {floor}", a.channels[0].floor);
+    }
+
+    #[test]
+    fn a_station_already_on_the_air_reads_above_the_noise() {
+        let rate = 1_024_000;
+        let mut a = Analyzer::new(rate, &[(100_000.0, 10.0, false), (-100_000.0, 10.0, false)]);
+        a.feed_complex(&tone(rate, 100_000.0, 0.3, rate as usize / 4, &mut 1));
+        assert!(a.channels[0].open && a.channels[0].steady - a.channels[0].floor > 25.0, "{:?}", a.channels[0]);
+        assert!(!a.channels[1].open && a.channels[1].steady - a.channels[1].floor < 5.0, "{:?}", a.channels[1]);
+    }
+
+    #[test]
+    fn the_lowest_squelch_still_closes() {
+        let rate = 250_000;
+        let mut a = Analyzer::new(rate, &[(50_000.0, 3.0, false)]);
+        let mut seed = 3;
+        a.feed_complex(&tone(rate, 50_000.0, 0.3, rate as usize / 4, &mut seed));
+        assert!(a.channels[0].open);
+        a.feed_complex(&tone(rate, 0.0, 0.0, rate as usize, &mut seed));
+        assert!(!a.channels[0].open, "{:?}", a.channels[0]);
     }
 
     #[test]

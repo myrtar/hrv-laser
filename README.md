@@ -309,17 +309,27 @@ The panel shows `ON AIR: FOX 146.565` while it's up.
 Setup, once: `scripts/sdr-setup.sh user@pi-host` (stock `rtl-sdr` tools, for an RTL-SDR
 Blog V3 or another R820T dongle), then `[sdr] enabled = true` in the config.
 
-One dongle hears one slice of spectrum, so every enabled Radio item's channel has to fit
-in a single tuning. The receiver picks the lowest sample rate that covers them: 250k
-samples/s (about 160 kHz across, e.g. 146.520 and 146.565 together) up to `[sdr]
-max_rate`. A channel too far from the rest is left out, and its slide says so. **Mind the
+**Strongest of a group:** set a Radio item's **Channel** to a group and each time it comes on
+it shows whichever of that group's frequencies is strongest just then. The three it showed
+last sit out, so the next-strongest gets a turn (with fewer than four, they rotate). The
+list is the group's slides that are in the cycle: Radio items' channels, and any frequency
+written in a text slide to at least two places ("Fox 2 147.445"), whose other words name it.
+Strength is dB over the noise, since the dongle's gain and the noise differ between bands.
+
+**Scanning:** one dongle hears one slice of spectrum at a time. If a single tuning covers
+every channel, the receiver stays on it at the lowest sample rate that does: 250k samples/s
+(about 160 kHz across, e.g. 146.520 and 146.565 together) up to `[sdr] max_rate`. Otherwise
+it scans at 1.024M (250k if `max_rate` is lower), about half a second for each stretch of
+800 kHz, in turn. A Radio slide on the wall holds it on that channel until the slide is
+done. While it's scanning or held, a break-in on another channel waits until it's next
+listened to. **Mind the
 USB:** on a Pi 3 the dongle (2 bytes a sample) shares one USB 2.0 link with the Helios and
 Ethernet, so keep `max_rate` low and watch for Helios dropouts after adding it. The dongle
 also draws about 280 mA; the self-check's power line will show a weak supply. Keep the
 antenna on a coax run away from the Pi and the galvo amp, which are noisy on VHF.
 
 With Radio items in the show, the self-check also reports **RADIO DOWN** when the
-receiver has been out (unplugged, `rtl_sdr` missing) for 30 s.
+receiver has been out (unplugged, `rtl_sdr` or `rtl_tcp` missing) for 30 s.
 
 ## Web API values
 

@@ -642,14 +642,15 @@ impl Program {
                 .collect()
         };
         let showing = match self.current.as_ref().and_then(|p| p.item.as_ref()).map(|i| &i.content) {
-            Some(Content::Radio(r)) if self.rest.is_none() => Some(r.hz()),
+            Some(Content::Radio(r)) if self.rest.is_none() => if r.scan.is_some() { radio.latched() } else { Some(r.hz()) },
             _ => None,
         };
         for item in items {
             let Content::Radio(r) = &item.content else { continue };
             let r = r.clone().sanitized();
             let hz = r.hz();
-            let Some(c) = snap.channel(hz) else { continue };
+            // (Scanning, a channel it has moved on from isn't known to be open any more.)
+            let Some(c) = snap.channel(hz).filter(|_| snap.hears(hz)) else { continue };
             let Some(since) = c.open_since.filter(|_| c.open) else { continue };
             if since.elapsed().as_secs_f32() < r.min_seconds
                 || c.quiet_before.unwrap_or_default().as_secs_f32() < r.quiet_minutes * 60.0
