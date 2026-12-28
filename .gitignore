@@ -5,6 +5,7 @@
 
 # Show data and backups: they hold API keys, the panel password and event details
 show.before-*/
+/backups/
 web-password
 hrv-show-*.json
 

@@ -136,13 +136,28 @@ sudo fallocate -l 2G /swapfile-build && sudo chmod 600 /swapfile-build
 sudo mkswap /swapfile-build && sudo swapon /swapfile-build    # gone at the next reboot
 ```
 
-From the dev machine, copy and build. The first build compiles every dependency (several
+From the dev machine, test, copy and build. The first build compiles every dependency (several
 minutes on a Pi 4, 30–60 on a Pi 3); later deploys only rebuild the show. It logs in once
 (`ssh-copy-id user@pi-host` makes that passwordless), and never touches `show/` or configs
 already on the Pi:
 
 ```
 scripts/pi-deploy.sh user@pi-host
+```
+
+Each deploy:
+
+1. Runs the tests, and stops if any fail. `SKIP_TESTS=1 scripts/pi-deploy.sh …` skips them.
+2. Backs up the Pi's `show/` to `backups/<user@host>/` on the dev machine and keeps the newest
+   10. They hold the panel password and any API keys, so treat them as secrets.
+3. Copies and builds, keeping the previous program.
+4. Restarts the show and checks that it stays up and the panel answers. If not, it puts the
+   previous program back and says so.
+
+To restore a backup, stop the show and move the Pi's `show/` aside, then:
+
+```
+ssh user@pi-host 'tar -xzf - -C hrv-laser' < backups/user@pi-host/show-<date>.tar.gz
 ```
 
 Once (asks for sudo on the Pi): the Helios USB rule, the show service, and a polkit rule
@@ -153,12 +168,13 @@ scripts/pi-helios-setup.sh user@pi-host
 scripts/pi-output.sh user@pi-host helios        # or: jack
 ```
 
-Logs: `journalctl -u hrv-LASER@<user> -f`.
+Logs: `journalctl -u hrv-laser@<user> -f`.
 
 ## Moving the show to another box
 
 The playlist, boards, uploaded SVGs and ILDA files, and saved calibrations all live in `show/`, which
-deploys never copy. To move them:
+deploys back up but never replace. To move them (the new box's old show is kept beside it, as
+`show.before-<date>`):
 
 ```
 sudo systemctl stop hrv-laser@<user>        # on both boxes first
