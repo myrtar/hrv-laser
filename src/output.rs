@@ -74,9 +74,19 @@ impl Streamer {
 
     /// Signals for the spare colour channels, from the next chunk on. `free`: the channels
     /// that don't carry the laser (`Config::signal_channels`); the rest stay the laser's.
-    pub fn set_signals(&self, s: &crate::signals::Signals, free: &[usize]) {
+    /// They play from `start`, and `beacons` go over them, each from when it began (by `clock`).
+    pub fn set_signals(&self, s: &crate::signals::Signals, start: f64, beacons: &[(crate::beacon::Beacon, f64)], free: &[usize]) {
         let laser: Vec<usize> = (0..4).filter(|c| !free.contains(c)).collect();
-        *self.signals.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(s.compile(&laser));
+        let mut c = s.compile(start, &laser);
+        for (b, start) in beacons {
+            c.put_beacon(b, *start, &laser);
+        }
+        *self.signals.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(c);
+    }
+
+    /// The signals' clock: seconds of points handed to the DAC so far.
+    pub fn clock(&self) -> f64 {
+        self.stats.points.load(Ordering::Relaxed) as f64 / self.pps as f64
     }
 
     /// Calibration for the points sent from now on (takes effect within one chunk).
@@ -277,6 +287,62 @@ impl LaserDelay {
                 Sample { dac: o.dac, drive: s.drive }
             }
         }
+    }
+}
+
+/// Every point a `Tape` was given.
+#[cfg(test)]
+pub type Recorded = Arc<Mutex<Vec<crate::dac::DacPoint>>>;
+
+/// A DAC for tests that keeps what it's sent, at the pace a real one would take it.
+#[cfg(test)]
+pub struct Tape(Recorded, crate::dac::Pacer);
+
+#[cfg(test)]
+impl Tape {
+    pub fn new(points: Recorded, pps: u32) -> Self {
+        Self(points, crate::dac::Pacer::new(pps))
+    }
+}
+
+#[cfg(test)]
+impl Dac for Tape {
+    fn name(&self) -> &str {
+        "tape"
+    }
+    fn bits(&self) -> u8 {
+        12
+    }
+    fn write(&mut self, points: &[crate::dac::DacPoint]) -> Result<()> {
+        self.0.lock().unwrap().extend_from_slice(points);
+        self.1.wait_points(points.len());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod signal_tests {
+    use super::*;
+
+    #[test]
+    fn a_beacon_sends_with_the_laser_dark_and_goes_off_when_the_output_stops() {
+        let tape = Recorded::default();
+        let (pps, opt) = (20_000, OptimizerConfig::default());
+        let dac = Box::new(Tape::new(tape.clone(), pps));
+        let s = Streamer::spawn(dac, None, None, opt, LaserConfig::default(), pps, 64).unwrap();
+        // 60 WPM: a 20 ms dit every 160 ms. No frame is ever submitted, so the laser has nothing to draw.
+        let b = serde_json::from_str(r#"{"channel":"blue","text":"E","wpm":60,"pause_seconds":0}"#).unwrap();
+        s.set_signals(&Default::default(), 0.0, &[(b, 0.0)], &[0, 2, 3]);
+        while s.clock() < 0.5 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        s.stop().unwrap();
+        let points = tape.lock().unwrap();
+        assert!(points.iter().all(|p| p.i == 0), "the laser stays off");
+        assert!(points.iter().all(|p| (p.aux[0], p.aux[1], p.aux[3]) == (0, 0, 0)), "only blue sends");
+        let keyed: Vec<bool> = points.iter().map(|p| p.aux[2] == 255).collect();
+        assert!((3201..3599).all(|i| keyed[i]) && (3601..6399).all(|i| !keyed[i]), "the second dit, on time to within a point");
+        assert_eq!(points.last().unwrap().aux, [0; 4], "stopping the output turns the emitter off");
     }
 }
 

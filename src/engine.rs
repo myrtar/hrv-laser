@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use crate::beacon::{self, Beacon};
 use crate::calibration::Calibration;
 use crate::config::Config;
 use crate::control::{Axis, CalOp, Command};
@@ -16,7 +17,7 @@ use crate::output::Streamer;
 use crate::program::{NowPlaying, Program};
 use crate::setup::keyboard::Hold;
 use crate::setup::{Key, Setup};
-use crate::show::ShowStore;
+use crate::show::{Event, ShowStore};
 
 pub struct Engine {
     streamer: Streamer,
@@ -44,11 +45,29 @@ pub struct Engine {
     /// The show revision the signals were last taken from, and what they were.
     signals_from: u64,
     signals: Option<crate::signals::Signals>,
+    /// The events with a beacon, as of `signals_from`.
+    beacon_events: Vec<Event>,
+    /// The beacons on the spare channels now, each with its event and when it began
+    /// (`Streamer::clock`).
+    beacons: Vec<Sending>,
+    /// A blackout has every spare channel off.
+    halted: bool,
+    /// When the signals last began (`Streamer::clock`): at the start, or as a blackout ended.
+    signals_start: f64,
     /// What setup mode joins networks with. A field so a test can hand it a fake radio
     /// instead of the host's NetworkManager.
     wifi: Arc<dyn crate::setup::wifi::Wifi>,
     /// Tells the keyboard watcher whether setup still wants the keys to itself.
     hold: Hold,
+}
+
+/// A beacon on its channel.
+#[derive(Clone, Debug, PartialEq)]
+struct Sending {
+    event: String,
+    beacon: Beacon,
+    timing: beacon::Timing,
+    start: f64,
 }
 
 /// The output thread waits on the DAC for at most about a frame (25 ms on the Helios);
@@ -100,6 +119,10 @@ impl Engine {
             setup: None,
             signals_from: 0,
             signals: None,
+            beacon_events: Vec::new(),
+            beacons: Vec::new(),
+            halted: false,
+            signals_start: 0.0,
             wifi: Arc::new(crate::setup::wifi::Nmcli),
             hold,
         };
@@ -110,7 +133,7 @@ impl Engine {
     pub fn run(mut self, commands: Receiver<Command>) -> Result<()> {
         let mut next_tick = Instant::now();
         loop {
-            self.follow_signals();
+            self.follow_signals(chrono::Utc::now().naive_utc());
             self.watch_output();
             self.render();
             self.publish();
@@ -232,26 +255,98 @@ impl Engine {
         self.apply_laser_shift();
     }
 
-    /// Puts the show's signals on the spare channels whenever the show changes.
-    fn follow_signals(&mut self) {
+    /// Puts the show's signals on the spare channels whenever the show changes, and events'
+    /// beacons over them as they come due. A blackout turns every channel off; afterwards the
+    /// signals and beacons come back from the beginning of their message.
+    fn follow_signals(&mut self, now: chrono::NaiveDateTime) {
         let rev = self.store.revision();
-        if rev == self.signals_from {
-            return;
-        }
-        self.signals_from = rev;
-        let s = self.store.read().settings.signals.clone();
-        // Most show changes (scores, edits) leave the signals as they were.
-        if self.signals.as_ref() == Some(&s) {
-            return;
+        let mut new = None;
+        if rev != self.signals_from {
+            self.signals_from = rev;
+            let show = self.store.read();
+            self.beacon_events = show.events.iter().filter(|e| e.beacon.is_some()).cloned().collect();
+            // Most show changes (scores, edits) leave the signals as they were.
+            if self.signals.as_ref() != Some(&show.settings.signals) {
+                new = Some(show.settings.signals.clone());
+            }
         }
         let free = self.cfg.signal_channels();
+        let clock = self.streamer.clock();
+        // One that's already sending carries on where it is.
+        let halt = self.program.blackout();
+        let resumed = self.halted && !halt;
+        if resumed {
+            self.signals_start = clock;
+        }
+        let beacons: Vec<Sending> = beacon::active(&self.beacon_events, now, &free)
+            .into_iter()
+            .map(|(e, b)| match self.beacons.iter().find(|s| s.event == e.id && s.beacon == *b) {
+                Some(s) if !resumed => s.clone(),
+                _ => Sending { event: e.id.clone(), beacon: b.clone(), timing: b.timing(), start: clock },
+            })
+            .collect();
+        let changed = beacons != self.beacons;
+        if changed && !resumed {
+            for s in &self.beacons {
+                if !beacons.contains(s) {
+                    eprintln!("beacon: {} off {}", s.event, crate::signals::CHANNELS[s.beacon.channel as usize]);
+                }
+            }
+            for s in &beacons {
+                if !self.beacons.contains(s) {
+                    let held = if halt { " once the blackout ends" } else { "" };
+                    eprintln!("beacon: {} on {}{held}: {:?}", s.event, crate::signals::CHANNELS[s.beacon.channel as usize], s.beacon.text);
+                }
+            }
+        }
+        self.beacons = beacons;
+        if let Some(s) = &new {
+            self.log_signals(s, &free);
+        } else if !changed && halt == self.halted {
+            return;
+        }
+        self.signals = new.or(self.signals.take());
+        self.halted = halt;
+        if halt {
+            self.streamer.set_signals(&Default::default(), clock, &[], &free);
+            return;
+        }
+        let on: Vec<(Beacon, f64)> = self.beacons.iter().map(|s| (s.beacon.clone(), s.start)).collect();
+        self.streamer.set_signals(self.signals.as_ref().unwrap_or(&Default::default()), self.signals_start, &on, &free);
+    }
+
+    fn log_signals(&self, s: &crate::signals::Signals, free: &[usize]) {
         let used: Vec<&str> = crate::signals::CHANNELS.iter().zip(s.channels()).enumerate()
             .filter(|(i, (_, sig))| sig.is_some() && free.contains(i)).map(|(_, (n, _))| *n).collect();
         if !used.is_empty() || self.signals.is_some() {
             eprintln!("signals: {}", if used.is_empty() { "none".to_string() } else { format!("on {}", used.join(", ")) });
         }
-        self.streamer.set_signals(&s, &free);
-        self.signals = Some(s);
+    }
+
+    /// The beacons being sent, and how far into its message each is at the DAC's output.
+    fn beacon_status(&self) -> Vec<beacon::Status> {
+        if self.beacons.is_empty() {
+            return Vec::new();
+        }
+        let queued = self.streamer.stats().latency_us.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6;
+        let clock = self.streamer.clock() - queued;
+        let show = self.store.read();
+        self.beacons
+            .iter()
+            .map(|s| beacon::Status {
+                event: s.event.clone(),
+                event_name: show.event(&s.event).map_or_else(String::new, |e| e.name.clone()),
+                channel: s.beacon.channel,
+                name: show.settings.signal_names.get(crate::signals::CHANNELS[s.beacon.channel as usize]).cloned(),
+                text: s.beacon.text.clone(),
+                out: !self.stalled && !self.halted,
+                blackout: self.halted,
+                at: (clock - s.start).max(0.0) % s.timing.length,
+                marks: s.timing.marks.clone(),
+                unit: s.timing.unit,
+                length: s.timing.length,
+            })
+            .collect()
     }
 
     /// Opens setup mode, which then owns the laser until it's finished or the keyboard goes.
@@ -305,8 +400,8 @@ impl Engine {
         if self.program.update() {
             self.dirty = true;
         }
-        // Setup mode draws over everything, take and blackout included: it's the only thing
-        // the person standing at the keyboard can see.
+        // Setup mode draws over everything, takes included: it's the only thing the person
+        // standing at the keyboard can see. Only a blackout keeps it dark.
         if let Some(s) = &mut self.setup {
             if !s.poll() {
                 self.close_setup();
@@ -318,7 +413,7 @@ impl Engine {
                 }
                 // At the show's size, so a laser tuned to a small patch of wall still puts
                 // the setup screen where it can be read.
-                let drawing = s.drawing().scaled(self.cal.size);
+                let drawing = if self.program.blackout() { Drawing::default() } else { s.drawing().scaled(self.cal.size) };
                 if !self.dirty && self.last.as_ref() == Some(&drawing) {
                     return;
                 }
@@ -394,16 +489,17 @@ impl Engine {
         np.output_reconnects = stats.dac_reconnects.load(std::sync::atomic::Ordering::Relaxed);
         np.frozen = self.program.frozen();
         np.setup = self.setup.as_ref().map(Setup::status);
+        np.beacons = self.beacon_status();
         *self.now_playing.lock().unwrap_or_else(|e| e.into_inner()) = np;
     }
 
     fn print_status(&self) {
         let np = self.program.now_playing();
         let stats = self.streamer.stats();
-        let mode = if np.setup.is_some() {
-            "SETUP"
-        } else if np.blackout {
+        let mode = if np.blackout {
             "BLACKOUT"
+        } else if np.setup.is_some() {
+            "SETUP"
         } else if np.take.is_some() {
             "TAKE"
         } else if np.resting.is_some() {
@@ -437,6 +533,9 @@ impl Engine {
         let reconnects = stats.dac_reconnects.load(std::sync::atomic::Ordering::Relaxed);
         if reconnects > 0 {
             eprintln!("the output has dropped out and reconnected {reconnects} times");
+        }
+        for s in &self.beacons {
+            eprintln!("beacon: {} {} {:?} on {}", s.event, if self.halted { "waits for the blackout to end, then sends" } else { "sending" }, s.beacon.text, crate::signals::CHANNELS[s.beacon.channel as usize]);
         }
         if np.rest_percent > 0.0 {
             eprintln!("resting {:.0}% of the time between items", np.rest_percent);
@@ -527,13 +626,197 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn a_beacon_follows_its_event_and_stops_for_a_blackout() {
+        let dir = std::env::temp_dir().join(format!("hrv-engine-beacon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = Config::default();
+        cfg.helios.channels = vec![crate::dac::helios::Channel::Green];
+        let (mut e, now) = engine_with(&dir, cfg);
+        let t = |s: &str| -> chrono::NaiveDateTime { format!("2027-08-06T{s}").parse().unwrap() };
+        let set = |e: &Engine, beacon: &str| {
+            let beacon = serde_json::from_str(beacon).unwrap();
+            e.store.update(|s| {
+                s.settings.signal_names = [("blue".to_string(), "IR fox on blue".to_string())].into();
+                s.events = vec![Event { id: "foxhunt".into(), name: "FOX HUNT".into(), start: t("10:00:00"), end: t("12:00:00"), beacon }];
+                Ok(())
+            }).unwrap();
+        };
+        let sent = |e: &Engine| { e.publish(); now.lock().unwrap().beacons.clone() };
+        set(&e, r#"{"channel":"blue","text":"MOE"}"#);
+        e.follow_signals(t("09:59:59"));
+        assert!(sent(&e).is_empty(), "not yet");
+
+        e.follow_signals(t("10:00:00"));
+        let b = sent(&e);
+        assert_eq!((b[0].event_name.as_str(), b[0].name.as_deref(), b[0].text.as_str()), ("FOX HUNT", Some("IR fox on blue"), "MOE"));
+        let start = e.beacons[0].start;
+        e.store.update(|s| { s.items.clear(); Ok(()) }).unwrap();
+        e.follow_signals(t("11:00:00"));
+        assert_eq!(e.beacons[0].start, start, "an edit elsewhere doesn't start it over");
+        e.apply(Command::Blackout(true));
+        e.follow_signals(t("11:00:01"));
+        assert!(!sent(&e)[0].out && sent(&e)[0].blackout, "due, but held by the blackout");
+        std::thread::sleep(Duration::from_millis(20));
+        e.apply(Command::Blackout(false));
+        e.follow_signals(t("11:00:02"));
+        assert!(sent(&e)[0].out && !sent(&e)[0].blackout, "and back when it's over");
+        assert!(e.beacons[0].start > start, "from the beginning of its message");
+        e.stalled = true;
+        assert!(!sent(&e)[0].out, "output stuck: not claimed as going out");
+
+        e.follow_signals(t("12:00:00"));
+        assert!(sent(&e).is_empty(), "over with the event");
+        set(&e, r#"{"channel":"blue","text":"MOE","when":"always"}"#);
+        e.follow_signals(t("12:00:01"));
+        assert_eq!(sent(&e).len(), 1, "always means after it too");
+        set(&e, r#"{"channel":"green","text":"MOE","when":"always"}"#);
+        e.follow_signals(t("12:00:02"));
+        assert!(sent(&e).is_empty(), "never on the laser's own channel");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Lit in any of the last frames sent to a (pretend) Helios, by colour channel: red,
+    /// green (the laser's), blue, intensity. Lets what was already under way go out first.
+    fn lit(e: &mut Engine, helios: &Mutex<crate::dac::helios::tests::Fake>, now: &str) -> [bool; 4] {
+        e.follow_signals(now.parse().unwrap());
+        e.render();
+        std::thread::sleep(Duration::from_millis(150));
+        let from = helios.lock().unwrap().frames.len();
+        std::thread::sleep(Duration::from_millis(250));
+        let h = helios.lock().unwrap();
+        assert!(h.frames.len() > from + 10, "frames still going out");
+        let mut lit = [false; 4];
+        for f in &h.frames[from..] {
+            for point in f[..f.len() - 5].chunks(7) {
+                (0..4).for_each(|c| lit[c] |= point[3 + c] > 0);
+            }
+        }
+        lit
+    }
+
+    #[test]
+    fn a_blackout_turns_every_colour_channel_off_until_the_operator_ends_it() {
+        let dir = std::env::temp_dir().join(format!("hrv-engine-halt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = Config::default();
+        cfg.helios.channels = vec![crate::dac::helios::Channel::Green];
+        cfg.helios.frame_points = 100;
+        let (helios, open) = crate::dac::helios::tests::fake();
+        let dac = crate::dac::helios::HeliosDac::new(open, &cfg.helios, cfg.output.pps).unwrap();
+        let (mut e, _) = engine_on(&dir, cfg, Box::new(dac));
+        let (during, after) = ("2027-08-06T11:00:00", "2027-08-06T13:00:00");
+        let beacon = |channel: &str, when: &str| {
+            serde_json::from_str(&format!(r#"{{"channel":"{channel}","text":"T","wpm":60,"pause_seconds":0,"when":"{when}"}}"#)).unwrap()
+        };
+        let event = |id: &str, beacon| Event {
+            id: id.into(), name: "E".into(), start: "2027-08-06T10:00:00".parse().unwrap(), end: "2027-08-06T12:00:00".parse().unwrap(), beacon,
+        };
+        e.store.update(|s| {
+            // Steady, inverted data (on when idle), and an "always" beacon.
+            s.settings.signals = serde_json::from_str(r#"{"red":{"mode":"on"},"intensity":{"mode":"data","text":"73","baud":1000,"invert":true}}"#)?;
+            s.events = vec![event("always", beacon("blue", "always"))];
+            Ok(())
+        }).unwrap();
+        assert_eq!(lit(&mut e, &helios, during), [true; 4], "all of them going");
+        e.apply(Command::Blackout(true));
+        assert_eq!(lit(&mut e, &helios, during), [false; 4], "all off");
+
+        // Saves, events starting and ending, a take and setup mode all wait for it to end.
+        e.store.update(|s| {
+            s.settings.signals = serde_json::from_str(r#"{"red":{"mode":"pwm","hz":100,"duty":0.5},"intensity":{"mode":"on"}}"#)?;
+            s.events.push(event("hunt", beacon("red", "during")));
+            Ok(())
+        }).unwrap();
+        e.apply(Command::Take(crate::source::Content::text("HI")));
+        assert_eq!(lit(&mut e, &helios, during), [false; 4], "after a save");
+        assert_eq!(lit(&mut e, &helios, after), [false; 4], "after an event ends");
+        struct NoRadio;
+        impl crate::setup::wifi::Wifi for NoRadio {
+            fn scan(&self) -> Result<Vec<crate::setup::wifi::Network>> { Ok(Vec::new()) }
+            fn join(&self, _: &str, _: &str) -> Result<Option<String>> { Ok(None) }
+        }
+        e.wifi = Arc::new(NoRadio);
+        e.apply(Command::SetupOpen);
+        assert_eq!(lit(&mut e, &helios, after), [false; 4], "with a keyboard plugged in");
+        e.apply(Command::SetupClose);
+
+        // The Helios drops out and comes back.
+        let before = helios.lock().unwrap().opens;
+        helios.lock().unwrap().unplugged = true;
+        std::thread::sleep(Duration::from_millis(300));
+        helios.lock().unwrap().unplugged = false;
+        let frames = helios.lock().unwrap().frames.len();
+        let waited = Instant::now();
+        while helios.lock().unwrap().frames.len() < frames + 5 {
+            assert!(waited.elapsed() < Duration::from_secs(5), "it reconnects");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(helios.lock().unwrap().opens > before);
+        let dark = |f: &Vec<u8>| f[..f.len() - 5].chunks(7).all(|p| p[3..7] == [0; 4]);
+        assert!(helios.lock().unwrap().frames[frames..].iter().all(dark), "from the first frame after reconnecting");
+        assert_eq!(lit(&mut e, &helios, after), [false; 4]);
+
+        e.apply(Command::Blackout(false));
+        assert_eq!(lit(&mut e, &helios, after), [true; 4], "and all back");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn morse_starts_from_the_beginning_after_a_blackout_and_gaps_in_the_show_leave_it_alone() {
+        let dir = std::env::temp_dir().join(format!("hrv-engine-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = Config::default();
+        cfg.helios.channels = vec![crate::dac::helios::Channel::Green];
+        let pps = cfg.output.pps as usize;
+        let tape: crate::output::Recorded = Default::default();
+        let (mut e, _) = engine_on(&dir, cfg, Box::new(crate::output::Tape::new(tape.clone(), pps as u32)));
+        let now = "2027-08-06T11:00:00".parse().unwrap();
+        e.store.update(|s| {
+            // T at 12 WPM on both: a 0.3 s dah. Nothing in the playlist, so the laser is dark.
+            s.items.clear();
+            s.settings.signals = serde_json::from_str(r#"{"red":{"mode":"morse","text":"T","wpm":12}}"#)?;
+            s.events[0].beacon = serde_json::from_str(r#"{"channel":"blue","text":"T","wpm":12,"pause_seconds":0,"when":"always"}"#)?;
+            Ok(())
+        }).unwrap();
+        e.follow_signals(now);
+        e.render();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!e.halted && tape.lock().unwrap().iter().any(|p| p.aux[2] > 0), "an idle laser isn't a blackout");
+        e.apply(Command::Blackout(true));
+        e.follow_signals(now);
+        // Resumed where the message would have been in its pause, had it gone on.
+        std::thread::sleep(Duration::from_millis(400));
+        let from = tape.lock().unwrap().len();
+        e.apply(Command::Blackout(false));
+        e.follow_signals(now);
+        std::thread::sleep(Duration::from_millis(500));
+        let points = tape.lock().unwrap();
+        for c in [0, 2] {
+            let first = points[from..].iter().position(|p| p.aux[c] > 0).expect("it comes back");
+            let dah = points[from + first..].iter().take_while(|p| p.aux[c] > 0).count();
+            assert!(first < pps / 20, "channel {c}: at once, not {first} points later");
+            assert!(dah.abs_diff(pps * 3 / 10) < pps / 50, "channel {c}: the whole first dah, {dah} points");
+        }
+        drop(points);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A show on the sim output, as the engine drives it.
     fn engine(dir: &std::path::Path) -> (Engine, Arc<Mutex<NowPlaying>>) {
+        engine_with(dir, Config::default())
+    }
+
+    fn engine_with(dir: &std::path::Path, cfg: Config) -> (Engine, Arc<Mutex<NowPlaying>>) {
+        let dac = Box::new(crate::dac::SimDac::new(cfg.output.pps, cfg.output.bits));
+        engine_on(dir, cfg, dac)
+    }
+
+    fn engine_on(dir: &std::path::Path, cfg: Config, dac: Box<dyn crate::dac::Dac>) -> (Engine, Arc<Mutex<NowPlaying>>) {
         let store = ShowStore::open(dir).unwrap();
-        let cfg = Config::default();
         let o = &cfg.output;
         let streamer = crate::output::Streamer::spawn(
-            Box::new(crate::dac::SimDac::new(o.pps, o.bits)),
+            dac,
             None,
             None,
             cfg.optimizer.clone(),

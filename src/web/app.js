@@ -197,7 +197,7 @@ function renderNow(np) {
   apiLive(np.fetch);
   feedLive(np.feeds);
   const resting = np.resting !== null && np.resting !== undefined && !np.take && !np.blackout;
-  const mode = np.setup ? 'setup' : np.blackout ? 'blackout' : np.take ? 'take' : resting ? 'rest' : np.hold ? 'hold' : np.locked ? 'group' : 'auto';
+  const mode = np.blackout ? 'blackout' : np.setup ? 'setup' : np.take ? 'take' : resting ? 'rest' : np.hold ? 'hold' : np.locked ? 'group' : 'auto';
   const badge = $('#mode');
   badge.textContent = mode.toUpperCase();
   badge.className = 'mode ' + mode;
@@ -208,6 +208,8 @@ function renderNow(np) {
   renderProgress(np);
   $('#next').textContent = np.next ? 'next: ' + np.next : '';
   renderTransport(np);
+
+  renderBeacons(np.beacons || []);
 
   renderOutputHealth(np);
   const hz = np.frame_points ? np.pps / np.frame_points : 0;
@@ -244,6 +246,59 @@ function renderProgress(np) {
   progress.total = Math.max(progress.total, left);
   bar.hidden = !(progress.total > 0);
   bar.style.width = `${(100 * (1 - left / progress.total)).toFixed(1)}%`;
+}
+
+// ---------- beacons ----------
+
+/** What each beacon being sent looks like in the top bar, by event and channel: its element,
+ *  and `began`, the time (performance.now) its current repeat started. */
+const beaconDots = new Map();
+
+function channelLabel(channel) {
+  const names = (state.show.settings && state.show.settings.signal_names) || {};
+  return names[channel] ? `${names[channel]} (${channel})` : channel;
+}
+
+function renderBeacons(list) {
+  const now = performance.now();
+  const keys = new Set();
+  list.forEach((b) => {
+    const key = JSON.stringify([b.event, b.channel, b.text, b.unit, b.length]);
+    keys.add(key);
+    let d = beaconDots.get(key);
+    const cycle = b.length * 1000;
+    const began = now - b.at * 1000;
+    if (!d) {
+      d = { began, dot: h('i', { 'aria-hidden': 'true' }), label: h('span', {}) };
+      d.el = h('span', { class: 'beacon' }, d.dot, d.label);
+      beaconDots.set(key, d);
+    } else {
+      // How much later this puts the start than thought. Earlier means this one came with
+      // less delay, so it's nearer the truth; a little later is only the network.
+      const late = ((began - d.began + cycle / 2) % cycle + cycle) % cycle - cycle / 2;
+      d.began += late < 0 || late > 300 ? late : late * 0.05;
+    }
+    d.b = b;
+    d.el.classList.toggle('stuck', !b.out && !b.blackout);
+    d.label.textContent = b.out ? `Sending code: ${b.name || b.channel}` : `Not sending${b.blackout ? ' (blackout)' : ''}: ${b.name || b.channel}`;
+    d.el.title = b.out
+      ? `${b.event_name}: "${b.text}" on ${b.channel}. The dot blinks with the code being sent to the DAC; it can't tell whether the emitter is lit. Check with a camera.`
+      : b.blackout ? `${b.event_name}: the blackout has every color channel off. It starts again from the beginning when the show resumes.`
+      : `${b.event_name}: the output isn't responding, so nothing is going out on ${b.channel}.`;
+  });
+  beaconDots.forEach((d, key) => { if (!keys.has(key)) beaconDots.delete(key); });
+  const els = [...beaconDots.values()].map((d) => d.el);
+  const box = $('#beacons');
+  if (els.length !== box.children.length || els.some((el, i) => el !== box.children[i])) box.replaceChildren(...els);
+  box.hidden = !els.length;
+}
+
+function blinkBeacons() {
+  const now = performance.now();
+  beaconDots.forEach(({ b, began, dot }) => {
+    const at = (((now - began) / 1000) % b.length + b.length) % b.length / b.unit;
+    dot.classList.toggle('lit', b.out && b.marks.some(([from, to]) => at >= from && at < to));
+  });
 }
 
 // ---------- transport ----------
@@ -311,7 +366,7 @@ function renderTransport(np) {
           : paused === 'group' ? 'Playing only this group: carry on with the playlist' : 'Pause on this item');
   pp.classList.toggle('on', !!paused);
   const bo = $('#blackout');
-  setIcon(bo, 'stop', np.blackout ? 'Stop: blackout is on. Tap again (or play) to resume' : 'Stop: blackout');
+  setIcon(bo, 'stop', np.blackout ? 'Stop: blackout is on. Tap again (or play) to resume' : 'Stop: blackout, every color channel off');
   bo.classList.toggle('on', !!np.blackout);
   $$('button.pp').forEach(renderItemButton);
 }
@@ -335,7 +390,7 @@ function renderOutputHealth(np) {
   const down = (!!np.output_down || !!np.frozen) && !np.setup;
   const alert = $('#output-alert');
   const msg = np.setup
-    ? `Wi-Fi setup has the laser (${np.setup}); the show is paused`
+    ? (np.blackout ? 'Wi-Fi setup is open, but the blackout keeps the laser off' : `Wi-Fi setup has the laser (${np.setup}); the show is paused`)
     : np.output_down ? 'Nothing is reaching the mirrors: show paused, reconnecting…'
       : np.frozen ? 'Output stalled: show paused until it\'s back' : '';
   if (alert.textContent !== msg) alert.textContent = msg;
@@ -1825,6 +1880,7 @@ function renderEvents() {
       h('label', {}, 'Name', h('input', { name: 'name', value: e.name, required: true })),
       h('div', { class: 'row' }, ...utcFields('start', 'Starts', e.start)),
       h('div', { class: 'row' }, ...utcFields('end', 'Ends', e.end)),
+      beaconFields(e.beacon),
       h('div', { class: 'row' },
         h('button', { class: 'accent' }, 'Save'),
         h('button', { type: 'button', onclick: () => takeContent({ kind: 'countdown', event: e.id, after_text: 'COMPLETE' }) }, 'Take clock'),
@@ -1835,10 +1891,47 @@ function renderEvents() {
     form.addEventListener('submit', (ev) => {
       ev.preventDefault();
       act(() => api('PUT', `/api/events/${encodeURIComponent(e.id)}`,
-        { name: form.elements.name.value, start: utcValue(form, 'start'), end: utcValue(form, 'end') }), 'Saved');
+        { name: form.elements.name.value, start: utcValue(form, 'start'), end: utcValue(form, 'end'), beacon: beaconValue(form) }), 'Saved');
     });
     box.append(form);
   });
+}
+
+/** An event's beacon: Morse on a spare colour channel while it's on, or always. */
+function beaconFields(beacon) {
+  const free = state.signal_channels || [];
+  if (!beacon && !free.length) {
+    return h('p', { class: 'hint' }, 'No beacon: this output has no spare color channel to send one on.');
+  }
+  const b = beacon || { channel: free[0], text: '', wpm: 6, pause_seconds: 5, when: 'during' };
+  // One set up for another laser keeps its channel in the list, so saving doesn't move it.
+  const channels = free.includes(b.channel) ? free : [b.channel, ...free];
+  const text = h('input', { name: 'beacon_text', value: b.text, placeholder: 'MOE', maxlength: '100' });
+  const fields = h('div', { class: 'row' },
+    h('label', {}, 'Sends on', h('select', { name: 'beacon_channel' },
+      ...channels.map((c) => h('option', { value: c, selected: c === b.channel }, channelLabel(c) + (free.includes(c) ? '' : ', not free here'))))),
+    h('label', {}, 'Message', text),
+    h('label', {}, 'WPM (5 to 8 reads well)', h('input', { name: 'beacon_wpm', type: 'number', min: 1, max: 100, step: 'any', value: b.wpm })),
+    h('label', {}, 'Pause between repeats (s)', h('input', { name: 'beacon_pause', type: 'number', min: 0, max: 3600, step: 'any', value: b.pause_seconds })),
+    h('label', {}, 'When', h('select', { name: 'beacon_when' },
+      h('option', { value: 'during', selected: b.when !== 'always' }, 'Only during this event'),
+      h('option', { value: 'always', selected: b.when === 'always' }, 'Always'))));
+  const on = h('input', { type: 'checkbox', name: 'beacon_on', checked: !!beacon });
+  const show = () => { fields.hidden = !on.checked; text.required = on.checked; };
+  on.addEventListener('change', show);
+  show();
+  return h('fieldset', { class: 'fx beacon-fields' },
+    h('legend', {}, 'Beacon'),
+    h('label', { class: 'chk' }, on, 'Send Morse on a spare channel'), fields,
+    h('p', { class: 'hint' }, 'For an infrared emitter, seen only by a camera. It sends whatever is playing. Stop (blackout) turns it off with everything else until the show resumes. The dot at the top of the page shows the code being sent, not whether the emitter is lit.'));
+}
+
+/** The form's beacon as the API takes it: null = none, undefined (left as it was) if there's nowhere to send one. */
+function beaconValue(form) {
+  const f = form.elements;
+  if (!f.beacon_on) return undefined;
+  if (!f.beacon_on.checked) return null;
+  return { channel: f.beacon_channel.value, text: f.beacon_text.value, wpm: Number(f.beacon_wpm.value), pause_seconds: Number(f.beacon_pause.value), when: f.beacon_when.value };
 }
 
 // ---------- boards ----------
@@ -2215,7 +2308,7 @@ const SIGNAL_MODES = [['off', 'Off'], ['on', 'Steady'], ['pwm', 'PWM'], ['morse'
 let signalsShown = null;
 
 /** One channel's controls, for the signal it has now (or off). */
-function signalRow(name, sig) {
+function signalRow(name, sig, called) {
   const s = sig || { mode: 'off' };
   const pct = (v) => Math.round((v === undefined ? 1 : v) * 100);
   const field = (label, input, note) => h('label', {}, label, input, note ? h('small', {}, note) : null);
@@ -2241,7 +2334,8 @@ function signalRow(name, sig) {
   show();
   return h('fieldset', { class: 'fx signal', 'data-channel': name },
     h('legend', {}, name[0].toUpperCase() + name.slice(1)),
-    h('label', {}, 'Sends', mode), box);
+    h('label', {}, 'Sends', mode),
+    h('label', {}, 'Name', h('input', { name: 'called', value: called || '', placeholder: `IR fox on ${name}`, maxlength: '40' })), box);
 }
 
 /** A channel's controls as the API takes them; null = off. */
@@ -2263,27 +2357,29 @@ function renderSignals() {
   if (!state.show) return;
   const free = state.signal_channels || [];
   const current = (state.show.settings && state.show.settings.signals) || {};
-  const key = JSON.stringify([free, current]);
+  const names = (state.show.settings && state.show.settings.signal_names) || {};
+  const key = JSON.stringify([free, current, names]);
   if (key === signalsShown || card.contains(document.activeElement)) return;
   signalsShown = key;
   $('#signals-apply').hidden = !free.length;
   $('#signal-rows').replaceChildren(...(free.length
-    ? free.map((c) => signalRow(c, current[c]))
+    ? free.map((c) => signalRow(c, current[c], names[c]))
     : [h('p', { class: 'hint' }, 'None free: only the Helios has spare colour channels, and only those not listed in [helios] channels.')]));
 }
 
 function wireSignals() {
   $('#signals').addEventListener('submit', (e) => {
     e.preventDefault();
-    const body = {};
+    const body = {}, names = {};
     $$('#signal-rows fieldset.signal').forEach((fs) => {
       const s = signalValue(fs);
       if (s) body[fs.dataset.channel] = s;
+      names[fs.dataset.channel] = fs.querySelector('[name=called]').value;
     });
     act(async () => {
-      await api('PUT', '/api/signals', body);
+      await api('PUT', '/api/signals', { ...body, names });
       signalsShown = null;
-    }, Object.keys(body).length ? 'Signals on' : 'Signals off');
+    }, Object.keys(body).length ? 'Saved, signals on' : 'Saved, signals off');
   });
 }
 
@@ -2777,6 +2873,7 @@ function connect() {
   ws.onclose = () => {
     linked = false;
     renderStatus();
+    renderBeacons([]);
     $('#now-label').textContent = 'disconnected — retrying';
     setTimeout(connect, 1500);
   };
@@ -2930,6 +3027,7 @@ wireSignals();
 setupScope();
 $('#scope-view').title = VIEW_LABELS.floor[1];
 renderStatus();
+setInterval(blinkBeacons, 30);
 connect();
 refresh().catch((e) => toast(e.message));
 setInterval(() => refresh(true).catch(() => {}), 5000);

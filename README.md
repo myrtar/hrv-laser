@@ -22,7 +22,7 @@ cargo build --no-default-features                 # without ALSA/GPIO/Helios
   next item (or `count` of them). Groups can't contain groups. The ⏯ on a group (Groups tab)
   or on its slot (Playlist tab) plays only that group's items, each for its own time, until
   you press it again. Drag a tile by its grip to reorder it, or into another group.
-- **Events**: name, start, end.
+- **Events**: name, start, end, and a [beacon](#beacons) if it has one.
 - **Boards**: leaderboards. A **leaderboard** item shows a few **places per visit**
   (default 5) and carries on from there next visit. Style **auto** switches from pages to a scrolling **ticker** when a line
   would be too small or long.
@@ -78,11 +78,11 @@ JSON over HTTP; with a password set, use HTTP Basic auth (any user name).
 | `POST /api/items`, `PUT`/`DELETE /api/items/{id}`, `PUT /api/order` | playlist; an item's `smoothing` is 0–1, unset = its kind's |
 | `POST /api/groups`, `PUT`/`DELETE /api/groups/{id}`, `/api/groups/{id}/items…` | groups and their items |
 | `POST /api/groups/{id}/items/{item}/move` | `{"to": group, "index": 0}`: into another group; answers its `id` there |
-| `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` as `2026-10-17T09:00:00`) |
+| `POST /api/events`, `PUT`/`DELETE /api/events/{id}` | events (`start`/`end` as `2026-10-17T09:00:00`); optional `"beacon": {"channel": "blue", "text": "MOE", "wpm": 6, "pause_seconds": 5, "when": "during"}` (or `"always"`), `null` = none, left out = as it was |
 | `PUT /api/password` | `{"password": "..."}`; `""` turns it off |
 | `PUT /api/network/ethernet` | `{"mode": "share"}` or `"join"` |
 | `GET`/`POST /api/network/wifi` | networks in range; `{"ssid", "password"}` joins one |
-| `PUT /api/signals` | spare color channels, e.g. `{"blue": {"mode": "morse", "text": "K0HRV", "wpm": 18}}`; modes `on`, `pwm` (`hz`, `duty`), `morse` (`text`, `wpm`), `data` (`text`, `baud`, `gap_ms`, `invert`), each with `level` 0–1 |
+| `PUT /api/signals` | spare color channels, e.g. `{"blue": {"mode": "morse", "text": "K0HRV", "wpm": 18}}`; modes `on`, `pwm` (`hz`, `duty`), `morse` (`text`, `wpm`), `data` (`text`, `baud`, `gap_ms`, `invert`), each with `level` 0–1; optional `"names": {"blue": "IR fox on blue"}` (`""` clears one, any left out stay) |
 | `POST /api/preview` | content → SVG of the optimized frame (`X-Refresh-Hz` header) |
 | `POST /api/preview/envelope` | content → refresh rates over item size × smoothing: `{"sizes", "smoothings", "hz": [smoothing][size], "clip_from", "default_smoothing", "moments"}` (sizes and smoothings in %) |
 | `GET /ws` | binary scope points (5 bytes: x, y as i16 LE, drive u8) + JSON status; send `dac` or `floor` to pick the view |
@@ -238,8 +238,26 @@ output, in points, so measure again after changing `pps` or making the show much
 The Helios' color channels that don't carry the LASER (everything but `[helios] channels`)
 can each send a signal, set on the Setup tab: a steady level, PWM, Morse, or a text message
 as serial data (8N1 UART framing, idle on, for a light sensor: LiFi-style). They're timed
-to the point (50 µs at 20K pps) and run all the time, blackout included, so **never wire a
-serious LASER to one of those pins**.
+to the point (50 µs at 20K pps) and run whatever is playing, rests included. **Stop
+(blackout) turns them all off**, and beacons too, until the show resumes; Morse then starts from
+the beginning. Even so, **never wire a serious LASER to one of those pins**.
+
+## Beacons
+
+An event can send a Morse message on one of those channels, for an **infrared emitter** with no
+mirrors: a fox that only a camera sees. Name the channel on the Setup tab (`IR fox on blue`),
+then tick **Beacon** on the event: message, speed (6 WPM; 5 to 8 reads well by eye), the pause
+between repeats, and **Only during this event** or **Always**. It isn't a playlist item:
+it runs alongside whatever is playing.
+
+- It keeps sending through rests, takes and setup mode. **Stop (blackout) turns it off** until the
+  show resumes, an **Always** one too. To turn off just the beacon, untick it and save.
+- It takes the channel over from whatever Setup has it sending, which comes back afterwards. If
+  two beacons want one channel, an event that's on beats an **Always**, then the first listed wins.
+- The dot in the panel's top bar blinks with the code being sent to the DAC. It can't tell
+  whether the emitter is lit: check with a camera. In a blackout it stays dark and says so.
+- A sound card has no spare channels. The simulator has the ones `[helios] channels` leaves
+  free, so `--config sim.toml` tries it without a Helios.
 
 ## Self-check
 

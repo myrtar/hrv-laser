@@ -451,6 +451,7 @@ mod tests {
                         name: "FOX HUNT".into(),
                         start: now + chrono::Duration::seconds(start),
                         end: now + chrono::Duration::seconds(end),
+                        beacon: None,
                     }];
                     Ok(())
                 })

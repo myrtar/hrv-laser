@@ -5,7 +5,8 @@
 //! ones in `[helios] channels`; the others are free. Each free channel can carry one of
 //! these, generated point by point at the scan rate, so their timing is as exact as the
 //! points themselves (50 µs steps at 20K pps). They run all the time, whatever the show
-//! is doing: blackout and rests don't touch them.
+//! is doing, rests included; only a blackout turns them off. An event's beacon (`crate::beacon`) takes
+//! its channel over from the signal set here for as long as it sends.
 //!
 //! Never wire a laser to a channel used for these: it would be switched on and off with
 //! the mirrors standing still. A laser's channel goes in `[helios] channels`, which these
@@ -15,6 +16,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::beacon::Beacon;
 use crate::source::cw;
 
 /// The colour channels by name, in the Helios's order. Index = `Channel as usize`.
@@ -64,6 +66,24 @@ fn full() -> f32 {
 
 fn default_gap() -> f32 {
     100.0
+}
+
+/// What's wired to each channel, in the user's words ("IR fox on blue"), by channel name.
+pub type Names = std::collections::BTreeMap<String, String>;
+
+/// Names with their text cleaned; the blank ones are left out.
+pub fn clean_names(names: Names) -> anyhow::Result<Names> {
+    let mut out = Names::new();
+    for (channel, name) in names {
+        if !CHANNELS.contains(&channel.as_str()) {
+            anyhow::bail!("no colour channel {channel:?}");
+        }
+        if !crate::show::strip_unsafe(&name, false).trim().is_empty() {
+            let name = crate::show::clean_text(&name, crate::show::NAME_MAX, false, "channel name")?;
+            out.insert(channel, name);
+        }
+    }
+    Ok(out)
 }
 
 /// Every channel's signal, `None` = off. Saved with the show.
@@ -139,14 +159,15 @@ impl Signals {
         Ok(())
     }
 
-    /// Ready to play, with the channels that carry the laser left off.
-    pub fn compile(&self, laser: &[usize]) -> Compiled {
+    /// Ready to play from `start` (seconds from the start of output), with the channels that
+    /// carry the laser left off.
+    pub fn compile(&self, start: f64, laser: &[usize]) -> Compiled {
         let mut c = Compiled::default();
         for (i, s) in self.channels().into_iter().enumerate() {
             if laser.contains(&i) {
                 continue;
             }
-            c.channels[i] = s.as_ref().map(Wave::of);
+            c.channels[i] = s.as_ref().map(|s| (Wave::of(s), start));
         }
         c
     }
@@ -228,7 +249,8 @@ impl Wave {
 /// whole when the settings change.
 #[derive(Clone, Debug, Default)]
 pub struct Compiled {
-    channels: [Option<Wave>; 4],
+    /// Each with when it began, in seconds from the start of output.
+    channels: [Option<(Wave, f64)>; 4],
 }
 
 impl Compiled {
@@ -236,9 +258,21 @@ impl Compiled {
         self.channels.iter().all(Option::is_none)
     }
 
+    /// Puts a beacon on its channel in place of any signal there, its message beginning at
+    /// `start`. Never on a channel that carries the laser.
+    pub fn put_beacon(&mut self, b: &Beacon, start: f64, laser: &[usize]) {
+        let i = b.channel as usize;
+        if laser.contains(&i) {
+            return;
+        }
+        let t = b.timing();
+        let marks = t.marks.iter().map(|&(a, b)| (a as f64 * t.unit, b as f64 * t.unit)).collect();
+        self.channels[i] = Some((Wave::Keyed { marks, length: t.length, level: 255 }, start));
+    }
+
     /// Each channel's level (0..255) `t` seconds from the start of output; 0 where off.
     pub fn levels(&self, t: f64) -> [u8; 4] {
-        std::array::from_fn(|i| self.channels[i].as_ref().map_or(0, |w| w.at(t)))
+        std::array::from_fn(|i| self.channels[i].as_ref().map_or(0, |(w, start)| w.at(t - start)))
     }
 }
 
@@ -285,7 +319,7 @@ mod tests {
     #[test]
     fn the_lasers_own_channels_are_never_used_and_bad_values_are_refused() {
         let s = Signals { green: Some(Signal::On { level: 1.0 }), blue: Some(Signal::On { level: 1.0 }), ..Default::default() };
-        assert_eq!(s.compile(&[1]).levels(0.0), [0, 0, 255, 0], "green carries the laser: left alone");
+        assert_eq!(s.compile(0.0, &[1]).levels(0.0), [0, 0, 255, 0], "green carries the laser: left alone");
         let ok = |s: Signal| Signals { red: Some(s), ..Default::default() }.check(20_000);
         assert!(ok(Signal::Pwm { hz: 10_001.0, duty: 0.5, level: 1.0 }).is_err(), "over half the scan rate");
         assert!(ok(Signal::Pwm { hz: 1000.0, duty: 1.5, level: 1.0 }).is_err());
@@ -294,5 +328,29 @@ mod tests {
         assert!(ok(Signal::On { level: 2.0 }).unwrap_err().to_string().starts_with("red:"));
         let json: Signals = serde_json::from_str(r#"{"blue":{"mode":"morse","text":"K0HRV","wpm":18}}"#).unwrap();
         assert_eq!(json.blue, Some(Signal::Morse { text: "K0HRV".into(), wpm: 18.0, level: 1.0 }), "level defaults to full");
+    }
+
+    #[test]
+    fn a_beacon_takes_its_channel_from_the_start_of_its_message_and_never_the_lasers() {
+        let b: Beacon = serde_json::from_str(r#"{"channel":"blue","text":"E","wpm":6,"pause_seconds":1.8}"#).unwrap();
+        let s = Signals { red: Some(Signal::On { level: 1.0 }), blue: Some(Signal::On { level: 0.5 }), ..Default::default() };
+        let mut c = s.compile(0.0, &[1]);
+        // A 0.2 s dit and a 1.8 s pause, from 100.3 s on.
+        c.put_beacon(&b, 100.3, &[1]);
+        assert_eq!(c.levels(100.31), [255, 0, 255, 0], "key down at once; red goes on as it was");
+        assert_eq!(c.levels(100.6), [255, 0, 0, 0], "the pause, not blue's own signal");
+        assert_eq!(c.levels(102.4), [255, 0, 255, 0], "round again");
+        let mut c = s.compile(0.0, &[2]);
+        c.put_beacon(&b, 0.0, &[2]);
+        assert_eq!(c.levels(0.1)[2], 0, "blue carries the laser: nothing is put on it");
+    }
+
+    #[test]
+    fn channel_names_are_cleaned_and_blank_ones_dropped() {
+        let names = |c: &str, n: &str| clean_names([(c.to_string(), n.to_string())].into());
+        assert_eq!(names("blue", " IR fox on blue\u{200B} ").unwrap()["blue"], "IR fox on blue");
+        assert!(names("blue", "  ").unwrap().is_empty());
+        assert!(names("ultraviolet", "x").is_err());
+        assert!(names("blue", &"x".repeat(41)).is_err());
     }
 }

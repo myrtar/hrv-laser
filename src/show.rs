@@ -69,6 +69,9 @@ pub struct Event {
     /// UTC (as radio operators keep time), whatever the Pi's time zone.
     pub start: NaiveDateTime,
     pub end: NaiveDateTime,
+    /// Morse for an infrared emitter on a spare colour channel, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beacon: Option<crate::beacon::Beacon>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -237,6 +240,9 @@ pub struct Settings {
     /// Signals on the DAC's spare colour channels (`crate::signals`).
     #[serde(default, skip_serializing_if = "crate::signals::Signals::is_empty")]
     pub signals: crate::signals::Signals,
+    /// What's wired to those channels, for the panel.
+    #[serde(default, skip_serializing_if = "crate::signals::Names::is_empty")]
+    pub signal_names: crate::signals::Names,
 }
 
 impl Settings {
@@ -422,8 +428,8 @@ impl Show {
                 },
             ],
             events: vec![
-                Event { id: "foxhunt".into(), name: "FOX HUNT".into(), start: at(2), end: at(4) },
-                Event { id: "antenna".into(), name: "ANTENNA CONTEST".into(), start: at(5), end: at(7) },
+                Event { id: "foxhunt".into(), name: "FOX HUNT".into(), start: at(2), end: at(4), beacon: None },
+                Event { id: "antenna".into(), name: "ANTENNA CONTEST".into(), start: at(5), end: at(7), beacon: None },
             ],
             boards: vec![
                 Board {
@@ -708,10 +714,24 @@ mod tests {
 
     #[test]
     fn event_phases() {
-        let e = Event { id: "e".into(), name: "E".into(), start: dt("2026-10-17T10:00:00"), end: dt("2026-10-17T12:00:00") };
+        let e = Event { id: "e".into(), name: "E".into(), start: dt("2026-10-17T10:00:00"), end: dt("2026-10-17T12:00:00"), beacon: None };
         assert_eq!(e.phase(dt("2026-10-17T09:59:00")), (Phase::Before, Duration::from_secs(60)));
         assert_eq!(e.phase(dt("2026-10-17T11:00:00")), (Phase::During, Duration::from_secs(3600)));
         assert_eq!(e.phase(dt("2026-10-17T12:00:00")).0, Phase::After);
+    }
+
+    #[test]
+    fn a_beacon_and_channel_names_survive_a_save_and_older_shows_load_without_them() {
+        let old = r#"{"times_utc":true,"settings":{"signals":{"blue":{"mode":"on"}}},"events":[{"id":"e","name":"E","start":"2026-10-17T10:00:00","end":"2026-10-17T12:00:00"}]}"#;
+        let mut show: Show = serde_json::from_str(old).unwrap();
+        assert!(show.events[0].beacon.is_none() && show.settings.signal_names.is_empty());
+        let json = serde_json::to_string(&show).unwrap();
+        assert!(!json.contains("beacon") && !json.contains("signal_names"), "written as before: {json}");
+
+        show.events[0].beacon = serde_json::from_str(r#"{"channel":"blue","text":"MOE","when":"always"}"#).unwrap();
+        show.settings.signal_names.insert("blue".into(), "IR fox on blue".into());
+        let again: Show = serde_json::from_str(&serde_json::to_string(&show).unwrap()).unwrap();
+        assert_eq!(again, show);
     }
 
     #[test]

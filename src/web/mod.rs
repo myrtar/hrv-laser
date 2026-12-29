@@ -24,6 +24,7 @@ use base64::Engine as _;
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
+use crate::beacon::Beacon;
 use crate::calibration::Distortion;
 use crate::config::Config;
 use crate::control::{Axis, CalOp, Command};
@@ -324,10 +325,25 @@ async fn network(State(app): State<App>) -> ApiResult<Json<NetworkView>> {
     Ok(Json(NetworkView { network, ethernet, sessions: app.sessions.view() }))
 }
 
-/// `PUT /api/signals`: what each spare colour channel sends (`crate::signals::Signals`).
-async fn set_signals(State(app): State<App>, Json(s): Json<crate::signals::Signals>) -> ApiResult<StatusCode> {
+#[derive(Deserialize)]
+struct SignalsUpdate {
+    #[serde(flatten)]
+    signals: crate::signals::Signals,
+    /// What's wired to a channel, by its name; `""` clears it, and any left out stay.
+    #[serde(default)]
+    names: crate::signals::Names,
+}
+
+/// `PUT /api/signals`: what each spare colour channel sends (`crate::signals::Signals`), and
+/// optionally what they're called.
+async fn set_signals(State(app): State<App>, Json(SignalsUpdate { signals: s, names }): Json<SignalsUpdate>) -> ApiResult<StatusCode> {
     s.check(app.cfg.output.pps)?;
     let free = app.cfg.signal_channels();
+    let given: Vec<String> = names.keys().cloned().collect();
+    let names = crate::signals::clean_names(names)?;
+    if let Some(name) = given.iter().find(|n| !free.iter().any(|&i| crate::signals::CHANNELS[i] == n.as_str())) {
+        return Err(anyhow!("{name} isn't free to name: it carries the laser, or this output has no colour channels").into());
+    }
     for (i, (name, sig)) in crate::signals::CHANNELS.iter().zip(s.channels()).enumerate() {
         if sig.is_some() && !free.contains(&i) {
             return Err(anyhow!("{name} isn't free for a signal: it carries the laser, or this output has no colour channels").into());
@@ -335,6 +351,8 @@ async fn set_signals(State(app): State<App>, Json(s): Json<crate::signals::Signa
     }
     app.store.update(|show| {
         show.settings.signals = s;
+        show.settings.signal_names.retain(|c, _| !given.contains(c));
+        show.settings.signal_names.extend(names);
         Ok(())
     })?;
     Ok(StatusCode::NO_CONTENT)
@@ -1012,6 +1030,29 @@ struct EventFields {
     name: String,
     start: NaiveDateTime,
     end: NaiveDateTime,
+    /// Left out = as it was, null = none.
+    #[serde(default, deserialize_with = "given")]
+    beacon: Option<Option<Beacon>>,
+}
+
+/// Tells a field that's null (`Some(None)`) from one left out (`None`, by its default).
+fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
+
+/// The beacon an event should have: cleaned, and on a channel that's free here. One that
+/// isn't changing passes whatever its channel, so an event brought over from another laser
+/// can still be edited (its beacon just isn't sent here).
+fn check_beacon(given: Option<Option<Beacon>>, had: Option<Beacon>, free: &[usize]) -> anyhow::Result<Option<Beacon>> {
+    let Some(b) = given else { return Ok(had) };
+    let b = b.map(Beacon::cleaned).transpose()?;
+    if let Some(new) = b.as_ref().filter(|_| b != had) {
+        if !free.contains(&(new.channel as usize)) {
+            let name = crate::signals::CHANNELS[new.channel as usize];
+            bail!("{name} isn't free for a beacon: it carries the laser, or this output has no colour channels");
+        }
+    }
+    Ok(b)
 }
 
 /// The event's cleaned name, if its fields are acceptable.
@@ -1025,9 +1066,10 @@ fn check_event(f: &EventFields) -> anyhow::Result<String> {
 
 async fn create_event(State(app): State<App>, Json(f): Json<EventFields>) -> ApiResult<Json<Event>> {
     let name = check_event(&f)?;
+    let beacon = check_beacon(f.beacon, None, &app.cfg.signal_channels())?;
     let event = app.store.update(|show| {
         let id = unique_id(&name, show.events.iter().map(|e| e.id.as_str()));
-        let e = Event { id, name, start: f.start, end: f.end };
+        let e = Event { id, name, start: f.start, end: f.end, beacon };
         show.events.push(e.clone());
         Ok(e)
     })?;
@@ -1038,7 +1080,8 @@ async fn update_event(State(app): State<App>, Path(id): Path<String>, Json(f): J
     let name = check_event(&f)?;
     app.store.update(|show| {
         let e = show.events.iter_mut().find(|e| e.id == id).ok_or_else(|| anyhow!("no event {id:?}"))?;
-        (e.name, e.start, e.end) = (name, f.start, f.end);
+        let beacon = check_beacon(f.beacon, e.beacon.take(), &app.cfg.signal_channels())?;
+        (e.name, e.start, e.end, e.beacon) = (name, f.start, f.end, beacon);
         Ok(())
     })?;
     Ok(StatusCode::NO_CONTENT)
@@ -1326,5 +1369,36 @@ async fn stream(mut socket: WebSocket, app: App) {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dac::helios::Channel;
+
+    #[test]
+    fn an_events_beacon_stays_unless_given_and_only_goes_on_a_free_channel() {
+        let fields = |beacon: &str| -> EventFields {
+            serde_json::from_str(&format!(r#"{{"name":"E","start":"2027-08-06T10:00:00","end":"2027-08-06T12:00:00"{beacon}}}"#)).unwrap()
+        };
+        let on = |channel: &str| fields(&format!(r#","beacon":{{"channel":"{channel}","text":"MOE"}}"#)).beacon;
+        let free = [0, 2, 3];
+        let blue = check_beacon(on("blue"), None, &free).unwrap();
+        assert_eq!(blue.as_ref().map(|b| b.channel), Some(Channel::Blue));
+        assert_eq!(check_beacon(fields("").beacon, blue.clone(), &free).unwrap(), blue, "a script that only sets times leaves it");
+        assert_eq!(check_beacon(fields(r#","beacon":null"#).beacon, blue.clone(), &free).unwrap(), None);
+        assert!(check_beacon(on("green"), blue.clone(), &free).is_err(), "green carries the laser");
+        assert_eq!(check_beacon(on("blue"), blue.clone(), &[]).unwrap(), blue, "unchanged: the event can still be edited");
+        assert!(check_beacon(on("blue"), None, &[]).is_err());
+    }
+
+    #[test]
+    fn signals_and_channel_names_come_in_one_body_and_names_are_optional() {
+        let u: SignalsUpdate = serde_json::from_str(r#"{"blue":{"mode":"morse","text":"K0HRV","wpm":18},"names":{"red":"lamp"}}"#).unwrap();
+        assert!(u.signals.blue.is_some() && u.signals.red.is_none());
+        assert_eq!(u.names["red"], "lamp");
+        let u: SignalsUpdate = serde_json::from_str(r#"{"red":{"mode":"on"}}"#).unwrap();
+        assert!(u.signals.red.is_some() && u.names.is_empty(), "as scripts written before names send it");
     }
 }

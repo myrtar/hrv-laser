@@ -13,8 +13,10 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::{check_content, check_ilda, check_svg, clean_content, clean_name, clean_unit, ApiResult, App};
+use crate::beacon::Beacon;
 use crate::control::{CalOp, Command};
 use crate::show::{check_score, slug, unique_id, Bundle, Parts, Show, BUNDLE_FORMAT, ENTRIES_MAX};
+use crate::signals::clean_names;
 
 /// Snapshot files, by name (letters, digits, dashes) without the .json.
 fn snapshot_path(app: &App, name: &str) -> anyhow::Result<PathBuf> {
@@ -125,6 +127,7 @@ fn check_bundle(app: &App, b: &mut Bundle) -> anyhow::Result<()> {
         if e.end <= e.start {
             bail!("event {} ends before it starts", e.name);
         }
+        e.beacon = e.beacon.take().map(Beacon::cleaned).transpose().with_context(|| format!("event {}", e.name))?;
     }
     for g in &mut show.groups {
         g.name = clean_name(&g.name, "group name")?;
@@ -147,8 +150,9 @@ fn check_bundle(app: &App, b: &mut Bundle) -> anyhow::Result<()> {
         }
     }
     // Signals are checked against this laser's scan rate; any on a channel that carries the
-    // laser here are left off when they're played (`Signals::compile`).
+    // laser here are left off when they're played (`Signals::compile`), beacons likewise.
     show.settings.signals.check(app.cfg.output.pps).context("signal channels")?;
+    show.settings.signal_names = clean_names(std::mem::take(&mut show.settings.signal_names))?;
     let snapshot = show.clone();
     let groups = show.groups.iter_mut().flat_map(|g| g.items.iter_mut().map(|i| (i, true)));
     let items: Vec<_> = show.items.iter_mut().map(|i| (i, false)).chain(groups).collect();

@@ -139,10 +139,11 @@ impl Config {
     }
 
     /// The colour channels free for signals (`crate::signals`), by index (red, green, blue,
-    /// intensity): only the Helios has any, and only those not carrying the laser.
+    /// intensity): only the Helios has any, and only those not carrying the laser. The
+    /// simulator goes by `[helios] channels` too, so a Helios config can be tried on it.
     pub fn signal_channels(&self) -> Vec<usize> {
         use crate::dac::helios::Channel;
-        if self.output.backend != Backend::Helios {
+        if self.output.backend == Backend::Audio {
             return Vec::new();
         }
         [Channel::Red, Channel::Green, Channel::Blue, Channel::Intensity]
@@ -187,7 +188,12 @@ mod tests {
     #[test]
     fn only_the_helios_channels_not_carrying_the_laser_are_free_for_signals() {
         let mut cfg = Config::default();
-        assert!(cfg.signal_channels().is_empty(), "the simulator has no colour channels");
+        assert!(cfg.signal_channels().is_empty(), "the default: all four drive the laser");
+        cfg.output.backend = Backend::Audio;
+        cfg.helios.channels = vec![Channel::Green];
+        assert!(cfg.signal_channels().is_empty(), "a sound card has no colour channels");
+        cfg.output.backend = Backend::Sim;
+        assert_eq!(cfg.signal_channels(), [0, 2, 3], "the simulator stands in for the Helios");
         cfg.output.backend = Backend::Helios;
         cfg.helios.channels = vec![Channel::Green];
         assert_eq!(cfg.signal_channels(), [0, 2, 3], "red, blue, intensity");

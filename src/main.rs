@@ -3,6 +3,7 @@
 //! (`optimizer`), calibrated to the wall and sent to a DAC (`output`, `dac`); a playlist
 //! (`program`, `show`) decides what's on, and the web panel (`web`) is how the DJ runs it.
 
+mod beacon;
 mod calibration;
 mod config;
 mod control;

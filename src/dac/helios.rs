@@ -17,7 +17,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Dac, DacPoint, Pacer};
 
@@ -61,7 +61,7 @@ const ASK_EARLY: Duration = Duration::from_millis(2);
 
 /// Which colour channels carry the laser drive. A single-colour TTL module on any one of
 /// them works with the default (all four).
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
     Red,
@@ -582,7 +582,7 @@ mod usb {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -618,16 +618,16 @@ mod tests {
     /// A pretend Helios: ready every other poll, records frames and commands, can be
     /// unplugged, and can fail a few status checks.
     #[derive(Default)]
-    struct Fake {
+    pub(crate) struct Fake {
         polls: u32,
         poll_times: Vec<Instant>,
         flaky: u32,
         /// Takes no commands (they time out) until reopened, as firmware 5 does on the Pi.
         wedged: bool,
-        frames: Vec<Vec<u8>>,
+        pub(crate) frames: Vec<Vec<u8>>,
         commands: Vec<(u8, u8)>,
-        unplugged: bool,
-        opens: u32,
+        pub(crate) unplugged: bool,
+        pub(crate) opens: u32,
     }
 
     struct FakeLink(Arc<Mutex<Fake>>);
@@ -659,7 +659,7 @@ mod tests {
         }
     }
 
-    fn fake() -> (Arc<Mutex<Fake>>, Opener) {
+    pub(crate) fn fake() -> (Arc<Mutex<Fake>>, Opener) {
         let state = Arc::new(Mutex::new(Fake::default()));
         let s = state.clone();
         let open: Opener = Box::new(move || {

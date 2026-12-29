@@ -18,6 +18,7 @@
     <span class="label" id="now-label">connecting</span>
     <span class="meta" id="now-meta"><span class="progress" id="now-progress" hidden></span><span id="now-time"></span></span>
   </div>
+  <div class="beacons" id="beacons" hidden></div>
   <div class="next" id="next"></div>
 </header>
 
@@ -32,7 +33,7 @@
 
     <div class="transport">
       <button id="prev" class="icon" title="Previous item" aria-label="Previous item"></button>
-      <button id="blackout" class="icon danger" title="Stop: blackout" aria-label="Stop: blackout"></button>
+      <button id="blackout" class="icon danger" title="Stop: blackout, every color channel off" aria-label="Stop: blackout, every color channel off"></button>
       <button id="hold" class="icon toggle" title="Pause on this item" aria-label="Pause"></button>
       <button id="next-btn" class="icon" title="Next item" aria-label="Next item"></button>
     </div>
@@ -198,6 +199,7 @@
         <div class="row" data-when="start"></div>
         <div class="row" data-when="end"></div>
         <button class="accent">Add event</button>
+        <p class="hint">Once it's added, it can have a beacon: Morse on a spare color channel, for an infrared fox only a camera sees.</p>
       </form>
     </div>
 
@@ -256,7 +258,7 @@
       </div>
       <form class="card" id="signals">
         <h3>Signal channels</h3>
-        <p class="hint">The Helios's color channels that don't carry the laser can each send a signal: a steady level, PWM, Morse, or a text message as serial data (8N1, idle on: for a light sensor on a UART, LiFi-style). They run all the time, blackout and rests included.</p>
+        <p class="hint">The Helios's color channels that don't carry the laser can each send a signal: a steady level, PWM, Morse, or a text message as serial data (8N1, idle on: for a light sensor on a UART, LiFi-style). They run all the time, rests included, until Stop (blackout) turns them all off. Name a channel for what's wired to it (<i>IR fox on blue</i>). An event's beacon (Events tab) takes its channel over while it's sending.</p>
         <p class="warn-note"><b>Never wire a laser to one of these pins:</b> it would switch on with the mirrors standing still. A laser's channel belongs in <code>[helios] channels</code>, and those aren't offered here.</p>
         <div id="signal-rows"></div>
         <div class="row"><button class="accent" id="signals-apply">Apply</button></div>

@@ -87,6 +87,8 @@ pub struct NowPlaying {
     pub frozen: bool,
     /// Setup mode has the laser (a keyboard is plugged into the host): what it's doing.
     pub setup: Option<String>,
+    /// Beacons due on the spare colour channels, and whether each is going out.
+    pub beacons: Vec<crate::beacon::Status>,
 }
 
 struct Playing {
@@ -516,6 +518,10 @@ impl Program {
         if self.lock.take().is_none() || held {
             self.restart_current();
         }
+    }
+
+    pub fn blackout(&self) -> bool {
+        self.blackout
     }
 
     pub fn set_blackout(&mut self, blackout: bool) {

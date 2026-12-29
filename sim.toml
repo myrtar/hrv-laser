@@ -5,6 +5,9 @@
 [output]
 backend = "sim"
 
+[helios]
+channels = ["green"]       # as helios.toml has it: the rest are free to try signals and beacons on
+
 [setup]
 enabled = false            # a keyboard here is just a keyboard
 

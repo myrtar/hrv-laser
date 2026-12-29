@@ -80,6 +80,14 @@ label.chk input { width: auto; margin: 0; }
 .mode.blackout { background: var(--danger); color: #fff; }
 .mode.rest { background: #5a6b8c; color: #fff; }
 .mode.setup { background: #9b6bff; color: #fff; }
+.beacons { display: flex; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.beacon { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+/* Infrared through a camera looks violet-white; lit only while the code is key down. */
+.beacon i { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #2c3532; }
+.beacon i.lit { background: #e3c8ff; box-shadow: 0 0 8px #b57bff; }
+.beacon.stuck { color: var(--warn); }
+.beacon-fields .hint, fieldset.beacon-fields > label.chk { grid-column: 1 / -1; margin: 0; }
+.beacon-fields .row > label { min-width: min(100%, 210px); }
 .meta, .next { color: var(--muted); font-size: 13px; white-space: nowrap; }
 /* Time left, with the way to the next slide filling in behind it. */
 .meta { position: relative; overflow: hidden; padding: 2px 8px; border-radius: 6px; min-width: 7.5em; text-align: center; background: #1c2522; align-self: center; }
@@ -91,6 +99,8 @@ label.chk input { width: auto; margin: 0; }
 @media (max-width: 860px) {
   .layout { grid-template-columns: 1fr; padding: 12px; }
   .next { display: none; }
+  /* On a line of its own: beside the mode it would cover it. */
+  .beacons { flex-basis: 100%; }
   /* Room to scroll the last rows clear of the floating scope. */
   .panel { padding-bottom: 240px; }
 }
